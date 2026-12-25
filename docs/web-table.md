@@ -193,17 +193,22 @@ Built in `table/pictures.py`, with a panel for the GM page in `web/pictures.js`.
   Vega is free. A picture took about 3 seconds in the first tries on 2026-12-24 and
   25, and 16 to 28 when the model had to load or the background model drew it.
 - **When:** one at a time, and only started while the table is ready or paused,
-  because drawing can unload the chat model. Play never waits for a picture. When no
-  machine can draw, the GM page says so and the GM can ask again.
-- **New places** get a picture by themselves, through the background model. If it is
-  refused, the table tries again after 1, 2, 5, 10 and 15 minutes. The GM can switch
-  this off.
+  because drawing can unload the chat model. The table never waits for a picture, but a
+  story may start later while one is being drawn. When no machine can draw, the GM page
+  says so and the GM can ask again.
+- **New places** get a picture by themselves, through the background model. While no
+  machine is free or the server does not answer, the table tries again after 1, 2, 5, 10
+  and 15 minutes, then gives up. A refused key or request ends it at once. The GM can
+  switch this off.
 - **Secrets:** a picture for the players is described with public texts, visible names
-  and told stories only. Code writes the description, not a model. The first picture of
+  and told stories only. For a player's own character, the sheet's race, class, gender,
+  sex, age and appearance are used too, and the whole party sees that picture: keep
+  secrets out of those fields. Code writes the description, not a model. The first picture of
   something is shown at once, which can be switched off. Later ones, and everything
   drawn from secrets or in the GM's own words, wait until the GM shows them.
 - **One style text** counts for the whole campaign. Portraits leave out the person's
-  name, because the model paints it across the picture. Looks and gender are a guess
+  name, because the model paints it across the picture, unless it says what they are,
+  such as "Goblin Boss". Looks and gender are a guess
   unless the public text or the sheet mentions them.
 - **Tasteful only:** sexual words are refused or left out of the description. Nothing
   checks the finished picture.
