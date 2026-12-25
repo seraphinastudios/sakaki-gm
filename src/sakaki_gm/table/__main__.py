@@ -53,9 +53,13 @@ def _write_links(path: Path, text: str) -> None:
     """Nobody else may read them, not even for a moment."""
     new = path.with_name(f"{path.name}.new")
     new.unlink(missing_ok=True)
-    with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
-        file.write(text)
-    new.replace(path)
+    try:
+        with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
+            file.write(text)
+        new.replace(path)
+    except OSError:
+        new.unlink(missing_ok=True)
+        raise
 
 
 def _models(names: list[str]) -> list[Model]:
@@ -123,6 +127,14 @@ def main(argv=None) -> int:
     except OSError as exc:
         table.stop()
         parser.error(f"Cannot listen on {address}:{args.port}: {exc}")
+    if args.links_file:
+        # Before a new link ends an old session, make sure that it can be kept.
+        try:
+            _write_links(args.links_file, "")
+        except OSError as exc:
+            server.server_close()
+            table.stop()
+            parser.error(f"--links-file {args.links_file}: {exc}")
     try:
         links = [(text.partition("=")[0], _seat_link(table, app, text)) for text in args.seat]
     except SeatError as exc:
@@ -132,12 +144,7 @@ def main(argv=None) -> int:
     lines = [f"Game Master (keep this one to yourself): {app.gm_link}"]
     lines += [f"{player} (works once): {link}" for player, link in links]
     if args.links_file:
-        try:
-            _write_links(args.links_file, "\n".join(lines) + "\n")
-        except OSError as exc:
-            server.server_close()
-            table.stop()
-            parser.error(f"--links-file {args.links_file}: {exc}")
+        _write_links(args.links_file, "\n".join(lines) + "\n")
         lines = [f"The table is open. The links are in {args.links_file}."]
     print("\n".join(lines), flush=True)
 

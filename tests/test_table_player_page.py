@@ -630,15 +630,44 @@ def test_a_sign_in_that_ran_out_is_named_and_loses_nothing(tmp_path):
       $("send").click();
       await later(300);
       Object.assign(results, {problem: $("problem").textContent, text: $("text").value,
-        link: $("link").textContent, sent: localStorage.getItem("table.1.sent"),
-        manual: asked.length > 1 && asked.every((how) => how === "manual")});
+        link: $("link").textContent, manual: asked.length > 1 && asked.every((how) => how === "manual")});
+      const first = JSON.parse(localStorage.getItem("table.1.sent")).request;
       window.fetch = real;
       await later(4000);
-      Object.assign(results, {later: $("link").textContent, loads: server.loads > 1});
+      $("send").click();
+      await later(300);
+      Object.assign(results, {later: $("link").textContent, after: $("text").value,
+        same: server.posts.length === 1 && server.posts[0].request === first});
     """)
     said = "Your sign-in has run out. Reload this page to sign in again. Your text is kept."
-    assert seen == {"problem": said, "text": "I run", "link": said, "sent": None, "manual": True,
-                    "later": "", "loads": True}
+    assert seen == {"problem": said, "text": "I run", "link": said, "manual": True,
+                    "later": "", "after": "", "same": True}
+
+
+@pytest.mark.parametrize("name, button, address", [
+    ("join", "join", "/api/join"), ("gm-join", "open", "/api/gm/join"),
+])
+def test_the_join_pages_name_a_sign_in_that_ran_out(name, button, address):
+    node = program("node")
+    code = (WEB / f"{name}.js").read_text(encoding="utf-8")
+    shown = subprocess.run([node, "-e", """
+      const made = {};
+      const element = (id) => made[id] ||= {addEventListener(_kind, act) { this.click = act; }};
+      globalThis.document = {getElementById: element};
+      globalThis.location = {pathname: "/x/secret", replace() {}};
+      const asked = [];
+      globalThis.fetch = async (address, options) => {
+        asked.push([address, options.redirect]);
+        return {type: "opaqueredirect", status: 0, ok: false};
+      };
+      const [code, button] = process.argv.slice(1);
+      (0, eval)(code);
+      made[button].click().then(() => console.log(JSON.stringify(
+        [asked, made.problem.textContent, made[button].disabled])));
+    """, code, button], capture_output=True, text=True, timeout=20, check=True).stdout
+    asked, said, disabled = json.loads(shown)
+    assert asked == [[address, "manual"]] and not disabled
+    assert said.startswith("Your sign-in has run out. Reload this page")
 
 
 def test_events_during_the_first_load_are_neither_lost_nor_doubled(tmp_path):

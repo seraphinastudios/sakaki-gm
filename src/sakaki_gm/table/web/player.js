@@ -576,7 +576,7 @@ function page() {
         signal: AbortSignal.timeout(20000),
       });
       if (answer.type === "opaqueredirect") {
-        memory.set("sent", null);
+        // An earlier try may have arrived, so the next one keeps its number.
         trouble = SIGN_IN;
         load();
       } else if (answer.ok) {

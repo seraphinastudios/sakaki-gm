@@ -828,6 +828,14 @@ def test_a_tunnel_on_this_machine_brings_the_public_address(tmp_path, monkeypatc
         table.stop()
 
 
+def test_an_odd_spelling_does_not_reach_the_game_masters_routes(play):
+    _table, _ids, gm, _player = play(Script([]))
+    assert gm.ask("GET", "/api/gm/state")[0] == 200
+    for path in ("//api/gm/state", "///api/gm/seats", "//gm", "/api//gm/state", "/./gm",
+                 "/x/../gm", "/%67m", "/GM", "/gm;x", "http://127.0.0.1//gm"):
+        assert gm.ask("GET", path)[0] == 404, path
+
+
 def test_without_a_public_address_none_is_accepted(play):
     _table, _ids, gm, _player = play(Script([]))
     assert gm.ask("GET", "/", Host="dnd.example.com")[0] == 421
@@ -870,6 +878,13 @@ def test_links_go_into_a_private_file(tmp_path, monkeypatch, capsys):
     shown, written = capsys.readouterr().out, links.read_text()
     assert "https://dnd.example.com/gm/" in written and "/join/" in written
     assert "/gm/" not in shown and "/join/" not in shown and str(links) in shown
-    with pytest.raises(SystemExit):
-        main([*arguments, "--links-file", str(tmp_path / "missing" / "links")])
+    joined = Seats(tmp_path / "new-table" / "seats.json")
+    _seat, session = joined.join(written.split("/join/")[1].split()[0])
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    for wrong in (tmp_path / "missing" / "links", folder):
+        with pytest.raises(SystemExit):
+            main([*arguments, "--links-file", str(wrong)])
+    assert not (tmp_path / "folder.new").exists()
+    assert Seats(joined.path).by_session(session), "the old seat still works"
     assert "Traceback" not in capsys.readouterr().err

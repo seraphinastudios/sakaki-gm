@@ -9,9 +9,12 @@ button.addEventListener("click", async () => {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ secret: location.pathname.split("/").pop() }),
+      redirect: "manual",
     });
     if (answer.ok) { location.replace("/gm"); return; }
-    problem.textContent = (await answer.json()).error;
+    problem.textContent = answer.type === "opaqueredirect"
+      ? "Your sign-in has run out. Reload this page to sign in again."
+      : (await answer.json()).error;
   } catch {
     problem.textContent = "The table does not answer. Is the server running?";
   }

@@ -299,6 +299,9 @@ class Handler(BaseHTTPRequestHandler):
         page = f"{'https' if public else 'http'}://{host}"
         if method == "POST" and (self.headers.get("Origin") or "").casefold() != page:
             raise Refused("This request did not come from the table's page.", 403)
+        # The library shortens "//gm" to "/gm". A tunnel's rule for "/gm" may not see that.
+        if self.requestline.split()[1].startswith("//"):
+            raise Refused("Not found.", 404)
         url = urlsplit(self.path)
         query = dict(parse_qsl(url.query))
         if method == "GET" and url.path in ("/api/events", "/api/gm/events"):
