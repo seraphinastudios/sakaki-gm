@@ -741,14 +741,20 @@ function page() {
   }
   $("older").addEventListener("click", loadOlder);
   $("newest").addEventListener("click", () => { toEnd(); story.focus({ preventScroll: true }); });
-  story.addEventListener("scroll", () => { if (atEnd()) $("newest").hidden = true; }, { passive: true });
+  // The room for the story changes with the field, a notice or a phone's keyboard.
+  let following = true;
+  story.addEventListener("scroll", () => {
+    following = atEnd();
+    if (following) $("newest").hidden = true;
+  }, { passive: true });
+  new ResizeObserver(() => { if (following) toEnd(); }).observe(story);
   $("scene").addEventListener("click", () => $("picture").showModal());
   $("act").addEventListener("submit", (event) => { event.preventDefault(); send(); });
   $("who").addEventListener("change", () => { memory.set("who", $("who").value); });
   field.addEventListener("input", () => {
     memory.set("draft", field.value);
     if (!ended) $("problem").textContent = "";
-    keepingPlace(grow, false);
+    grow();
     drawAct();
   });
   field.addEventListener("keydown", (event) => {
@@ -769,10 +775,8 @@ function page() {
   const seen = window.visualViewport;
   function fit() {
     if (seen.scale > 1.01) return;     // zoomed in by hand
-    const follow = atEnd();
     document.documentElement.style.setProperty("--height", `${seen.height}px`);
     window.scrollTo(0, 0);
-    if (follow) toEnd();
   }
   if (seen) seen.addEventListener("resize", fit);
 

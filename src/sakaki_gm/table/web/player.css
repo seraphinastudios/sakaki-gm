@@ -46,6 +46,7 @@ nav button[aria-current="true"] { color: var(--ink); box-shadow: inset 0 -2px va
 
 /* The story */
 #story { grid-area: main; overflow-y: auto; overscroll-behavior: contain; overflow-anchor: none; }
+#story, #side { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
 #story:focus-visible { outline-offset: -3px; }
 .page { max-width: 39rem; margin: 0 auto; padding: 1.25rem 1.15rem 1.5rem;
   font: 1.17rem/1.65 var(--story); overflow-wrap: break-word; }
@@ -74,8 +75,8 @@ nav button[aria-current="true"] { color: var(--ink); box-shadow: inset 0 -2px va
 @keyframes breathe { 50% { opacity: .2; } }
 
 /* What your character does */
-#act { grid-area: act; position: relative; width: 100%; max-width: 41rem; margin: 0 auto;
-  padding: .55rem 1rem max(.6rem, env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
+#act { grid-area: act; position: relative; width: 100%; max-width: 39rem; margin: 0 auto;
+  padding: .55rem 1.15rem max(.6rem, env(safe-area-inset-bottom)); border-top: 1px solid var(--line); }
 #asking { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-bottom: .35rem;
   font-family: var(--story); }
 #ask { overflow-wrap: anywhere; }
@@ -100,7 +101,8 @@ nav button[aria-current="true"] { color: var(--ink); box-shadow: inset 0 -2px va
 #side h3 { font-size: 1.05rem; margin-bottom: .4rem; }
 #side p { white-space: pre-line; }
 .quiet { color: var(--quiet); }
-.block + .block, .sheet > * + * { margin-top: 1.1rem; }
+.sheet > * + *, #side section > * + .block { margin-top: 1.1rem; }
+#side section > h2 + * { margin-top: .5rem; }
 .sheet + .sheet { border-top: 1px solid var(--line); padding-top: 1.9rem; }
 .top { display: flex; gap: 1rem; align-items: center; }
 .top img { flex: none; width: 84px; height: 84px; object-fit: cover; border-radius: var(--radius); }
@@ -109,7 +111,16 @@ nav button[aria-current="true"] { color: var(--ink); box-shadow: inset 0 -2px va
 .vital dd { font: 600 1.7rem/1.15 var(--story); font-variant-numeric: lining-nums; }
 .vital dd small { font-size: 1rem; font-weight: 400; color: var(--quiet); }
 .vital .words dd { font-size: 1.15rem; line-height: 1.95rem; }
-meter { display: block; width: 100%; height: 10px; }
+meter { display: block; width: 100%; height: 8px; border: 0; border-radius: 99px; overflow: hidden;
+  appearance: none; background: var(--line); }
+meter::-webkit-meter-inner-element { display: block; }
+meter::-webkit-meter-bar { height: 8px; border: 0; border-radius: 0; background: var(--line); }
+meter::-webkit-meter-optimum-value { background: var(--good); }
+meter::-webkit-meter-suboptimum-value { background: var(--warn); }
+meter::-webkit-meter-even-less-good-value { background: var(--bad); }
+meter::-moz-meter-bar { background: var(--good); }
+meter:-moz-meter-sub-optimum::-moz-meter-bar { background: var(--warn); }
+meter:-moz-meter-sub-sub-optimum::-moz-meter-bar { background: var(--bad); }
 .abilities { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); text-align: center;
   border-block: 1px solid var(--line); padding: .6rem 0; }
 .abilities dd { font: 600 1.25rem/1.3 var(--story); font-variant-numeric: lining-nums; }
@@ -153,7 +164,7 @@ dialog form { text-align: right; }
   .table[data-view] #story { visibility: visible; }
   .table[data-view] #newest { display: block; }
   .page { padding: 2.2rem 1.5rem 2rem; font-size: 1.25rem; }
-  #act { border-top: 0; padding-bottom: 1rem; }
+  #act { border-top: 0; padding-inline: 1.5rem; padding-bottom: 1rem; }
 }
 /* A phone on its side, or with its keyboard open */
 @media (max-height: 460px) {
