@@ -716,6 +716,7 @@ def test_every_journey_goes_somewhere(tmp_path):
     ("St. Cuthbert's shrine", "St. Cuthbert's shrine"),
     ("Zorblax's cellar", "cellar"),
     ("\u6cbc\u6cfd\u738b\u7684\u7262\u623f", ""),
+    ("The Rusty-Mill's yard", "Mill's yard"),
     ("", ""), ("!!!", ""), ("of the", ""),
 ])
 def test_names_of_places_stay_names(tmp_path, wanted, name):
@@ -725,3 +726,86 @@ def test_names_of_places_stay_names(tmp_path, wanted, name):
                    "('GM', '\u6cbc \u6cfd \u738b \u7684 \u7262 \u623f', 'table')")
     safe = prompts._safe_place(wanted, store.load_scene(db), "I visit St. Cuthbert.")
     assert safe.removeprefix("the ") == name
+
+
+def test_two_people_never_share_a_name(tmp_path):
+    script = Script(
+        [verdict(checks=[attack(target="Goblin 2")],
+                 appears=[{"character": "Goblin 2", "when": "always", "check": "none"}]),
+         verdict(checks=[attack(target="Goblin")])],
+        [NoAnswer("off"), "You hit the goblin. Goblin snarls."])
+    game, db, ids, _seen = table(tmp_path, script, 15, 1, 15, 1)
+    first, second = (
+        create_character(db, "Goblin", {"ac": 5, "hp_current": 9, "hp_max": 9}, "monster")
+        for _ in range(2)
+    )
+    for goblin in (first, second):
+        store.set_present(db, goblin, visible=False)
+    with pytest.raises(engine.StoryWaiting):
+        game.take_turn(ids.tess, {ids.tess}, "I stab whatever jumps out.")
+    store.set_present(db, first)
+    game.resume()
+    scene = store.load_scene(db)
+    assert (scene.by_id(second).name, scene.by_id(first).name) == ("Goblin", "Goblin 2")
+    game.take_turn(ids.tess, {ids.tess}, "I stab the goblin again.")
+    assert (data(db, first)["hp_current"], data(db, second)["hp_current"]) == (9, 1)
+
+
+def test_a_renamed_person_keeps_the_new_name(tmp_path):
+    db, _path, _ids = campaign(tmp_path)
+    goblin = create_character(db, "Goblin", {}, "monster")
+    orc = create_character(db, "Orc", {}, "monster")
+    store.set_present(db, orc)
+    with db:
+        db.execute("UPDATE characters SET name='Goblin' WHERE id=?", (orc,))
+    store.set_present(db, goblin)
+    scene = store.load_scene(db)
+    assert (scene.by_id(orc).name, scene.by_id(goblin).name) == ("Goblin", "Goblin 2")
+
+
+def test_breaking_a_door_down_stands_in_the_way():
+    move = {"place": "The cellar", "when": "success", "check": "c1"}
+    strength = check(kind="ability", ability="str", skill="Perception")
+    assert prompts._move_condition(move, [strength], ["travel"]) == move
+
+
+def go(place):
+    return verdict(move={"place": place, "when": "always", "check": "none"}, involves=["travel"])
+
+
+def test_whoever_waits_somewhere_is_met_there(tmp_path):
+    script = Script([go("the old mill"), go("The inn")])
+    game, db, ids, _seen = table(tmp_path, script)
+    lurker = create_character(db, "Grik", {}, "monster")
+    store.set_home(db, ids.snikket, "The old mill")
+    store.set_home(db, lurker, "The old mill", hidden=True)
+    turn = game.take_turn(ids.tess, {ids.tess}, "We walk to the old mill.")
+    assert turn.outcome["appears"] == ["Snikket"] and "Snikket" in script.told[0]
+    assert "Grik" not in script.told[0]
+    scene = store.load_scene(db)
+    assert [p.name for p in scene.visible if not p.party] == ["Snikket"]
+    assert scene.by_id(lurker).here and not scene.by_id(lurker).visible
+    game.take_turn(ids.tess, {ids.tess}, "We go back to the inn.")
+    scene = store.load_scene(db)
+    assert [p.name for p in scene.visible if not p.party] == ["Odile"]
+    assert scene.by_id(ids.snikket).place == "the old mill" and scene.by_id(lurker).lurks
+
+
+def test_whoever_went_away_is_not_met_again(tmp_path):
+    script = Script([verdict(), go("The mill"), go("The inn")], ["Odile hurries out."],
+                    {"event": "", "left": ["Odile"]})
+    game, db, ids, _seen = table(tmp_path, script)
+    store.set_home(db, ids.odile, "The inn")
+    for action in ("I wait.", "We go to the mill.", "We go to the inn."):
+        script.notes = {"event": "", "left": ["Odile"] if action == "I wait." else []}
+        game.take_turn(ids.tess, {ids.tess}, action)
+    assert not store.load_scene(db).by_id(ids.odile).here
+
+
+@pytest.mark.parametrize("place, home, met", [
+    ("old mill", "The old mill", True), ("mill", "The old mill", True),
+    ("inside the old mill", "The old mill", True), ("The old mill's cellar", "The old mill", False),
+    ("The inn", "The old mill", False), ("A new place", "", False), ("", "", False),
+])
+def test_which_places_are_the_same(place, home, met):
+    assert store.same_area(place, home) is met
