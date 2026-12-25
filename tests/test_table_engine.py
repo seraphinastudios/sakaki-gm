@@ -809,3 +809,25 @@ def test_whoever_went_away_is_not_met_again(tmp_path):
 ])
 def test_which_places_are_the_same(place, home, met):
     assert store.same_area(place, home) is met
+
+
+def test_only_places_are_exits(tmp_path):
+    from sakaki_gm.object_graph_db import create_object, create_object_link
+
+    db, _path, ids = campaign(tmp_path)
+    create_object(db, "inn", "The inn", "location")
+    snikket = db.execute("SELECT object_id FROM characters WHERE id=?", (ids.snikket,)).fetchone()
+    inside = {
+        "cellar": create_object(db, "cellar", "The cellar", "room"),
+        "marsh": create_object(db, "marsh", "The marsh", "region", geography_kind="area"),
+        "dagger": create_object(db, "dagger", "Dagger that killed Perrin", "item"),
+        "sack": create_object(db, "sack", "Sack of stolen coins", "container"),
+        "rune": create_object(db, "rune", "Rune of the marsh king", "clue"),
+        "snikket": snikket["object_id"],
+    }
+    for target in inside.values():
+        create_object_link(db, "contains", "inn", target)
+    create_object(db, "road", "The marsh road", "road")
+    create_object_link(db, "route", "inn", "road")
+    create_object_link(db, "route", "inn", "sack")
+    assert store.load_scene(db).exits == ["The cellar", "The marsh", "The marsh road"]
