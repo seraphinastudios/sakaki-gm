@@ -58,10 +58,11 @@ nav button[aria-current="true"] { color: var(--ink); box-shadow: inset 0 -2px va
 .dice { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center;
   gap: .1rem 1rem; padding: .6rem .9rem; border: 1px solid var(--line); border-radius: var(--radius);
   background: var(--card); font: .95rem/1.4 var(--plain); }
-.dice small { grid-column: 1; font-size: .85rem; color: var(--quiet); font-variant-numeric: tabular-nums; }
+.dice .outcome { grid-column: 1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 .7rem; }
+.dice small { font-size: .85rem; color: var(--quiet); font-variant-numeric: tabular-nums; }
 .dice .total { grid-column: 2; grid-row: 1 / span 2; font: 600 1.7rem/1 var(--story);
   font-variant-numeric: lining-nums tabular-nums; }
-.dice .result { font-weight: 650; }
+.dice .result { display: inline-block; font-weight: 650; }
 .dice .result::first-letter { text-transform: uppercase; }
 .dice.lost .result, .dice.lost .total { color: var(--quiet); }
 .dice.won .result, .dice.won .total { color: var(--accent); }

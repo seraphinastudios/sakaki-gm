@@ -21,57 +21,29 @@ function mergeLog(old, fresh) {
   return { lines: [...kept, ...fresh], more: null };
 }
 
-const newTurn = (after, more) =>
-  ({ after, who: "", action: "", turn: null, dice: [], story: "", whole: true, done: false, ...more });
+const newTurn = (more) => ({ who: "", text: "", dice: [], story: "", done: false, ...more });
 
 /* The turn being played, after one more event. Returns null when there is none. */
-function step(live, kind, data, after) {
-  if (kind === "action") {
-    return newTurn(after, { who: data.who || "", action: data.text || "" });
+function step(live, kind, data) {
+  const turn = live || newTurn();
+  switch (kind) {
+    case "action": return newTurn({ who: data.who || "", text: data.text || "" });
+    // The same dice may come again, and the story starts over after them.
+    case "dice": return { ...turn, dice: [...(data.lines || [])], story: "", done: false };
+    case "story":
+      return { ...turn, story: (turn.done ? "" : turn.story) + (data.text || ""), done: false };
+    case "withdrawn": return live && { ...live, story: "", done: false };
+    case "told": return { ...turn, story: data.text || "", done: true };
+    default: return live;
   }
-  if (kind === "dice") {
-    const other = live && live.turn !== null && live.turn !== data.turn;
-    const turn = !live || other ? newTurn(after) : live;
-    // The story comes after the dice, so from here on nothing of it is missing.
-    return { ...turn, turn: data.turn, dice: [...(data.lines || [])], story: "", whole: true, done: false };
-  }
-  if (kind === "story") {
-    // Without the beginning the pieces make no sense: "told" brings the whole story.
-    if (!live) return newTurn(after, { whole: false });
-    if (!live.whole) return live;
-    return { ...live, story: (live.done ? "" : live.story) + (data.text || ""), done: false };
-  }
-  if (kind === "withdrawn") {
-    return live && { ...live, story: "", done: false, whole: true };
-  }
-  if (kind === "told") {
-    const other = live && live.turn !== null && data.turn !== undefined && live.turn !== data.turn;
-    const turn = !live || other ? newTurn(after) : live;
-    return { ...turn, turn: data.turn ?? turn.turn, story: data.text || "", whole: true, done: true };
-  }
-  return live;
 }
 
-/* Is this turn in the log by now? */
-function inLog(live, lines) {
-  return lines.some((line) => line.id > live.after && (
-    (live.done && line.kind === "story" && squeeze(line.text) === squeeze(live.story))
-    || (live.action && line.kind === "action" && line.who === live.who
-      && squeeze(line.text) === squeeze(live.action))));
-}
-
-/* What is left of the turn after a new state. ``gap`` says that events were missed. */
-function settle(live, state, gap) {
-  const after = newestId(state.log);
-  if (live && (state.status === "ready" || inLog(live, state.log))) live = null;
-  if (!busy(state.status)) return gap ? null : live;
-  const whole = state.status === "thinking";
-  if (!live) return whole ? null : newTurn(after, { whole, who: state.acting || "" });
-  if (!gap) return live;
-  if (live.done || (state.acting && live.who && live.who !== state.acting)) {
-    return newTurn(after, { whole, who: state.acting || "" });
-  }
-  return { ...live, story: "", whole };
+/* The unfinished turn of a new state. The log may be a moment newer and hold it already. */
+function unfinished(state) {
+  if (!state.live) return null;
+  const live = newTurn(state.live);
+  const last = state.log.findLast((line) => line.kind === "story");
+  return live.story && last && squeeze(last.text) === squeeze(live.story) ? null : live;
 }
 
 /* "Tess: STR check — d20 14 +5 = 19 — success" in parts, or null for anything else. */
@@ -89,14 +61,14 @@ function whyNot({ state, online, sending, slow, length }) {
   if (!state.mine.length) return "You have no character yet. Ask your Game Master for one.";
   if (state.status === "paused") return "The Game Master has paused the table.";
   if (state.status === "waiting") {
-    return "The storyteller cannot be reached. The dice are kept, and the story goes on later.";
+    return "The storyteller cannot be reached. The dice are kept, and it tries again by itself.";
   }
   if (busy(state.status)) {
     if (slow) return "The storyteller is waking up. This can take a little while.";
     const whose = state.acting ? `${state.acting}’s turn` : "A turn";
     return state.status === "telling"
-      ? `${whose} is being told. You can already write what comes next.`
-      : `${whose} is being worked out. You can already write what comes next.`;
+      ? `${whose} is being told. You can write ahead.`
+      : `${whose} is being worked out. You can write ahead.`;
   }
   if (!STATUS.has(state.status)) return "The table is not ready yet.";
   if (sending) return "Sending…";
@@ -104,14 +76,14 @@ function whyNot({ state, online, sending, slow, length }) {
   return "";
 }
 
-/* What to do with a sent text, now that the state is new: "done" when it became a turn,
-   "wait" when it may still become one, "restore" when it did not. */
-function fate(sent, state, now) {
-  const text = squeeze(sent.text);
+/* What became of a sent text: "done" when it is a turn, "wait" when that is not known
+   yet, "restore" when it did not become one. */
+function fate(sent, state, live, now) {
+  const same = (who, text) => who === sent.who && squeeze(text) === squeeze(sent.text);
+  if (live && same(live.who, live.text)) return "wait";
   if (state.log.some((line) => line.id > sent.after && line.kind === "action"
-      && line.who === sent.who && squeeze(line.text) === text)) return "done";
-  if (state.status !== "ready") return "wait";
-  return now - sent.at < 4000 ? "wait" : "restore";
+      && same(line.who, line.text))) return "done";
+  return state.status !== "ready" || now - sent.at < 4000 ? "wait" : "restore";
 }
 
 function page() {
@@ -128,10 +100,9 @@ function page() {
   let whispers = [];      // whispers that the log does not hold yet
   let online = false;
   let ended = false;
-  let gap = false;        // events were missed since the last state
   let sending = false;
   let slow = false;
-  let spokenDice = null;
+  let spokenDice = "";
   const shown = new Map();
 
   function make(tag, look, text, ...children) {
@@ -182,8 +153,8 @@ function page() {
       const dice = readDice(text);
       if (!dice) return make("div", "dice", text);
       return make("div", `dice ${dice.won ? "won" : "lost"}`, null,
-        make("span", "", dice.what), make("small", "", dice.sum),
-        make("span", "result", dice.result), make("span", "total", dice.total));
+        make("span", "", dice.what), make("span", "total", dice.total),
+        make("span", "outcome", null, make("span", "result", dice.result), make("small", "", dice.sum)));
     }
     if (kind === "whisper") {
       return make("div", "whisper", null, make("h3", "", "Whispered to you alone"), ...paragraphs(text));
@@ -232,7 +203,7 @@ function page() {
   function drawLive() {
     const nodes = [];
     if (live) {
-      if (live.action) nodes.push(drawLine({ kind: "action", who: live.who, text: live.action }));
+      if (live.text) nodes.push(drawLine({ kind: "action", who: live.who, text: live.text }));
       for (const text of live.dice) nodes.push(drawLine({ kind: "dice", text }));
       if (live.story) {
         const told = drawLine({ kind: "story", text: live.story });
@@ -308,7 +279,7 @@ function page() {
     if (me.hp !== null && me.hp !== undefined) {
       vitals.append(vital("Hit points", me.hp, "", make("small", "", me.hp_max ? ` of ${me.hp_max}` : "")));
     }
-    if (me.ac !== null && me.ac !== undefined) vitals.append(vital("Armor class", me.ac, ""));
+    if (me.ac || me.ac === 0) vitals.append(vital("Armor class", me.ac, ""));
     const state = [me.condition, ...(me.effects || [])].filter(Boolean).join(", ");
     if (state) vitals.append(vital("Condition", state, "words"));
     let bar = null;
@@ -321,7 +292,7 @@ function page() {
       bar.value = Math.max(0, me.hp || 0);
       bar.setAttribute("aria-hidden", "true");
     }
-    const names = ["str", "dex", "con", "int", "wis", "cha"].filter((name) => Number.isFinite(me.abilities?.[name]));
+    const names = ["str", "dex", "con", "int", "wis", "cha"].filter((name) => Number(me.abilities?.[name]) > 0);
     const abilities = names.length ? make("dl", "abilities", null, ...names.map((name) => {
       const bonus = Math.floor((me.abilities[name] - 10) / 2);
       return vital(name.toUpperCase(), bonus < 0 ? `−${-bonus}` : `+${bonus}`, "",
@@ -486,8 +457,16 @@ function page() {
 
   function checkSent() {
     const sent = memory.get("sent");
-    if (!sent || sending || !sent.accepted) return;
-    const what = fate(sent, state, Date.now());
+    if (!sent || sending) return;
+    const what = fate(sent, state, live, Date.now());
+    const arrived = what === "done" || (live && live.who === sent.who && squeeze(live.text) === squeeze(sent.text));
+    if (!sent.accepted) {
+      // The answer was lost, so the text is still in the field, unless it did arrive.
+      if (!arrived) return;
+      memory.set("sent", { ...sent, accepted: true });
+      $("problem").textContent = "";
+      if (squeeze(field.value) === squeeze(sent.text)) write("");
+    }
     if (what === "done") memory.set("sent", null);
     if (what === "restore") restore(sent);
     if (what === "wait" && state.status === "ready") setTimeout(load, 4200);
@@ -546,29 +525,32 @@ function page() {
 
   /* ---- The server ---- */
 
-  let changes = 0;     // events that make an answer already on its way too old
   let loading = false;
   let loadAgain = false;
+  let current = false;   // the state belongs to this connection
+  let missed = [];       // events that a state on its way may not hold yet
 
   async function load() {
     if (ended) return;
     if (loading) { loadAgain = true; return; }
     loading = true;
+    const from = stream;
     try {
-      for (let tries = 0; tries < 6; tries += 1) {
+      do {
         loadAgain = false;
-        const before = changes;
+        if (current) missed = [];
         const answer = await fetch("/api/state", { cache: "no-store", signal: AbortSignal.timeout(20000) });
-        if (answer.status === 401 || answer.status === 403) { end(); return; }
+        if (answer.status === 401) { end(); return; }
         if (!answer.ok) throw new Error();
         const fresh = await answer.json();
-        if (changes === before || tries === 5) take(fresh);
-        if (changes === before && !loadAgain) break;
-      }
+        if (stream === from) take(fresh);
+        else loadAgain = true;
+      } while (loadAgain && stream === from);
     } catch {
-      lost();
+      if (stream === from) lost();
     } finally {
       loading = false;
+      if (loadAgain) load();
     }
   }
 
@@ -577,8 +559,6 @@ function page() {
     for (const name of ["mine", "party", "here", "quests", "handouts", "known", "seats", "log", "exits"]) {
       if (!Array.isArray(fresh[name])) fresh[name] = [];
     }
-    const missed = gap;
-    gap = false;
     const hadMore = more;
     const before = newestId(lines);
     state = fresh;
@@ -586,7 +566,15 @@ function page() {
     const keptOlder = merged.lines.length > fresh.log.length;
     more = merged.more ?? (keptOlder ? hadMore : true);
     lines = merged.lines;
-    live = settle(live, fresh, missed);
+    live = unfinished(fresh);
+    // Events are applied when they come, and once more on a state that is older than they are.
+    for (const { id, kind, data } of missed.filter((one) => one.id > fresh.seq)) {
+      if (kind === "status") { state.status = data.status; state.acting = data.acting || ""; }
+      else live = step(live, kind, data);
+      if (kind === "changed") loadAgain = true;
+    }
+    missed = [];
+    current = true;
     whispers = whispers.filter((one) => !fresh.log.some((line) =>
       line.kind === "whisper" && line.id > one.after && line.text === one.text));
 
@@ -610,8 +598,10 @@ function page() {
     stream?.close();
     clearTimeout(retry);
     $("link").textContent = "";
-    $("problem").textContent = "This device no longer has a seat at the table. "
-      + "Ask your Game Master for a new link. Your text is kept here.";
+    $("problem").textContent = state
+      ? "This device no longer has a seat at the table. Ask your Game Master for a new link."
+      : "This device has no seat at the table yet. Open the link your Game Master gave you, or ask for one.";
+    if (!state) for (const part of [$("asking"), $("writing"), document.querySelector("nav")]) part.hidden = true;
     drawAct();
   }
 
@@ -625,7 +615,8 @@ function page() {
     stream?.close();
     stream = null;
     online = false;
-    gap = true;
+    current = false;
+    missed = [];
     $("link").textContent = state ? "Reconnecting…" : "Connecting…";
     drawAct();
     clearTimeout(retry);
@@ -637,6 +628,8 @@ function page() {
     if (ended) return;
     clearTimeout(retry);
     stream?.close();
+    current = false;
+    missed = [];
     const mine = new EventSource("/api/events");
     stream = mine;
     mine.addEventListener("open", async () => {
@@ -659,8 +652,10 @@ function page() {
         if (stream !== mine) return;
         let data;
         try { data = JSON.parse(event.data) || {}; } catch { return; }
-        if (kind !== "story" && kind !== "refused") changes += 1;
-        react(data);
+        const id = Number(event.lastEventId);
+        if (current && id <= state.seq) return;
+        if (loading || !current) missed.push({ id, kind, data });
+        if (current || kind === "refused" || kind === "whisper") react(data);
       });
     }
   }
@@ -668,7 +663,7 @@ function page() {
   async function checkSeat() {
     try {
       const answer = await fetch("/api/state", { cache: "no-store" });
-      if (answer.status === 401 || answer.status === 403) end();
+      if (answer.status === 401) end();
     } catch { /* Not reachable: the next try comes by itself. */ }
   }
 
@@ -685,14 +680,14 @@ function page() {
   function turnEvent(kind) {
     return (data) => {
       keepingPlace(() => {
-        live = step(live, kind, data, newestId(lines));
+        live = step(live, kind, data);
         drawLive();
       }, kind !== "withdrawn");
-      if (kind === "dice" && live.dice.length) {
-        const text = live.dice.join(". ");
-        if (spokenDice !== `${data.turn} ${text}`) say(text);
-        spokenDice = `${data.turn} ${text}`;
+      if (kind === "dice" && live.dice.length && spokenDice !== live.dice.join(". ")) {
+        spokenDice = live.dice.join(". ");
+        say(spokenDice);
       }
+      if (kind === "action") spokenDice = "";
       if (kind === "told") say(live.story);
       if (kind !== "story") {
         watchWaiting();
@@ -714,11 +709,8 @@ function page() {
     told: turnEvent("told"),
     status({ status, acting }) {
       if (!state) return;
-      const starts = status === "telling" && state.status !== "telling";
       state.status = status;
       state.acting = acting || "";
-      if (starts && !live) live = newTurn(newestId(lines), { who: state.acting });
-      if (starts) live.whole = true;
       keepingPlace(drawLive, false);
       watchWaiting();
       drawAct();
@@ -789,7 +781,6 @@ function page() {
     if (document.hidden) { hiddenAt = Date.now(); return; }
     if (ended) return;
     if (!online || Date.now() - hiddenAt > 20000) {
-      gap = true;
       wait = 1000;
       connect();
     }
@@ -801,7 +792,7 @@ function page() {
 }
 
 if (typeof document === "undefined") {
-  module.exports = { mergeLog, step, settle, inLog, readDice, whyNot, fate, newTurn };
+  module.exports = { mergeLog, step, unfinished, readDice, whyNot, fate };
 } else {
   page();
 }

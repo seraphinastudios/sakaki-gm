@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -52,7 +53,8 @@ class FakeTable:
         self.ids = itertools.count(1)
         self.turns = itertools.count(1)
         self.status, self.acting = "ready", ""
-        self.fight = self.scene = None
+        self.fight = self.scene = self.live = None
+        self.seq = 0
         self.log = []
         for number in range(1, 31):
             self.add("action", "Tess Alder", f"I look behind door number {number}.")
@@ -73,9 +75,10 @@ class FakeTable:
 
     def publish(self, kind, data, to="all"):
         with self.lock:
+            self.seq += 1
             for seat, stream in self.streams:
                 if to in ("all", seat):
-                    stream.put((kind, data))
+                    stream.put((self.seq, kind, data))
 
     def set_status(self, status, acting=""):
         self.status, self.acting = status, acting
@@ -103,7 +106,8 @@ class FakeTable:
             online = {one for one, _ in self.streams}
             return {
                 "seat": {"id": seat, "name": self.seats[seat]},
-                "status": self.status, "acting": self.acting,
+                "status": self.status, "acting": self.acting, "seq": self.seq,
+                "live": self.live and dict(self.live),
                 "location": "The Wick and Barrel inn", "exits": ["The old mill", "The river road"],
                 "place_text": "A low, smoky inn where the river road meets the forest.",
                 "mine": [tess, wren] if seat == 1 else [bram],
@@ -133,33 +137,41 @@ class FakeTable:
             if "refuse" in text:
                 threading.Timer(0.3, self.publish, ("refused", {"text": f"{name} is down and cannot act."}, seat)).start()
                 return 202, {}
+            self.live = {"who": name, "text": text, "dice": [], "story": ""}
             self.set_status("thinking", name)
+            self.publish("action", {"who": name, "text": text})
         threading.Thread(target=self.play, args=(seat, name, text), daemon=True).start()
         return 202, {}
 
-    def tell(self):
-        self.set_status("telling", self.acting)
+    def tell(self, turn, dice):
+        with self.lock:
+            self.live.update(dice=dice, story="")
+            self.set_status("telling", self.acting)
+            self.publish("dice", {"turn": turn, "lines": dice})
         for piece in re.findall(r"\S+\s*", STORY):
-            self.publish("story", {"text": piece})
+            with self.lock:
+                self.live["story"] += piece
+                self.publish("story", {"text": piece})
             time.sleep(self.pace)
 
     def play(self, seat, name, text):
         turn = next(self.turns)
         dice = [f"{name}: DEX check (stealth) — d20 14 +5 = 19 — success",
                 f"Snikket: attack on {name} (scimitar) — d20 6 +4 = 10 — miss"]
-        self.publish("action", {"who": name, "text": text})
         time.sleep(12 if "slow" in text else self.pace * 10)
-        self.publish("dice", {"turn": turn, "lines": dice})
-        self.tell()
+        self.tell(turn, dice)
         if "withdraw" in text or "waiting" in text:
-            self.publish("withdrawn", {})
+            with self.lock:
+                self.live["story"] = ""
+                self.publish("withdrawn", {})
             if "waiting" in text:
                 self.set_status("waiting", name)
                 time.sleep(self.pace * 80)
-            self.publish("dice", {"turn": turn, "lines": dice})
-            self.tell()
-        self.publish("told", {"turn": turn, "text": STORY})
+            self.tell(turn, dice)
         with self.lock:
+            self.live["story"] = STORY
+            self.publish("told", {"turn": turn, "text": STORY})
+            self.live = None
             self.add("action", name, text)
             for line in dice:
                 self.add("dice", "Dice", line)
@@ -215,10 +227,10 @@ def handler_for(table):
                 return self.reply(200, file.read_bytes(), TYPES[file.suffix]) if file.is_file() else self.reply(404, {})
             if path.startswith("/join/"):
                 return self.reply(200, (WEB / "join.html").read_bytes(), "text/html")
-            if self.seat is None:
-                return self.reply(401, {"error": "Ask for a link."})
             if path == "/":
                 return self.reply(200, (WEB / "player.html").read_bytes(), "text/html")
+            if self.seat is None:
+                return self.reply(401, {"error": "Ask for a link."})
             if path == "/api/state":
                 return self.reply(200, table.state(self.seat))
             if path == "/api/log":
@@ -242,8 +254,8 @@ def handler_for(table):
             try:
                 while True:
                     try:
-                        kind, data = mine[1].get(timeout=2)
-                        self.wfile.write(f"event: {kind}\ndata: {json.dumps(data)}\n\n".encode())
+                        number, kind, data = mine[1].get(timeout=2)
+                        self.wfile.write(f"id: {number}\nevent: {kind}\ndata: {json.dumps(data)}\n\n".encode())
                     except queue.Empty:
                         self.wfile.write(b": still here\n\n")
                     self.wfile.flush()
@@ -309,7 +321,7 @@ def run(expression):
         f"const p = require({json.dumps(str(WEB / 'player.js'))});"
         "const line = (id, kind = 'story', text = 'x', who = 'GM') => ({id, kind, who, text});"
         "const many = (from, to) => Array.from({length: to - from + 1}, (_, i) => line(from + i));"
-        "const play = (events, live = null) => events.reduce((l, [k, d]) => p.step(l, k, d, 7), live);"
+        "const play = (events, live = null) => events.reduce((l, [k, d]) => p.step(l, k, d), live);"
         f"console.log(JSON.stringify({expression}))"
     )
     done = subprocess.run([node, "-e", code], capture_output=True, text=True, timeout=30)
@@ -323,7 +335,7 @@ START = "['action', {who: 'Tess', text: 'I  hide'}], ['dice', {turn: 3, lines: [
 def test_dice_of_the_same_turn_never_show_twice():
     live = run(f"play([{START}, ['dice', {{turn: 3, lines: ['a', 'b']}}]])")
     assert live["dice"] == ["a", "b"]
-    assert live["action"] == "I  hide"
+    assert live["text"] == "I  hide"
 
 
 def test_pieces_are_withdrawn_and_replaced_by_the_whole_story():
@@ -335,16 +347,16 @@ def test_pieces_are_withdrawn_and_replaced_by_the_whole_story():
     assert run("play([['withdrawn', {}]])") is None
 
 
-def test_a_story_without_its_beginning_waits_for_the_whole():
-    assert run("play([['story', {text: 'middle'}], ['story', {text: ' end'}]]).story") == ""
-    assert run("play([['story', {text: 'middle'}], ['told', {turn: 1, text: 'All.'}]]).story") == "All."
+def test_an_unfinished_turn_goes_on_from_the_state():
+    state = "{live: {who: 'Tess', text: 'I hide', dice: ['a'], story: 'One '}, log: [line(1)]}"
+    live = run(f"play([['story', {{text: 'two'}}]], p.unfinished({state}))")
+    assert (live["who"], live["dice"], live["story"]) == ("Tess", ["a"], "One two")
+    assert run("p.unfinished({live: null, log: []})") is None
 
 
-def test_a_story_told_later_with_the_same_dice_is_shown_from_its_beginning():
-    joined = "p.settle(null, {status: 'waiting', acting: 'Tess', log: []}, false)"
-    assert run(f"{joined}.whole") is False
-    again = f"play([['dice', {{turn: 3, lines: ['a']}}], ['story', {{text: 'One'}}]], {joined})"
-    assert run(f"{again}.story") == "One"
+def test_a_turn_that_is_already_in_the_log_is_not_shown_twice():
+    state = "{live: {who: 'Tess', text: 'I hide', dice: [], story: 'All.'}, log: [line(8, 'story', 'All.')]}"
+    assert run(f"p.unfinished({state})") is None
 
 
 def test_older_lines_stay_only_without_a_hole():
@@ -357,23 +369,6 @@ def test_an_undone_turn_leaves_the_story():
     assert run("p.mergeLog(many(1, 60), many(8, 57)).lines.map((l) => l.id)") == list(range(1, 58))
     assert run("p.mergeLog(many(1, 9), many(1, 5))") == {
         "lines": run("many(1, 5)"), "more": False}
-
-
-def test_a_saved_turn_is_shown_once():
-    live = f"play([{START}, ['told', {{turn: 3, text: 'All.'}}]])"
-    saved = "[line(8, 'action', 'I hide', 'Tess'), line(9, 'dice', 'a', 'Dice'), line(10, 'story', 'All.')]"
-    assert run(f"p.settle({live}, {{status: 'telling', log: {saved}}}, false)")["story"] == ""
-    assert run(f"p.settle({live}, {{status: 'ready', log: []}}, false)") is None
-    old = "[line(6, 'action', 'I hide', 'Tess')]"
-    assert run(f"p.settle({live}, {{status: 'paused', log: {old}}}, false)")["story"] == "All."
-
-
-def test_after_a_lost_connection_no_half_story_stays():
-    live = f"play([{START}, ['story', {{text: 'Half'}}]])"
-    kept = run(f"p.settle({live}, {{status: 'telling', acting: 'Tess', log: []}}, true)")
-    assert (kept["story"], kept["whole"], kept["dice"]) == ("", False, ["a", "b"])
-    other = run(f"p.settle({live}, {{status: 'thinking', acting: 'Bram', log: []}}, true)")
-    assert (other["who"], other["action"], other["dice"]) == ("Bram", "", [])
 
 
 def test_the_engines_dice_lines_are_understood():
@@ -405,10 +400,59 @@ def test_a_sent_text_comes_back_when_it_never_became_a_turn():
     sent = "{text: 'I  hide', who: 'Tess', after: 7, at: 0}"
     saved = "[line(8, 'action', 'I hide', 'Tess')]"
     earlier = "[line(7, 'action', 'I hide', 'Tess')]"
-    assert run(f"p.fate({sent}, {{status: 'ready', log: {saved}}}, 9000)") == "done"
-    assert run(f"p.fate({sent}, {{status: 'telling', log: {earlier}}}, 9000)") == "wait"
-    assert run(f"p.fate({sent}, {{status: 'ready', log: {earlier}}}, 1000)") == "wait"
-    assert run(f"p.fate({sent}, {{status: 'ready', log: {earlier}}}, 9000)") == "restore"
+    assert run(f"p.fate({sent}, {{status: 'ready', log: {saved}}}, null, 9000)") == "done"
+    assert run(f"p.fate({sent}, {{status: 'telling', log: {earlier}}}, null, 9000)") == "wait"
+    assert run(f"p.fate({sent}, {{status: 'ready', log: {earlier}}}, null, 1000)") == "wait"
+    assert run(f"p.fate({sent}, {{status: 'ready', log: {earlier}}}, null, 9000)") == "restore"
+    playing = "{who: 'Tess', text: 'I hide'}"
+    assert run(f"p.fate({sent}, {{status: 'ready', log: {earlier}}}, {playing}, 9000)") == "wait"
+
+
+# ---- The real server gives what the page and the fake server expect ----
+
+
+def test_the_real_server_sends_the_same_fields_and_files(tmp_path):
+    from table_campaign import Dice, Script, attack, campaign, verdict
+
+    from sakaki_gm.table.host import Table
+    from sakaki_gm.table.server import make_server
+
+    db, path, ids = campaign(tmp_path)
+    db.close()
+    table = Table(path, Script([verdict(checks=[attack(target="Odile")])]), rng=Dice(15, 3))
+    server, app = make_server(table, "127.0.0.1", 0, ["127.0.0.1"])
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    home = app.address
+
+    def ask(address, data=None):
+        request = urllib.request.Request(
+            home + address, data and json.dumps(data).encode(), {"Origin": home, "Cookie": cookie})
+        with urllib.request.urlopen(request, timeout=10) as answer:
+            return answer.headers, answer.read()
+
+    cookie = ""
+    try:
+        seat, token = table.seats.add("Zoey", [ids.tess])
+        table.seats.add("Avery", [ids.bram])
+        for name in ("player.js", "player.css", "join.js", "theme.css"):
+            assert ask(f"/static/{name}")[1] == (WEB / name).read_bytes()
+        assert ask(f"/join/{token}")[1] == (WEB / "join.html").read_bytes()
+        cookie = ask("/api/join", {"token": token})[0]["Set-Cookie"].split(";")[0]
+        table.act(seat, ids.tess, "Tess", "I stab Odile", "one")
+        table.call(lambda engine: None)
+        real = json.loads(ask("/api/state")[1])
+    finally:
+        server.shutdown()
+        server.server_close()
+        table.stop()
+    fake = FakeTable().state(1)
+    assert set(real) == set(fake)
+    for part in ("mine", "party", "here", "seats", "log"):
+        assert set(real[part][0]) == set(fake[part][0]), part
+    assert [line["kind"] for line in real["log"]] == ["action", "dice", "story"]
+    assert run(f"p.readDice({json.dumps(real['log'][1]['text'])})")["won"] is True
+    sent = json.dumps({"text": "I stab Odile", "who": "Tess", "after": 0, "at": 0})
+    assert run(f"p.fate({sent}, {json.dumps(real)}, null, 9000)") == "done"
 
 
 if __name__ == "__main__":
