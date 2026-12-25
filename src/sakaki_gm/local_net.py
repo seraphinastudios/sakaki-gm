@@ -1,7 +1,7 @@
-"""Keep model traffic inside the house.
+"""Keep model and table traffic inside the house.
 
-Every request that carries campaign text or an API key goes through this
-module. A model server must resolve only to loopback or private addresses, and
+Every request to a model server or a campaign table goes through this module.
+The server must resolve only to loopback or private addresses, and
 environment proxies and redirects are not followed, because either could carry
 the request somewhere else.
 """
@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 
 
 class NotLocalError(RuntimeError):
-    """The configured model server is not on this machine or its network."""
+    """The configured server is not on this machine or its network."""
 
 
 # Loopback, the private IPv4 ranges, and IPv6 unique local addresses.
@@ -42,10 +42,13 @@ def require_local_url(url: str, *, resolve=socket.getaddrinfo) -> str:
     wrong setting, not against a hostile name server.
     """
     url = str(url or "").strip()
-    parts = urlsplit(url)
-    host = parts.hostname
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+    except ValueError as exc:
+        raise NotLocalError(f"The server address is not valid: {exc}") from exc
     if parts.scheme not in ("http", "https") or not host:
-        raise NotLocalError("Set the base URL to a local http:// or https:// address.")
+        raise NotLocalError("Set a local http:// or https:// server address.")
     try:
         port = parts.port or (443 if parts.scheme == "https" else 80)
         found = {
@@ -53,11 +56,12 @@ def require_local_url(url: str, *, resolve=socket.getaddrinfo) -> str:
             for info in resolve(host, port, type=socket.SOCK_STREAM)
         }
     except (OSError, UnicodeError, ValueError) as exc:
-        raise NotLocalError(f"Could not find the model server {host!r}: {exc}") from exc
-    if not found or not all(_is_home_address(address) for address in found):
+        raise NotLocalError(f"Could not find the server {host!r}: {exc}") from exc
+    outside = sorted(address for address in found if not _is_home_address(address))
+    if outside or not found:
         raise NotLocalError(
-            f"{host} is outside this network. Sakaki GM only sends campaign "
-            "text to a model server on this machine or its private network."
+            f"{host} is outside this network ({', '.join(outside) or 'no address'}). "
+            "Sakaki GM only uses servers on this machine or its private network."
         )
     return url
 

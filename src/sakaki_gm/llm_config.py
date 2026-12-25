@@ -137,7 +137,7 @@ def load_config(path=None) -> dict:
                 ]
             profiles = loaded.get("model_profiles")
             if isinstance(profiles, dict):
-                cfg["model_profiles"] = {
+                cfg["model_profiles"] = _local_profile_keys({
                     key: list(dict.fromkeys(
                         capability for capability in capabilities
                         if isinstance(capability, str)
@@ -146,7 +146,7 @@ def load_config(path=None) -> dict:
                     for key, capabilities in profiles.items()
                     if isinstance(key, str)
                     and isinstance(capabilities, list)
-                }
+                })
             ui = loaded.get("ui")
             if isinstance(ui, dict):
                 for key in cfg["ui"]:
@@ -216,11 +216,15 @@ def normalize_model_entry(value, *, fallback_index: int = 0) -> dict:
     entry["purpose"] = str(raw.get("purpose") or "").strip()
     provider = str(raw.get("provider") or "").strip()
     # A cloud provider saved by an earlier version keeps its address, which
-    # local_net refuses with a clear message; its key is never sent.
-    entry["provider"] = provider if provider in PRESETS else DEFAULT_PROVIDER
+    # local_net refuses with a clear message. Without an address its key would
+    # go to the local default, so that key is dropped.
+    was_cloud = bool(provider) and provider not in PRESETS
+    entry["provider"] = DEFAULT_PROVIDER if was_cloud or not provider else provider
     entry["base_url"] = str(raw.get("base_url") or entry["base_url"]).strip()
     entry["model"] = str(raw.get("model") or "").strip()
     entry["api_key"] = str(raw.get("api_key") or "")
+    if was_cloud and not str(raw.get("base_url") or "").strip():
+        entry["api_key"] = ""
     rag_mode = raw.get("rag_mode", entry["rag_mode"])
     if not isinstance(rag_mode, str) or rag_mode not in RAG_MODES:
         rag_mode = "tools"
@@ -523,6 +527,27 @@ def desk_mode(cfg: dict | None = None) -> str:
     if cfg is None:
         cfg = load_config()
     return desk_mode_from_config(cfg)
+
+
+def _local_profile_keys(profiles: dict) -> dict:
+    """Move capability labels saved under a removed provider to the local one."""
+    result = {}
+    moved = {}
+    for key, capabilities in profiles.items():
+        try:
+            provider, base_url, model = json.loads(key)
+        except (TypeError, ValueError):
+            result[key] = capabilities
+            continue
+        if str(provider) in PRESETS:
+            result[key] = capabilities
+        else:
+            moved[model_profile_key({
+                "provider": DEFAULT_PROVIDER,
+                "base_url": base_url,
+                "model": model,
+            })] = capabilities
+    return {**moved, **result}
 
 
 def model_profile_key(settings: dict) -> str:

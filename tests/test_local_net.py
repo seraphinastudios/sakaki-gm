@@ -5,9 +5,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from sakaki_gm.llm_client import list_models, test_connection as check_connection
-from sakaki_gm.llm_config import load_config, resolve_api_key
+from sakaki_gm.llm_client import complete, list_models, test_connection as check_connection
+from sakaki_gm.llm_config import load_config, model_profile_key, resolve_api_key
 from sakaki_gm.local_net import NotLocalError, local_openai_client, require_local_url
+from sakaki_gm.model_capability_tests import run_capability_tests
+from sakaki_gm.net.client import TableClient, TableClientError
 
 
 def _resolver(*addresses):
@@ -39,7 +41,7 @@ def test_one_outside_address_is_enough_to_refuse():
         require_local_url("http://mixed/v1", resolve=_resolver("10.0.0.1", "1.1.1.1"))
 
 
-@pytest.mark.parametrize("url", ["", "ftp://127.0.0.1/", "127.0.0.1:11434", "http://", "http://127.0.0.1:99999999/v1"])
+@pytest.mark.parametrize("url", ["", "ftp://127.0.0.1/", "127.0.0.1:11434", "http://", "http://127.0.0.1:99999999/v1", "http://[::1/v1"])
 def test_unusable_urls_are_refused(url):
     with pytest.raises(NotLocalError):
         require_local_url(url)
@@ -52,9 +54,16 @@ def test_every_http_path_refuses_an_outside_server(monkeypatch):
         lambda *_a, **_k: pytest.fail("a request was sent"),
     )
     settings = {"base_url": "https://1.1.1.1/v1", "model": "m", "api_key": "secret"}
-    for call in (list_models, check_connection, local_openai_client):
+    for call in (
+        list_models,
+        check_connection,
+        run_capability_tests,
+        lambda chosen: complete(chosen, "system", "user"),
+    ):
         with pytest.raises(NotLocalError):
             call(settings)
+    with pytest.raises(TableClientError, match="outside this network"):
+        TableClient("http://1.1.1.1:8765", secret="secret").health()
 
 
 @pytest.fixture
@@ -127,3 +136,25 @@ def test_saved_cloud_entry_is_kept_but_refused(tmp_path):
     assert entry["provider"] == "openai_compatible"
     with pytest.raises(NotLocalError):
         list_models(entry)
+
+
+def test_saved_cloud_key_without_an_address_is_dropped(tmp_path):
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"models": [{"id": "a", "provider": "spacexai", "api_key": "cloud"}]}))
+    assert load_config(path)["models"][0]["api_key"] == ""
+
+
+def test_labels_follow_a_removed_provider(tmp_path):
+    def key(provider, model):
+        return model_profile_key({"provider": provider, "base_url": "http://10.0.0.5/v1", "model": model})
+
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"model_profiles": {
+        key("openai_compatible", "both"): ["chat"],
+        key("spacexai", "both"): ["vision"],
+        key("spacexai", "old"): ["tool_use"],
+    }}))
+    assert load_config(path)["model_profiles"] == {
+        key("openai_compatible", "both"): ["chat"],
+        key("openai_compatible", "old"): ["tool_use"],
+    }
