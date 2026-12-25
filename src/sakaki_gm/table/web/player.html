@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="robots" content="noindex">
+<title>The table</title>
+<link rel="stylesheet" href="/static/theme.css">
+<link rel="stylesheet" href="/static/player.css">
+<script src="/static/player.js" defer></script>
+</head>
+<body class="table" data-view="story" data-side="sheet">
+
+<header>
+  <button type="button" id="scene" hidden aria-label="Show the picture of this scene"><img alt=""></button>
+  <h1 id="place">The table</h1>
+  <p id="link" role="status"></p>
+</header>
+
+<nav aria-label="Parts of the page">
+  <button type="button" data-view="story">Story<span id="news" hidden><span class="unseen">, something new</span></span></button>
+  <button type="button" data-view="sheet">Character</button>
+  <button type="button" data-view="people">People</button>
+  <button type="button" data-view="journal">Journal</button>
+</nav>
+
+<section id="fight" aria-label="Fight" hidden>
+  <h2 id="round"></h2>
+  <ol id="order"></ol>
+</section>
+
+<main id="story" tabindex="0" aria-label="Story">
+  <div class="page">
+    <button type="button" id="older" hidden>Earlier in the story</button>
+    <p id="empty" hidden>The story has not begun yet. Say what your character does, and it will.</p>
+    <div id="log"></div>
+    <div id="live"></div>
+  </div>
+</main>
+
+<aside id="side" aria-label="Character, people and journal">
+  <section id="sheet" aria-label="Character"></section>
+  <section id="people" aria-label="People"></section>
+  <section id="journal" aria-label="Journal"></section>
+</aside>
+
+<form id="act" autocomplete="off">
+  <button type="button" id="newest" hidden>Newest ↓</button>
+  <p id="problem" role="alert"></p>
+  <div id="asking">
+    <label for="text" id="ask">What do you do?</label>
+    <label for="who" class="unseen">Character</label>
+    <select id="who" hidden></select>
+  </div>
+  <div id="writing">
+    <textarea id="text" rows="1" readonly aria-describedby="reason"></textarea>
+    <button type="submit" class="main" id="send" disabled>Send</button>
+  </div>
+  <p id="reason">Opening the table…</p>
+</form>
+
+<dialog id="picture" aria-label="The scene">
+  <img alt="The scene as it looks now">
+  <form method="dialog"><button>Close</button></form>
+</dialog>
+
+<div id="spoken" class="unseen" role="status" aria-live="polite"></div>
+<noscript><p>This page needs JavaScript. Turn it on and load the page again.</p></noscript>
+</body>
+</html>
