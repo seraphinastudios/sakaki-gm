@@ -1,6 +1,6 @@
 # Web table: play in the browser, run by local models (design)
 
-Status: approved. The [turn engine](turn-engine.md) is built; the server and the pages are not.
+Status: approved. The [turn engine](turn-engine.md), the server and the pictures are built; the pages follow.
 
 ## Goal
 
@@ -19,8 +19,8 @@ only one that touches the campaign, the model or the pictures.
 phones and PCs ── browser page ──► table server (Lyra)
                                      ├─ campaign file (SQLite), the only writer
                                      ├─ turn engine: checks → dice and damage → story → changes
-                                     ├─ LiteLLM gateway: text, later pictures
-                                     └─ imgdb library: portraits, scenes, maps
+                                     ├─ LiteLLM gateway: text and pictures
+                                     └─ picture folder: portraits, scenes, maps
 ```
 
 The Tk desk stays for preparing a campaign. It must be closed during play,
@@ -133,7 +133,8 @@ player and to the story step.
 | --- | --- | --- |
 | Referee, story, changes | `qwen3:30b-a3b-instruct-2507-q4_K_M` | best in the trial |
 | The same, when Lyra is slow to answer | `large`, thinking off | `qwen3:14b` on Lyra and Sirius, `qwen3:8b` on Orion and Vega; the 8B is not tried yet |
-| Recaps, picture prompts | `helper-fast` | never uses Lyra |
+| Recaps | `helper-fast` | never uses Lyra |
+| Pictures | `flux2-klein-4b`, or `flux2-klein-4b-background` when nobody waits | see [Pictures](#pictures) |
 | Finding old notes | `nomic-embed-text:v1.5` | later |
 
 Lyra unloads its model after two idle minutes, and at once when another program
@@ -186,21 +187,43 @@ without it.
 
 ## Pictures
 
-- Pictures come through the gateway's image route, which is not built yet. Sirius
-  draws first, then Lyra.
-- Planned limits: 512 to 1536 pixels a side, prompts up to 4,000 characters and
-  240 seconds per request. One picture is drawn at a time with two waiting; more
-  get "try later". There is no editing of pictures.
-- A picture should take about 3 seconds, or 10 to 30 when the model must load.
-  If neither Sirius nor Lyra can draw, the answer is "not now". The page then
-  keeps the old picture, and the GM can ask again.
-- Drawing on Lyra unloads the chat model there, so pictures are drawn between
-  scenes and play never waits for them.
-- Each campaign gets its own `imgdb` library. A campaign table links an object,
-  such as `character:3`, to a picture's hash, its role and whether players may
-  see it. `imgdb` also gets the object as a tag, for browsing. Its library part
-  works without its window; this was tried with two stand-in pictures.
-- Pictures can also be added by hand.
+Built in `table/pictures.py`, with a panel for the GM page in `web/pictures.js`.
+
+- **Who draws:** the home gateway's image route, on whichever of Sirius, Lyra and
+  Vega is free. A picture took about 3 seconds in the first tries on 2026-12-24 and
+  25, and 16 to 28 when the model had to load or the background model drew it.
+- **When:** one at a time, and only started while the table is ready or paused,
+  because drawing can unload the chat model. The table never waits for a picture, but a
+  story may start later while one is being drawn. When no machine can draw, the GM page
+  says so and the GM can ask again.
+- **New places** get a picture by themselves, through the background model. While no
+  machine is free or the server does not answer, the table tries again after 1, 2, 5, 10
+  and 15 minutes, then gives up. A refused key or request ends it at once. The GM can
+  switch this off.
+- **Secrets:** a picture for the players is described with public texts, visible names
+  and told stories only. For a player's own character, the sheet's race, class, gender,
+  sex, age and appearance are used too, and the whole party sees that picture: keep
+  secrets out of those fields. Code writes the description, not a model. The first picture of
+  something is shown at once, which can be switched off. Later ones, and everything
+  drawn from secrets or in the GM's own words, wait until the GM shows them.
+- **One style text** counts for the whole campaign. Portraits leave out the person's
+  name, because the model paints it across the picture, unless it says what they are,
+  such as "Goblin Boss". Looks and gender are a guess
+  unless the public text or the sheet mentions them.
+- **Tasteful only:** sexual words are refused or left out of the description. Nothing
+  checks the finished picture.
+- **Files** lie in the campaign's table folder, named after their content, together with
+  a small database that says what each one shows and whether players may see it. It is
+  not in the campaign file, so undo neither loses a picture nor counts one as an edit.
+  Only PNG, JPEG and WebP are accepted, and their hidden data is removed.
+- **By hand:** the GM can add pictures from their own device.
+- **The key** lies in `~/.config/dnd-gm/images.key`, or where `SAKAKI_PICTURES_KEY_FILE`
+  says; `SAKAKI_PICTURES_URL` sets another server. Without a key everything else works.
+
+`imgdb`, the first plan for storage, would have made PyQt5 a required install.
+
+Not tried yet: how much a picture delays the next story, and a real refusal followed
+by the second try.
 
 ## Order of work
 
