@@ -15,6 +15,7 @@ from __future__ import annotations
 import base64
 import binascii
 import hashlib
+import http.client
 import json
 import logging
 import os
@@ -29,7 +30,7 @@ import weakref
 import zlib
 from collections import deque
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from sakaki_gm.gm import world_value
@@ -48,6 +49,7 @@ BACKGROUND_MODEL = "flux2-klein-4b-background"
 ANSWER_SECONDS = 300
 # The key allows ten requests a minute.
 SECONDS_BETWEEN = 7
+LOOK_AGAIN_SECONDS = 5
 # The background model is refused while any chat model is loaded, which is normal
 # right after a turn. So ask again a few times, ever more slowly.
 AUTO_WAITS = (60, 120, 300, 600, 900)
@@ -63,7 +65,7 @@ MAX_WORDS = 800
 SHAPES = {"wide": "1344x768", "tall": "832x1088", "square": "1024x1024"}
 DEFAULT_SHAPE = {"place": "wide", "character": "tall", "note": "square"}
 DEFAULT_STYLE = (
-    "Painterly fantasy book illustration, visible brush strokes, warm muted colours, "
+    "Painterly fantasy illustration, visible brush strokes, warm muted colours, "
     "soft natural light, calm composition."
 )
 DEFAULTS = {"style": DEFAULT_STYLE, "auto": True, "show_at_once": True}
@@ -133,8 +135,7 @@ def read_picture(data: bytes) -> Picture:
     return picture
 
 
-_PNG_KEPT = {b"IHDR", b"PLTE", b"tRNS", b"gAMA", b"cHRM", b"sRGB", b"iCCP", b"sBIT",
-             b"IDAT", b"IEND"}
+_PNG_KEPT = {b"IHDR", b"PLTE", b"tRNS", b"gAMA", b"cHRM", b"sRGB", b"sBIT", b"IDAT", b"IEND"}
 
 
 def _read_png(data: bytes) -> Picture:
@@ -160,7 +161,7 @@ def _read_png(data: bytes) -> Picture:
 
 _JPEG_FRAMES = set(range(0xC0, 0xD0)) - {0xC4, 0xC8, 0xCC}
 _JPEG_KEPT = _JPEG_FRAMES | {0xC4, 0xCC, 0xDA, 0xDB, 0xDD}
-_NEXT_MARKER = re.compile(rb"\xff+([^\x00\xff\xd0-\xd7])", re.DOTALL)
+_NEXT_MARKER = re.compile(rb"\xff[^\x00\xff\xd0-\xd7]", re.DOTALL)
 
 
 def _read_jpeg(data: bytes) -> Picture:
@@ -188,13 +189,12 @@ def _read_jpeg(data: bytes) -> Picture:
             if size is None or following is None:
                 raise NotAPicture("The picture file is damaged or cut off.")
             end, scanned = following.start(), True
-        if (
-            marker in _JPEG_KEPT
-            or (marker == 0xE0 and body.startswith(b"JFIF\0"))
-            or (marker == 0xE2 and body.startswith(b"ICC_PROFILE\0"))
-            or (marker == 0xEE and body.startswith(b"Adobe"))
-        ):
+        if marker in _JPEG_KEPT:
             kept.append(data[at:end])
+        elif marker == 0xE0 and body.startswith(b"JFIF\0") and len(body) >= 12:
+            kept.append(b"\xff\xe0\0\x10" + body[:12] + b"\0\0")  # without a small preview
+        elif marker == 0xEE and body.startswith(b"Adobe") and len(body) >= 12:
+            kept.append(b"\xff\xee\0\x0e" + body[:12])
         at = end
     if not scanned:
         raise NotAPicture("The picture file is empty.")
@@ -218,8 +218,8 @@ def _read_webp(data: bytes) -> Picture:
             if length != 10:
                 raise NotAPicture("The picture file is damaged.")
             canvas = tuple(int.from_bytes(body[i:i + 3], "little") + 1 for i in (4, 7))
-            # Without the marks for metadata, because that is dropped here.
-            body = bytes([body[0] & ~0x0C]) + body[1:]
+            # Without the marks for what is dropped here: colour profile, EXIF, XMP.
+            body = bytes([body[0] & ~0x2C]) + body[1:]
         elif kind == b"VP8 ":
             if body[3:6] != b"\x9d\x01\x2a":
                 raise NotAPicture("The picture file is damaged.")
@@ -229,7 +229,7 @@ def _read_webp(data: bytes) -> Picture:
                 raise NotAPicture("The picture file is damaged.")
             bits = struct.unpack_from("<I", body, 1)[0]
             size = ((bits & 0x3FFF) + 1, (bits >> 14 & 0x3FFF) + 1)
-        elif kind not in (b"ALPH", b"ICCP"):
+        elif kind != b"ALPH":
             continue
         chunks.append(struct.pack("<4sI", kind, length) + body + b"\0" * (length % 2))
     if size is None or canvas not in (None, size):
@@ -267,6 +267,7 @@ class Shelf:
                 height INTEGER NOT NULL,
                 source TEXT NOT NULL,
                 prompt TEXT NOT NULL DEFAULT '',
+                from_secrets INTEGER NOT NULL,
                 secret INTEGER NOT NULL,
                 shown INTEGER NOT NULL
             )""")
@@ -276,8 +277,11 @@ class Shelf:
             self._db.execute(
                 "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)"
             )
-            # Places that had their picture. Removing it does not bring a new one.
-            self._db.execute("CREATE TABLE IF NOT EXISTS had_one (object TEXT PRIMARY KEY)")
+            # What had a picture for the players. After that, nothing appears by itself.
+            self._db.execute(
+                "CREATE TABLE IF NOT EXISTS had_one "
+                "(object TEXT, name TEXT, PRIMARY KEY (object, name))"
+            )
 
     def close(self) -> None:
         with self._lock:
@@ -287,7 +291,9 @@ class Shelf:
         return self.folder / f"{row['hash']}.{self._ENDINGS[row['content_type']]}"
 
     def add(self, thing: Thing, picture: Picture, *, source: str, prompt: str = "",
-            secret: bool, show: bool) -> int:
+            from_secrets: bool = False, secret: bool, show: bool,
+            only_first: bool = False) -> tuple[int, bool]:
+        """Keep a picture. ``only_first``: show it only if there never was another."""
         digest = hashlib.sha256(picture.data).hexdigest()
         row = {"hash": digest, "content_type": picture.content_type}
         with self._lock:
@@ -295,19 +301,26 @@ class Shelf:
             temporary = path.with_suffix(".tmp")
             temporary.write_bytes(picture.data)
             temporary.replace(path)
+            show = show and not (only_first and self.had_one(thing))
             with self._db:
                 link = self._db.execute(
                     "INSERT INTO links (object, name, hash, content_type, width, height, "
-                    "source, prompt, secret, shown) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+                    "source, prompt, from_secrets, secret, shown) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
                     (thing.object, thing.name, digest, picture.content_type, picture.width,
-                     picture.height, source, prompt, int(secret)),
+                     picture.height, source, prompt, int(from_secrets), int(secret)),
                 ).lastrowid
-                self._db.execute("INSERT OR IGNORE INTO had_one VALUES (?)", (thing.object,))
                 if show:
                     self._show(link, thing)
-            return link
+                elif not secret:
+                    self._remember(thing)
+            return link, show
+
+    def _remember(self, thing: Thing) -> None:
+        self._db.execute("INSERT OR IGNORE INTO had_one VALUES (?, ?)", _same(thing))
 
     def _show(self, link: int, thing: Thing) -> None:
+        self._remember(thing)
         self._db.execute("UPDATE links SET shown=0 WHERE object=?", (thing.object,))
         # Once shown it is no secret any more, even when it is taken back.
         self._db.execute(
@@ -346,8 +359,8 @@ class Shelf:
     def shown(self) -> dict[str, dict]:
         return {row["object"]: row for row in self._rows("SELECT * FROM links WHERE shown")}
 
-    def had_one(self, thing: str) -> bool:
-        return bool(self._rows("SELECT 1 FROM had_one WHERE object=?", thing))
+    def had_one(self, thing: Thing) -> bool:
+        return bool(self._rows("SELECT 1 FROM had_one WHERE object=? AND name=?", *_same(thing)))
 
     def open(self, digest: str, *, everything: bool) -> tuple[bytes, str, bool] | None:
         """The bytes, their type, and whether players may see them."""
@@ -397,6 +410,11 @@ def _place(name) -> str:
     return "place:" + " ".join(str(name).split()).casefold()
 
 
+def _same(thing: Thing) -> tuple[str, str]:
+    """A number may go to somebody else; a place is its name."""
+    return thing.object, "" if thing.object.startswith("place:") else thing.name
+
+
 def _renamed(thing: Thing, row: dict) -> bool:
     return not thing.object.startswith("place:") and thing.name != row["name"]
 
@@ -437,6 +455,17 @@ def _refuse_sexual(text: str) -> None:
         raise Refused(f"Pictures at this table stay tasteful. Please leave out “{found[0]}”.")
 
 
+def _went_to(db, place: Thing) -> bool:
+    """Whether a turn brought the party here. If the GM moved them by hand, the last
+    story is about another place."""
+    for row in db.execute(
+        "SELECT outcome FROM table_turns WHERE status='done' ORDER BY id DESC"
+    ):
+        if moved := json.loads(row["outcome"]).get("move_to"):
+            return _place(moved) == place.object
+    return False
+
+
 def describe(db, thing: Thing, *, style: str, words: str = "", secrets: bool = False) -> str:
     """The text a picture is drawn from. Without ``secrets``, public text only."""
     kind, _, ref = thing.object.partition(":")
@@ -446,6 +475,8 @@ def describe(db, thing: Thing, *, style: str, words: str = "", secrets: bool = F
     if _SEXUAL.search(thing.label):
         raise CannotDraw("This name does not fit a picture.")
     lines = [style]
+    if words:
+        lines.append(words)
     if kind == "place":
         here = thing.object == _place(scene.location)
         place = scene.place if here else db.execute(
@@ -457,31 +488,37 @@ def describe(db, thing: Thing, *, style: str, words: str = "", secrets: bool = F
             lines.append(_tasteful(store.public_text(db, "place", place["object_id"]), 900))
             if secrets:
                 lines.append(_tasteful(place["description"], 900))
-        if here and scene.told_here:
+        if world := _tasteful(scene.world_public, 400):
+            lines.append("The world around it: " + world)
+        if here and scene.told_here and _went_to(db, thing):
             lines.append("What was told about it: " + _tasteful(scene.told_here[0], 900))
     elif kind == "character":
         person = scene.by_id(int(ref))
         if person is None:
             raise CannotDraw("This character no longer exists.")
-        lines.append(f"A portrait of one person in a fantasy world: {thing.label}.")
+        # Without the name: the model would paint it across the picture as a title.
+        lines.append("A portrait of one person in a fantasy world, from the waist up, "
+                     "in front of a plain, softly blurred background.")
+        about = len(lines)
         if person.player or secrets:
             looks = [str(person.data[k]) for k in _LOOKS if person.data.get(k)]
             lines.append(_tasteful(", ".join(looks), 500))
         lines.append(_tasteful(person.public, 700))
         if secrets:
             lines.append(_tasteful(person.data.get("notes"), 700))
+        for name in filter(str.strip, (person.name, person.sheet_name)):
+            lines[about:] = [
+                re.sub(rf"\b{re.escape(name)}\b", "this person", line) for line in lines[about:]
+            ]
     else:
         note = next((n for n in scene.notes if str(n["id"]) == ref), None)
         if note is None:
             raise CannotDraw("This handout no longer exists.")
-        lines.append(f"A thing the players can hold and look at: {thing.label}.")
+        lines.append(f"{thing.label}: one object from a fantasy world, seen from above, "
+                     "lying on a dark wooden table.")
         lines.append(_tasteful(note["public"], 900))
         if secrets:
             lines.append(_tasteful(note["content"], 900))
-    world = _tasteful(scene.world_public, 400)
-    if world:
-        lines.append("The world: " + world)
-    lines.append(words)
     ending = PEOPLE_RULE + ("" if kind == "note" else NO_WRITING_RULE)
     text = "\n".join(line for line in lines if line.strip())
     return text[:MAX_PROMPT - len(ending) - 1] + "\n" + ending
@@ -490,41 +527,57 @@ def describe(db, thing: Thing, *, style: str, words: str = "", secrets: bool = F
 # --- the gateway --------------------------------------------------------------
 
 
-def key_file() -> Path:
+def _url() -> str:
+    return os.environ.get(URL_SETTING) or DEFAULT_URL
+
+
+def _key_file() -> Path:
     return Path(os.environ.get(KEY_SETTING) or DEFAULT_KEY_FILE).expanduser()
 
 
-def draw(prompt: str, *, model: str, size: str) -> Picture:
-    """Ask the gateway once. Runs for up to five minutes, never on the table's thread."""
-    try:
-        key = key_file().read_text(encoding="ascii").strip()
-    except (OSError, UnicodeError):
-        key = ""
-    if not key or not key.isprintable():
-        raise CannotDraw("There is no usable key for drawing pictures.")
-    try:
-        request = urllib.request.Request(
-            os.environ.get(URL_SETTING) or DEFAULT_URL,
-            data=json.dumps({
-                "model": model, "prompt": prompt, "n": 1, "size": size,
-                "response_format": "b64_json",
-            }).encode(),
-            headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-        )
-        with closing(open_local(request, ANSWER_SECONDS)) as answer:
-            raw = answer.read(MAX_ANSWER + 1)
-    except urllib.error.HTTPError as exc:
-        with exc:
-            raise _refusal(exc) from None
-    except NotLocalError as exc:
-        raise CannotDraw(str(exc), later=True) from exc
-    except (OSError, ValueError) as exc:
-        raise CannotDraw("The picture server did not answer.", later=True) from exc
-    try:
-        found = json.loads(raw)["data"][0]["b64_json"]
-        return read_picture(base64.b64decode(found, validate=True))
-    except (ValueError, TypeError, LookupError) as exc:
-        raise CannotDraw("The picture server sent something that is not a picture.") from exc
+@dataclass(frozen=True)
+class Gateway:
+    """The picture server. The settings are read once, the key each time."""
+
+    url: str = field(default_factory=_url)
+    key_file: Path = field(default_factory=_key_file)
+
+    @property
+    def ready(self) -> bool:
+        return self.key_file.is_file()
+
+    def draw(self, prompt: str, *, model: str, size: str) -> Picture:
+        """Ask once. Runs for up to five minutes, never on the table's thread."""
+        try:
+            key = self.key_file.read_text(encoding="ascii").strip()
+        except (OSError, UnicodeError):
+            key = ""
+        if not key or not key.isprintable():
+            raise CannotDraw("There is no usable key for drawing pictures.")
+        try:
+            request = urllib.request.Request(
+                self.url,
+                data=json.dumps({
+                    "model": model, "prompt": prompt, "n": 1, "size": size,
+                    "response_format": "b64_json",
+                }).encode(),
+                headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+            )
+            with closing(open_local(request, ANSWER_SECONDS)) as answer:
+                raw = answer.read(MAX_ANSWER + 1)
+        except urllib.error.HTTPError as exc:
+            with exc:
+                raise _refusal(exc) from None
+        except NotLocalError as exc:
+            raise CannotDraw(str(exc), later=True) from exc
+        except (OSError, ValueError, http.client.HTTPException) as exc:
+            raise CannotDraw("The picture server did not answer properly.", later=True) from exc
+        try:
+            found = json.loads(raw)["data"][0]["b64_json"]
+            return read_picture(base64.b64decode(found, validate=True))
+        except (ValueError, TypeError, LookupError) as exc:
+            raise CannotDraw(
+                "The picture server sent something that is not a picture.") from exc
 
 
 def _refusal(error: urllib.error.HTTPError) -> CannotDraw:
@@ -534,7 +587,7 @@ def _refusal(error: urllib.error.HTTPError) -> CannotDraw:
         return CannotDraw("No machine can draw right now. Try again later.", later=True)
     try:
         reason = json.loads(error.read(10_000))["error"]["message"]
-    except (OSError, ValueError, LookupError, TypeError):
+    except (OSError, ValueError, LookupError, TypeError, http.client.HTTPException):
         reason = f"error {error.code}"
     return CannotDraw(f"The picture server refused the request: {str(reason)[:200]}")
 
@@ -568,6 +621,7 @@ class Studio:
     def __init__(self, table, *, clock=time.monotonic, thread: bool = True):
         self.table = weakref.proxy(table)
         self.shelf = Shelf(Path(table.data_dir) / "pictures")
+        self.gateway = Gateway()
         self.clock = clock
         self._wake = threading.Condition()
         self._jobs: deque[Job] = deque()
@@ -630,7 +684,7 @@ class Studio:
     # -- what the GM does --
 
     def ask(self, thing: Thing, *, words: str, secrets: bool, shape: str) -> int:
-        if not key_file().is_file():
+        if not self.gateway.ready:
             raise Refused("There is no key for drawing pictures yet.", 409)
         if not secrets and not thing.known:
             raise Refused("The players do not know this yet. Draw it for the GM instead.")
@@ -688,6 +742,14 @@ class Studio:
         if not self._between_turns() or now < self._next_request:
             return
         with self._wake:
+            wanted = any(j.state == "waiting" for j in self._jobs)
+        look = self._look or (self._auto is not None and now >= self._auto.due)
+        if not wanted and not (look and self.gateway.ready):
+            return
+        if self.table.status == "paused" and self.table.read(_story_waits):
+            self._next_request = now + LOOK_AGAIN_SECONDS
+            return
+        with self._wake:
             job = next((j for j in self._jobs if j.state == "waiting"), None)
             if job:
                 job.state = "drawing"
@@ -699,17 +761,22 @@ class Studio:
     def _draw(self, thing: Thing, *, model: str, size: str, source: str,
               words: str = "", secrets: bool = False) -> None:
         settings = self.shelf.settings()
-        prompt = self.table.read(lambda db: describe(
-            db, _things(db).get(thing.object, thing),
-            style=settings["style"], words=words, secrets=secrets,
-        ))
+        try:
+            prompt = self.table.read(lambda db: describe(
+                db, _things(db).get(thing.object, thing),
+                style=settings["style"], words=words, secrets=secrets,
+            ))
+        except sqlite3.Error as exc:
+            raise CannotDraw("The campaign file is busy.", later=True) from exc
         self._next_request = self.clock() + SECONDS_BETWEEN
-        picture = draw(prompt, model=model, size=size)
-        # Never push aside a picture that is already on the page.
-        show = (settings["show_at_once"] and not secrets and not words
-                and thing.object not in self.shelf.shown())
-        self.shelf.add(thing, picture, source=source, prompt=prompt, secret=secrets, show=show)
-        self.changed(shown=show)
+        picture = self.gateway.draw(prompt, model=model, size=size)
+        # The switch may have changed meanwhile. Nothing pushes aside what the GM chose.
+        show = self.shelf.settings()["show_at_once"] and not secrets and not words
+        _link, shown = self.shelf.add(
+            thing, picture, source=source, prompt=prompt, from_secrets=secrets,
+            secret=secrets, show=show, only_first=True,
+        )
+        self.changed(shown=shown)
 
     def _draw_job(self, job: Job) -> None:
         self.changed(shown=False)
@@ -724,29 +791,35 @@ class Studio:
         else:
             with self._wake:
                 self._jobs.remove(job)
+            self._gave_up.discard(job.thing.object)
+            self.look_again()
         self.changed(shown=False)
 
     def _draw_new_place(self, now: float) -> None:
-        if not (self._look or (self._auto and now >= self._auto.due)):
-            return
-        if not key_file().is_file():
-            return  # and look again when it is there
         self._look = False
         if not self.shelf.settings()["auto"]:
             self._auto = None
             return
-        name = self.table.read(lambda db: world_value(db, "location", ""))
+        try:
+            name = self.table.read(lambda db: world_value(db, "location", ""))
+        except sqlite3.Error:
+            self._look = True
+            return
         name = name.strip() if isinstance(name, str) else ""
         key = _place(name)
-        if not name or key in self._gave_up or self.shelf.had_one(key):
+        place = Thing(key, name, name, True, True)
+        if key in self._gave_up:
             self._auto = None
+            return
+        if not name or self.shelf.had_one(place):
+            self._auto, self.auto_trouble = None, ""
             return
         if self._auto is None or self._auto.object != key:
             self._auto, self.auto_trouble = Auto(key), ""
         if now < self._auto.due:
             return
         try:
-            self._draw(Thing(key, name, name, True, True), model=BACKGROUND_MODEL,
+            self._draw(place, model=BACKGROUND_MODEL,
                        size=SHAPES["wide"], source="auto")
             self._auto, self.auto_trouble = None, ""
         except CannotDraw as exc:
@@ -760,8 +833,14 @@ class Studio:
             self.changed(shown=False)
         except Exception:
             self._gave_up.add(key)
-            self._auto = None
+            self._auto, self.auto_trouble = None, "Something went wrong while drawing."
+            self.changed(shown=False)
             raise
+
+
+def _story_waits(db) -> bool:
+    """A pause hides this from the status, but the chat model is about to be needed."""
+    return bool(db.execute("SELECT 1 FROM table_turns WHERE status='pending'").fetchone())
 
 
 def _waker(studio: Studio):
@@ -834,23 +913,23 @@ def get_list(request) -> dict:
     for row in here.shelf.all():
         thing = things.get(row["object"])
         known = row["object"].startswith("place:") if thing is None else thing.known
-        if not secrets and (row["secret"] or not (known or row["shown"])):
+        if not secrets and (row["secret"] or not known):
             withheld += 1
             continue
         renamed = thing is not None and _renamed(thing, row)
         pictures.append({
             "id": row["id"], "object": row["object"], "source": row["source"],
-            # An unknown new name stays out of a page without secrets.
-            "label": thing.label if thing and (secrets or known) else row["name"],
+            "label": thing.label if thing else row["name"],
             "address": "/api/gm/pictures/file/" + row["hash"], "width": row["width"],
             "height": row["height"], "shown": bool(row["shown"]) and not renamed,
-            "renamed": renamed, "prompt": row["prompt"],
+            "renamed": renamed,
+            "prompt": row["prompt"] if secrets or not row["from_secrets"] else "",
             "secret": bool(row["secret"]), "exists": thing is not None,
         })
     jobs = [job for job in here.jobs() if secrets or not job.secrets]
     settings = here.shelf.settings()
     return {
-        "can_draw": key_file().is_file(),
+        "can_draw": here.gateway.ready,
         "trouble": here.auto_trouble if settings["auto"] else "",
         "settings": settings,
         "things": [
@@ -907,7 +986,7 @@ def post_add(request) -> dict:
     except (binascii.Error, TypeError, ValueError) as exc:
         raise Refused("The picture did not arrive in one piece.") from exc
     secret = not show and (_flag(data, "secrets") or not thing.known)
-    link = here.shelf.add(thing, picture, source="added", secret=secret, show=show)
+    link, _shown = here.shelf.add(thing, picture, source="added", secret=secret, show=show)
     here.changed(shown=show)
     return {"id": link}
 
