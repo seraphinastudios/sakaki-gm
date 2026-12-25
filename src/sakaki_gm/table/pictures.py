@@ -86,6 +86,10 @@ _SEXUAL = re.compile(
 _LOOKS = ("race", "class", "char_class", "gender", "sex", "age", "appearance")
 
 
+class Busy(Exception):
+    """The campaign file could not be read just now. Nothing was asked for yet."""
+
+
 class CannotDraw(RuntimeError):
     """No picture this time. The text is for the GM page and holds no secrets."""
 
@@ -455,15 +459,25 @@ def _refuse_sexual(text: str) -> None:
         raise Refused(f"Pictures at this table stay tasteful. Please leave out “{found[0]}”.")
 
 
-def _went_to(db, place: Thing) -> bool:
-    """Whether a turn brought the party here. If the GM moved them by hand, the last
-    story is about another place."""
+def _arrival(db, place: Thing) -> str:
+    """The story of coming here. Empty when the GM moved the party by hand, because
+    the latest stories may then be about another place."""
     for row in db.execute(
-        "SELECT outcome FROM table_turns WHERE status='done' ORDER BY id DESC"
+        "SELECT outcome, story FROM table_turns WHERE status='done' ORDER BY id DESC"
     ):
         if moved := json.loads(row["outcome"]).get("move_to"):
-            return _place(moved) == place.object
-    return False
+            return row["story"] if _place(moved) == place.object else ""
+    return ""
+
+
+def _without_name(text: str, person: store.Person) -> str:
+    """The model would paint a name across the picture as a title."""
+    first = person.sheet_name.split()[:1]
+    # Words such as "old" or "captain" may well describe somebody.
+    first = [w for w in first if len(w) > 2 and w.casefold() not in store._TITLES]
+    for name in filter(str.strip, (person.name, person.sheet_name, *first)):
+        text = re.sub(rf"\b{re.escape(name)}\b", "this person", text)
+    return text
 
 
 def describe(db, thing: Thing, *, style: str, words: str = "", secrets: bool = False) -> str:
@@ -490,13 +504,12 @@ def describe(db, thing: Thing, *, style: str, words: str = "", secrets: bool = F
                 lines.append(_tasteful(place["description"], 900))
         if world := _tasteful(scene.world_public, 400):
             lines.append("The world around it: " + world)
-        if here and scene.told_here and _went_to(db, thing):
-            lines.append("What was told about it: " + _tasteful(scene.told_here[0], 900))
+        if here and (story := _tasteful(_arrival(db, thing), 900)):
+            lines.append("What was told about it: " + story)
     elif kind == "character":
         person = scene.by_id(int(ref))
         if person is None:
             raise CannotDraw("This character no longer exists.")
-        # Without the name: the model would paint it across the picture as a title.
         lines.append("A portrait of one person in a fantasy world, from the waist up, "
                      "in front of a plain, softly blurred background.")
         about = len(lines)
@@ -506,10 +519,7 @@ def describe(db, thing: Thing, *, style: str, words: str = "", secrets: bool = F
         lines.append(_tasteful(person.public, 700))
         if secrets:
             lines.append(_tasteful(person.data.get("notes"), 700))
-        for name in filter(str.strip, (person.name, person.sheet_name)):
-            lines[about:] = [
-                re.sub(rf"\b{re.escape(name)}\b", "this person", line) for line in lines[about:]
-            ]
+        lines[about:] = [_without_name(line, person) for line in lines[about:]]
     else:
         note = next((n for n in scene.notes if str(n["id"]) == ref), None)
         if note is None:
@@ -767,13 +777,14 @@ class Studio:
                 style=settings["style"], words=words, secrets=secrets,
             ))
         except sqlite3.Error as exc:
-            raise CannotDraw("The campaign file is busy.", later=True) from exc
+            self._next_request = self.clock() + LOOK_AGAIN_SECONDS
+            raise Busy from exc
         self._next_request = self.clock() + SECONDS_BETWEEN
         picture = self.gateway.draw(prompt, model=model, size=size)
         # The switch may have changed meanwhile. Nothing pushes aside what the GM chose.
         show = self.shelf.settings()["show_at_once"] and not secrets and not words
         _link, shown = self.shelf.add(
-            thing, picture, source=source, prompt=prompt, from_secrets=secrets,
+            thing, picture, source=source, prompt=prompt, from_secrets=bool(secrets or words),
             secret=secrets, show=show, only_first=True,
         )
         self.changed(shown=shown)
@@ -783,6 +794,8 @@ class Studio:
         try:
             self._draw(job.thing, model=MODEL, size=job.size, source="drawn",
                        words=job.words, secrets=job.secrets)
+        except Busy:
+            job.state = "waiting"
         except CannotDraw as exc:
             job.state, job.text = "failed", str(exc)
         except Exception:
@@ -808,11 +821,11 @@ class Studio:
         name = name.strip() if isinstance(name, str) else ""
         key = _place(name)
         place = Thing(key, name, name, True, True)
-        if key in self._gave_up:
-            self._auto = None
-            return
         if not name or self.shelf.had_one(place):
             self._auto, self.auto_trouble = None, ""
+            return
+        if key in self._gave_up:
+            self._auto = None
             return
         if self._auto is None or self._auto.object != key:
             self._auto, self.auto_trouble = Auto(key), ""
@@ -822,6 +835,8 @@ class Studio:
             self._draw(place, model=BACKGROUND_MODEL,
                        size=SHAPES["wide"], source="auto")
             self._auto, self.auto_trouble = None, ""
+        except Busy:
+            pass  # it is still due
         except CannotDraw as exc:
             self.auto_trouble = str(exc)
             if not exc.later or self._auto.tries >= len(AUTO_WAITS):
@@ -987,6 +1002,7 @@ def post_add(request) -> dict:
         raise Refused("The picture did not arrive in one piece.") from exc
     secret = not show and (_flag(data, "secrets") or not thing.known)
     link, _shown = here.shelf.add(thing, picture, source="added", secret=secret, show=show)
+    here.look_again()
     here.changed(shown=show)
     return {"id": link}
 
@@ -1009,6 +1025,7 @@ def post_show(request) -> dict:
         here.shelf.show(row["id"], thing or Thing(row["object"], row["name"], "", True, False))
     else:
         here.shelf.hide(row["id"])
+    here.look_again()
     here.changed(shown=True)
     return {}
 
