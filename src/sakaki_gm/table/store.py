@@ -24,16 +24,25 @@ from sakaki_gm.campaigns import restore_campaign_from_backup
 from sakaki_gm.character_db import _is_design_scaffold
 from sakaki_gm.db import migrate
 from sakaki_gm.gm import _resolve_location_object, world_value
-from sakaki_gm.item_db import get_character_items
+from sakaki_gm.item_db import (
+    _delete_orphan_item_instance,
+    get_character_inventory_tree,
+    get_character_items,
+)
 from sakaki_gm.object_graph_db import get_navigation_exits
 from sakaki_gm.seat_db import character_recorded_places
 from sakaki_gm.skill_db import get_character_skills
+from sakaki_gm.table.spells import catalog, known_spells
 
 PUBLIC_KINDS = ("character", "place", "quest", "note", "world")
 # More than the recap waits for, so that no line falls between the two.
 STORY_LINES = 40
 SNAPSHOTS_KEPT = 10
 MAX_FACT = 500
+CONDITIONS = (
+    "prone", "poisoned", "restrained", "stunned", "unconscious", "frightened", "blinded",
+    "grappled",
+)
 KNOWN_FACTS = 15
 
 # Roles are free text. Only a role made of nothing but these words is the party's,
@@ -95,6 +104,15 @@ def ensure_tables(db) -> None:
         model TEXT NOT NULL DEFAULT '',
         machine TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+    );
+    CREATE TABLE IF NOT EXISTS table_state (
+        character_id INTEGER PRIMARY KEY
+            REFERENCES characters(id) ON DELETE CASCADE,
+        data TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS table_fight (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        data TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS table_whispers (
         log_id INTEGER PRIMARY KEY REFERENCES log(id) ON DELETE CASCADE,
@@ -253,6 +271,89 @@ def free_name(name: str, taken: set[str]) -> str:
     return label
 
 
+def put_state(db, character_id: int, state: dict) -> None:
+    """What the sheet has no place for, such as death saves. Part of a transaction."""
+    state = {key: value for key, value in state.items() if value}
+    db.execute("DELETE FROM table_state WHERE character_id=?", (character_id,))
+    if state:
+        db.execute(
+            "INSERT INTO table_state (character_id, data) SELECT id, ? FROM characters WHERE id=?",
+            (json.dumps(state, ensure_ascii=False), character_id),
+        )
+
+
+def put_fight(db, fight: dict | None) -> None:
+    """Round, order and whose turn it is, or None after the fight."""
+    db.execute("DELETE FROM table_fight")
+    if fight:
+        db.execute("INSERT INTO table_fight (id, data) VALUES (1, ?)", (json.dumps(fight),))
+
+
+def no_fight(db) -> None:
+    """The fight is over, and with it whoever of the party had given up."""
+    put_fight(db, None)
+    for person in load_scene(db).people:
+        if person.party and person.state.get("surrendered"):
+            put_state(db, person.id, {k: v for k, v in person.state.items() if k != "surrendered"})
+
+
+def set_condition(db, character_id: int, name: str, on: bool = True) -> None:
+    """The GM's own hand: it lasts until the GM or a spell ends it."""
+    if name not in CONDITIONS:
+        raise ValueError(f"Unknown condition: {name}")
+    row = db.execute(
+        "SELECT data FROM table_state WHERE character_id=?", (character_id,)
+    ).fetchone()
+    state = read_sheet(row["data"]) if row else {}
+    others = [c for c in state.get("conditions") or [] if c["name"] != name]
+    with db:
+        put_state(db, character_id, {
+            **state, "conditions": [*others, {"name": name}] if on else others,
+        })
+
+
+def put_hit_points(db, character_id: int, hp: int, hp_max: int | None) -> None:
+    """Part of a larger transaction. Someone who was deleted is skipped."""
+    row = db.execute("SELECT data FROM characters WHERE id=?", (character_id,)).fetchone()
+    if row is None:
+        return
+    data = read_sheet(row["data"])
+    only_hp = "hp" in data and "hp_current" not in data
+    data["hp" if only_hp else "hp_current"] = hp
+    if _most_hit_points(data) is None and hp_max is not None:
+        data["hp_max"] = hp_max
+    db.execute(
+        "UPDATE characters SET data=? WHERE id=?",
+        (json.dumps(data, ensure_ascii=False), character_id),
+    )
+
+
+def use_up(db, character_id: int, item_id: str) -> None:
+    """One fewer of an item somebody carries. Part of a larger transaction."""
+    open_nodes = [get_character_inventory_tree(db, character_id)]
+    while open_nodes:
+        node = open_nodes.pop()
+        open_nodes.extend(node["children"])
+        if not any(child["object_id"] == item_id for child in node["children"]):
+            continue
+        link = db.execute(
+            "SELECT id, properties FROM object_links "
+            "WHERE relation='contains' AND from_object_id=? AND to_object_id=? ORDER BY id",
+            (node["object_id"], item_id),
+        ).fetchone()
+        properties = read_sheet(link["properties"])
+        left = (_whole(properties.get("quantity", 1)) or 1) - 1
+        if left > 0:
+            db.execute(
+                "UPDATE object_links SET properties=? WHERE id=?",
+                (json.dumps({**properties, "quantity": left}, ensure_ascii=False), link["id"]),
+            )
+        else:
+            db.execute("DELETE FROM object_links WHERE id=?", (link["id"],))
+            _delete_orphan_item_instance(db, item_id)
+        return
+
+
 def set_absent(db, character_id: int) -> None:
     with db:
         db.execute("DELETE FROM table_scene WHERE character_id=?", (character_id,))
@@ -283,6 +384,15 @@ class Person:
     # Where they wait when they are not on the scene, and whether out of sight.
     place: str = ""
     lurks: bool = False
+    # Death saves and the like. Whoever has hit points is neither dying nor dead.
+    state: dict = field(default_factory=dict)
+    # What they can cast, with the spell's level.
+    spells: dict[str, int] = field(default_factory=dict)
+
+    @property
+    def dead(self) -> bool:
+        """Only the party gets death saves; everybody else dies at 0."""
+        return self.down and (not self.party or bool(self.state.get("dead")))
 
     @property
     def hp(self) -> int | None:
@@ -324,6 +434,10 @@ class Scene:
     lines: list[dict]
     # The last stories told at this place, with the one about coming here.
     told_here: list[str]
+    # Every spell there is a name for, with its level.
+    spell_names: dict[str, int] = field(default_factory=dict)
+    # Round, the ids in order, and the id of whose turn it is.
+    fight: dict | None = None
 
     def by_name(self, name: str) -> Person | None:
         return next((p for p in self.people if p.name == name), None)
@@ -394,6 +508,25 @@ def read_sheet(text) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def _state_now(state: dict, hp: int | None) -> dict:
+    """The GM may have healed somebody by hand, which ends their dying."""
+    if hp is None or hp > 0:
+        return {key: value for key, value in state.items() if key not in ("saves", "stable", "dead")}
+    return state
+
+
+def _fight_now(db, people: list[Person]) -> dict | None:
+    """The fight, unless one side is gone. The GM may have changed that by hand."""
+    row = db.execute("SELECT data FROM table_fight").fetchone()
+    standing = [p for p in people if not p.down and not p.state.get("surrendered")]
+    if (
+        row is None or not any(p.party for p in standing)
+        or not any(p.hostile and p.visible for p in standing)
+    ):
+        return None
+    return read_sheet(row["data"]) or None
+
+
 def _told_here(db) -> list[str]:
     stories = []
     for row in db.execute(
@@ -450,7 +583,12 @@ def _is_place(target: dict, relation: str) -> bool:
     )
 
 
-def load_scene(db) -> Scene:
+def load_scene(db, played=None) -> Scene:
+    """Everything a turn needs to know.
+
+    ``played`` holds the ids of everybody with a player, because an ally may have
+    one as well. Without it, the fight remembers who had.
+    """
     location = world_value(db, "location", "")
     location = location.strip() if isinstance(location, str) else ""
     place = _resolve_location_object(db, location)
@@ -466,6 +604,11 @@ def load_scene(db) -> Scene:
         row["character_id"]: row
         for row in db.execute("SELECT * FROM table_scene")
     }
+    states = {
+        row["character_id"]: read_sheet(row["data"])
+        for row in db.execute("SELECT * FROM table_state")
+    }
+    spell_names = catalog(db)
     homes = {row["character_id"]: row for row in db.execute("SELECT * FROM table_homes")}
     people = []
     for row in db.execute(
@@ -491,17 +634,23 @@ def load_scene(db) -> Scene:
             here=party or on_scene is not None,
             visible=party or bool(on_scene and on_scene["visible"]),
             player=party and bool(role & PLAYERISH_ROLE_TOKENS),
-            hostile=not party and (
+            hostile=not party and not states.get(row["id"], {}).get("surrendered") and (
                 role_has_any(row["campaign_role"], HOSTILE_ROLE_TOKENS)
                 or bool(on_scene and on_scene["attacked"])
             ),
             public=public_text(db, "character", row["id"]),
             items=get_character_items(db, row["id"]),
             skills=[dict(skill) for skill in get_character_skills(db, row["id"])],
+            state=_state_now(states.get(row["id"], {}), hit_points(data)),
+            spells=known_spells(db, row["id"], data, spell_names),
             place=home["place"] if home else places[0]["name"] if places else "",
             lurks=bool(home and home["hidden"]),
         ))
     _tell_apart(db, people)
+    fight = _fight_now(db, people)
+    for person in people:
+        person.player |= person.party and person.id in (
+            (fight or {}).get("played", ()) if played is None else played)
     recap = db.execute("SELECT text FROM table_recap WHERE id=1").fetchone()
     world = world_value(db, "prompt", "")
     open_facts = db.execute(
@@ -535,6 +684,8 @@ def load_scene(db) -> Scene:
         recap=recap["text"] if recap else "",
         lines=public_lines(db, limit=STORY_LINES),
         told_here=_told_here(db),
+        spell_names=spell_names,
+        fight=fight,
     )
 
 
@@ -594,7 +745,12 @@ def _fingerprint(db) -> dict[str, str]:
 
 
 def _different(before: dict, now: dict) -> set[str]:
-    return {name for name in before.keys() | now.keys() if before.get(name) != now.get(name)}
+    # A table that an update has just added counts as empty before.
+    empty = hashlib.sha256().hexdigest()
+    return {
+        name for name in before.keys() | now.keys()
+        if before.get(name, empty) != now.get(name, empty)
+    }
 
 
 class Snapshots:

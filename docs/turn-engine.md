@@ -27,7 +27,7 @@ kept, and `resume()` tells the story later, also after a restart.
 
 - A player acts only for the characters in `controls`.
 - An action that involves an attack needs an attack roll, and travel needs a place.
-- Only enemies, or someone the party just attacked, strike back. Someone who fell
+- Outside a fight, only enemies strike back. Someone who fell
   or is out of view does not.
 - An item the character does carry is never "missing".
 - A fact or a person tied to a check appears only with that result. If the link is
@@ -50,8 +50,79 @@ in the order the players meet them, and keep that name until the party moves on.
 a place comes into view when the party arrives, whatever the referee says. Whoever is
 left behind waits where they were, unless the story says that they went away.
 
-Not covered yet: initiative, conditions, death saves, healing, spell slots and
-advantage. Someone at 0 hit points cannot act until the GM changes that.
+## Falling and getting up
+
+- A party member at 0 hit points is unconscious and makes death saves in code: three
+  successes and they are stable, three failures and they are dead. A 20 gets them up
+  with 1 hit point, a 1 counts twice, and so does a critical hit while down. One blow
+  that goes below zero by their full hit points kills at once.
+- Outside a fight every turn of the table is a death save for whoever is dying. The
+  player of a fallen character can also act, which makes that save. A stable one wakes
+  with 1 hit point the next time their player acts.
+- Any healing brings them back, and so does the GM who sets their hit points.
+- Everybody else dies at 0 and stays dead. Without hit points on the sheet they have
+  9. A party member without hit points on the sheet cannot be hurt, so fill them in.
+- An item with "potion" (or elixir, draught, vial, flask) and "healing" in its name
+  heals: 2d4+2, or more for greater, superior and supreme ones. It is used up.
+
+## Spells and rests
+
+`spells.py` knows about 55 common spells up to level 5: attack or saving throw, dice,
+targets, concentration and the condition they cause. A character can cast what their
+spellbook links and what the text under `spells` on the sheet names. Slots follow class
+and level, with warlocks and mixed classes; a class of the campaign's own counts as a
+full caster. The lowest free slot is used unless the player names a level.
+
+- An unknown spell, or one without a slot left, is refused. Cantrips are free.
+- Any other spell of the campaign's catalog can be cast too. It uses its slot, and the
+  story tells what it does, but it hurts and heals nobody.
+- The player's own words count for more than the referee's `spell` field. Everyday
+  words such as "fear" or "aid" are only a spell when they are what is cast.
+- Concentration ends with the last condition it holds up. Spells that hurt again every
+  round, such as Moonbeam or Witch Bolt, strike once here and need no concentration.
+- A short rest spends hit dice as far as they are useful. A long rest restores hit
+  points and slots, ends conditions and gives half the hit dice back. Nobody rests
+  while an enemy is in view.
+
+Not covered: preparing spells, spells cast by enemies, components, distance, areas and
+friendly fire (an area hits only friends the player names).
+
+## Conditions
+
+Prone, poisoned, restrained, stunned, unconscious, frightened, blinded and grappled
+change rolls the usual way; so do the blessings of a few spells. Advantage and
+disadvantage cancel each other out. The referee may add either for something in the
+story. They end by getting up, a saving throw at the end of the turn, a number of
+rounds, a struggle (Athletics or Acrobatics), the end of concentration, or a spell.
+`store.set_condition(db, id, name, on)` is the GM's own hand and lasts until it is
+undone or a long rest.
+
+A shove, a grab, sand in the eyes or a threat is a check that causes a condition, not
+an attack. Threatening a bystander neither starts a fight nor makes them an enemy. An enemy at half hit points or less can be talked into giving up; one who is
+better off is only shaken for a round.
+
+## Fights
+
+- The first blow between the sides starts a fight. Whoever struck it has had their
+  turn; everybody else follows by initiative. Newcomers join at the end of the round.
+- Only the character whose turn it is can act. Others are refused before any model is
+  asked. An action that is refused costs no turn.
+- After a player's action, `combat.py` plays on until the next player who can act:
+  enemies and allies without a player strike with their hardest weapon at whoever just
+  hurt them, or at anybody standing. The dying make their saves, the stunned lose
+  their turn. One story tells it all.
+- An ally with a seat gets turns like any player. The table sets `engine.played`, the
+  ids of all characters with a seat, before each turn.
+- The fight ends when one side is down, out of view or has given up, or when every
+  character with a player is dead. Leaving the place
+  costs a blow from every enemy, and the whole party goes. A player gives up by saying
+  so ("I surrender"); enemies then leave them alone until they strike again.
+- `engine.skip_turn()` passes over somebody who is away, and `engine.end_fight()` calls
+  the fight off. The addresses are `POST /api/gm/fight/skip` and `/api/gm/fight/end`.
+
+What happens to people is stored with the turn as small changes, in order. They are
+applied again to whatever the campaign holds when the turn is saved, so the GM can
+edit hit points while a story waits.
 
 ## Preparing a campaign
 
@@ -104,3 +175,5 @@ To compare models on a short scene with a throwaway campaign:
 ```bash
 python tools/try_table.py --url http://127.0.0.1:11434/v1 --model qwen3:14b@none
 ```
+
+`tools/try_fight.py` does the same with a fight.

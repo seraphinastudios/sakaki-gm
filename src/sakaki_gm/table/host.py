@@ -408,6 +408,7 @@ class Table:
         again = True
         self.trouble = ""
         try:
+            engine.played = {c for seat in self.seats.all() for c in seat.characters}
             turn()
         except TurnRefused as exc:
             refused, again = str(exc), False

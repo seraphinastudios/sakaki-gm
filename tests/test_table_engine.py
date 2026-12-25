@@ -3,7 +3,7 @@ import sqlite3
 
 import pytest
 from table_campaign import (
-    SECRET, TRAPDOOR, Dice, Script, attack, campaign, check, data, verdict,
+    SECRET, TRAPDOOR, Dice, Script, attack, campaign, check, data, no_fight, verdict,
 )
 
 from sakaki_gm.campaigns import create_campaign_backup, restore_campaign_from_backup
@@ -104,7 +104,7 @@ def test_a_failed_sneak_gets_nobody_into_the_cellar(tmp_path, die, place):
     assert store.load_scene(db).location == place
 
 
-def test_whoever_the_story_just_described_can_be_attacked(tmp_path):
+def test_whoever_the_story_just_described_can_be_attacked(tmp_path, no_fight):
     script = Script([verdict(), verdict(checks=[attack()])], ["Snikket watches you.", "A miss."])
     game, db, ids, _seen = table(tmp_path, script, 2)
     game.take_turn(ids.tess, {ids.tess}, "I look around.")
@@ -155,7 +155,7 @@ def test_a_waiting_turn_can_be_dropped(tmp_path):
     assert game.take_turn(ids.tess, {ids.tess}, "I wait again.").story == "Fine."
 
 
-def test_damage_counts_from_the_current_hit_points(tmp_path):
+def test_damage_counts_from_the_current_hit_points(tmp_path, no_fight):
     script = Script([verdict(checks=[attack()])], [NoAnswer("busy"), "He falls."])
     game, db, ids, _seen = table(tmp_path, script, 15, 1)
     store.set_present(db, ids.snikket)
@@ -204,17 +204,6 @@ def test_turns_that_cannot_start(tmp_path, who, controls, action, words):
     game, _db, ids, _seen = table(tmp_path, Script([]))
     with pytest.raises(engine.TurnRefused, match=words):
         game.take_turn(getattr(ids, who), {getattr(ids, c) for c in controls}, action)
-
-
-def test_someone_who_is_down_cannot_act(tmp_path):
-    game, db, ids, _seen = table(tmp_path, Script([]))
-    with db:
-        db.execute(
-            "UPDATE characters SET data=? WHERE id=?",
-            (json.dumps({**data(db, ids.tess), "hp_current": 0}), ids.tess),
-        )
-    with pytest.raises(engine.TurnRefused, match="is down"):
-        game.take_turn(ids.tess, {ids.tess}, "I stand up.")
 
 
 def test_whispers_reach_one_seat_only(tmp_path):
@@ -319,7 +308,7 @@ def test_undo_warns_about_an_edit_from_elsewhere_during_the_story(tmp_path):
     assert error.value.tables == ["notes"]
 
 
-def test_two_goblins_are_two_goblins(tmp_path):
+def test_two_goblins_are_two_goblins(tmp_path, no_fight):
     script = Script([verdict(checks=[attack(target=name)]) for name in ("Goblin", "Goblin 2")])
     game, db, ids, _seen = table(tmp_path, script, 15, 4, 15, 4)
     goblins = [create_character(db, "Goblin", {"ac": 10, "hp_current": 7, "hp_max": 7}, "monster")
@@ -446,7 +435,7 @@ def test_who_counts_as_just_described(tmp_path, name, visible, story, found):
     assert scene.just_described(scene.by_name(name)) is found
 
 
-def test_someone_the_story_kept_around_can_be_attacked(tmp_path):
+def test_someone_the_story_kept_around_can_be_attacked(tmp_path, no_fight):
     move = {"place": "The cellar", "when": "always", "check": "none"}
     script = Script(
         [verdict(move=move), verdict(checks=[attack()])], ["Snikket glares down at you.", "A miss."],
@@ -499,7 +488,7 @@ def test_undo_keeps_the_database_up_to_date(tmp_path):
     assert store.load_scene(db).recap == ""
 
 
-def test_someone_provoked_stays_an_enemy_when_hidden_for_a_while(tmp_path):
+def test_someone_provoked_stays_an_enemy_when_hidden_for_a_while(tmp_path, no_fight):
     game, db, ids, _seen = table(tmp_path, Script([verdict(checks=[attack(target="Odile")])]), 2)
     game.take_turn(ids.tess, {ids.tess}, "I stab Odile.")
     store.set_present(db, ids.odile, visible=False)
@@ -644,7 +633,7 @@ def test_other_scripts_cost_more():
     assert len(prompts._cut("\u7269" * 300, 300)) <= 51
 
 
-def test_the_first_goblin_the_players_meet_is_called_goblin(tmp_path):
+def test_the_first_goblin_the_players_meet_is_called_goblin(tmp_path, no_fight):
     appears = [{"character": "Goblin 2", "when": "always", "check": "none"}]
     script = Script([
         verdict(checks=[attack(target="Goblin 2")], appears=appears),
@@ -665,7 +654,7 @@ def test_the_first_goblin_the_players_meet_is_called_goblin(tmp_path):
     assert (data(db, first)["hp_current"], data(db, second)["hp_current"]) == (9, 1)
 
 
-def test_numbers_stay_when_a_goblin_runs(tmp_path):
+def test_numbers_stay_when_a_goblin_runs(tmp_path, no_fight):
     hit = verdict(checks=[attack(target="Goblin 2")])
     script = Script([hit, hit], ["Goblin runs away. Goblin 2 snarls."],
                     {"event": "", "left": ["Goblin"]})
@@ -728,7 +717,7 @@ def test_names_of_places_stay_names(tmp_path, wanted, name):
     assert safe.removeprefix("the ") == name
 
 
-def test_two_people_never_share_a_name(tmp_path):
+def test_two_people_never_share_a_name(no_fight, tmp_path):
     script = Script(
         [verdict(checks=[attack(target="Goblin 2")],
                  appears=[{"character": "Goblin 2", "when": "always", "check": "none"}]),
