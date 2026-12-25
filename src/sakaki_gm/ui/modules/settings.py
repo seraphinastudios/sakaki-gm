@@ -142,6 +142,7 @@ class SettingsModule:
         self.default_hint = tk.StringVar(value="")
         self.key_hint = tk.StringVar(value="")
         self.place_hint = tk.StringVar(value="")
+        self._key_provider = self.provider.get()  # whose key the form holds
         self.model_capabilities = {
             capability: tk.BooleanVar(value=False)
             for capability in MODEL_CAPABILITIES
@@ -563,9 +564,11 @@ class SettingsModule:
         preset = PRESETS.get(self.provider.get())
         if not preset:
             return
-        if self.base_url.get().strip().rstrip("/") != preset["base_url"]:
+        address = self.base_url.get().strip().rstrip("/")
+        if self.provider.get() != self._key_provider or address != preset["base_url"]:
             # A key belongs to one server and must never be sent to another.
             self.api_key.set("")
+        self._key_provider = self.provider.get()
         self.base_url.set(preset["base_url"])
         self.model.set(preset["model"])
         self.model_combo["values"] = ()
@@ -715,6 +718,7 @@ class SettingsModule:
         self.base_url.set(entry.get("base_url") or "")
         self.model.set(entry.get("model") or "")
         self.api_key.set(entry.get("api_key") or "")
+        self._key_provider = self.provider.get()
         self._show_model_place()
         rag_mode = entry.get("rag_mode", "tools")
         self.rag_mode.set(RAG_MODES.get(rag_mode, RAG_MODES["tools"]))

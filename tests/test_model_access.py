@@ -378,6 +378,8 @@ def test_screen_never_carries_a_key_to_another_server(screen):
 
     assert screen.api_key.get() == "gateway-key"
     assert pick("openai_compatible") == ("gateway-key", OFFLINE_URL)
+    # Typing Grok's address first does not hand it the gateway's key.
+    screen.base_url.set(GROK_BASE_URL)
     assert pick("spacexai") == ("", GROK_BASE_URL)
     screen.api_key.set("typed-xai-key")
     assert pick("openai_compatible") == ("", OFFLINE_URL)
