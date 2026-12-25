@@ -1,5 +1,6 @@
 """The Game Master page's actions, with a stand-in for the table and scripted models."""
 import json
+import random
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -54,6 +55,18 @@ class App:
     def post(self, path, **body):
         return self.routes["POST", path](SimpleNamespace(
             table=self.table, seat=None, data=body, query={}, path_rest=""))
+
+
+class FirstHits(random.Random):
+    """The first roll is a 19. Whatever else is rolled is random, but always the same."""
+
+    first = True
+
+    def randint(self, low, high):
+        number = super().randint(low, high)
+        if self.first:
+            self.first, number = False, min(high, 19)
+        return number
 
 
 @pytest.fixture
@@ -326,9 +339,139 @@ def test_every_class_can_fight(play, name, level):
     assert knows_weapon(person, weapon, person.weapons[weapon])
     store.set_present(play.db, play.ids.snikket)
     play.engine.teller = Script([verdict(checks=[attack("Nell", weapon)])])
-    play.engine.rng = Dice(19, 4, 4)
+    play.engine.rng = FirstHits(level)
     turn = play.engine.take_turn(hero, [hero], "I attack Snikket.")
-    assert turn.outcome["damage"][str(play.ids.snikket)] >= 1
+    # Only the hero's own blow: a fight may roll for others as well.
+    blow = turn.outcome["rolls"][0]
+    assert blow["character"] == "Nell" and blow["success"] and blow["damage"] >= 1
+
+
+def test_casters_know_spells_of_their_level():
+    assert class_sheet("Fighter", 5)["spells"] == class_sheet("Paladin", 1)["spells"] == ""
+    assert class_sheet("Wizard", 1)["spells"] == (
+        "Fire Bolt, Ray of Frost, Burning Hands, Magic Missile, Sleep")
+    assert "Fireball" in class_sheet("Wizard", 5)["spells"]
+    assert "Fireball" not in class_sheet("Wizard", 4)["spells"]
+    spells = pytest.importorskip("sakaki_gm.table.spells")
+    for name in CLASSES:
+        sheet = class_sheet(name, 5)
+        slots = spells.slots(sheet)
+        for spell in filter(None, sheet["spells"].split(", ")):
+            level = spells.SPELLS[spell]["level"]
+            assert level == 0 or slots.get(level) or name == "Warlock", (name, spell)
+
+
+def test_spells_can_be_chosen_and_changed(play):
+    hero = play.app.post("/api/gm/players", name="Nell", spells="Bless", **{"class": "Wizard"})["id"]
+    person = store.load_scene(play.db).by_id(hero)
+    assert person.data["spells"] == "Bless"
+    play.app.post("/api/gm/people/edit", id=hero, spells="Sleep")
+    person = store.load_scene(play.db).by_id(hero)
+    assert (person.data["spells"], person.data["class"]) == ("Sleep", "Wizard")
+
+
+def test_sent_away_is_away_for_good(play):
+    post, ids = play.app.post, play.ids
+    post("/api/gm/location", place="The mill")
+    post("/api/gm/location", place="The inn")
+    post("/api/gm/scene", character=ids.odile, where="away")
+    post("/api/gm/location", place="The inn's main hall")
+    assert not store.load_scene(play.db).by_id(ids.odile).here
+
+
+def test_moving_to_the_same_place_changes_nobody(play):
+    here = store.load_scene(play.db).location
+    store.set_present(play.db, play.ids.odile)
+    play.db.execute("UPDATE table_scene SET attacked=1 WHERE character_id=?", (play.ids.odile,))
+    play.db.commit()
+    play.app.post("/api/gm/location", place=here.upper())
+    odile = store.load_scene(play.db).by_id(play.ids.odile)
+    assert odile.here and odile.hostile
+
+
+def test_refused_changes_leave_nothing_behind(play):
+    post, ids = play.app.post, play.ids
+    post("/api/gm/location", place="A new camp")
+    with pytest.raises(Refused):
+        post("/api/gm/place", name="a new camp", exit=True)
+    assert not play.app.get("/api/gm/state")["place_recorded"]
+    with pytest.raises(Refused):
+        post("/api/gm/people/edit", id=ids.odile, name="Other", place="x" * 81)
+    with pytest.raises(Refused):
+        post("/api/gm/people/edit", id=ids.odile, name="Other", place="", lurks=True)
+    assert store.load_scene(play.db).by_id(ids.odile).sheet_name != "Other"
+    with pytest.raises(Refused):
+        post("/api/gm/people", name="Rat", where="away", lurks=True)
+    assert all(p.sheet_name != "Rat" for p in store.load_scene(play.db).people)
+
+
+def test_a_taken_name_does_not_say_whose_it_is(play):
+    play.app.post("/api/gm/place", name="Vault")
+    answers = set()
+    for name in ("Vault", "Snikket"):
+        with pytest.raises(Refused) as refused:
+            play.app.post("/api/gm/place", name=name)
+        answers.add(str(refused.value))
+    assert len(answers) == 1
+
+
+def test_recording_the_place_is_not_announced(play):
+    play.app.post("/api/gm/location", place="A new camp")
+    play.app.post("/api/gm/place", name="A new camp", description="A grave below")
+    assert play.table.events[-1] == ("changed", {}, "gm")
+
+
+needs_fights = pytest.mark.skipif(
+    not gm_actions.CONDITIONS, reason="the table has no part for fights yet")
+
+
+@needs_fights
+def test_conditions(play):
+    post, ids = play.app.post, play.ids
+    post("/api/gm/conditions", character=ids.tess, on=["prone", "poisoned"])
+    assert play.table.events[-1] == ("changed", {}, "all")
+    post("/api/gm/conditions", character=ids.tess, off=["prone"])
+    tess = next(p for p in play.app.get("/api/gm/state")["party"] if p["id"] == ids.tess)
+    assert tess["effects"] == ["poisoned"]
+    # Nobody learns of somebody who is hidden.
+    post("/api/gm/conditions", character=ids.snikket, on=["blinded"])
+    assert play.table.events[-1] == ("changed", {}, "gm")
+    assert "blinded" not in json.dumps(play.app.get("/api/gm/state")["here"])
+    people = play.app.get("/api/gm/state", secrets="1")["secret"]["people"]
+    assert next(p for p in people if p["id"] == ids.snikket)["conditions"] == ["blinded"]
+
+
+@needs_fights
+@pytest.mark.parametrize("leave", [
+    ("location", {"place": "Far road"}), ("scene", {"where": "away"}), ("people/remove", {}),
+    ("hp", {"hp": 0})])
+def test_an_old_fight_does_not_come_back(play, leave):
+    post, snikket = play.app.post, play.ids.snikket
+    store.set_present(play.db, snikket)
+    play.engine.teller = Script([verdict(checks=[attack()])])
+    play.engine.rng = FirstHits(1)
+    play.engine.take_turn(play.ids.tess, [play.ids.tess], "I stab the goblin.")
+    assert play.app.get("/api/gm/state")["fight"]
+    path, body = leave
+    post(f"/api/gm/{path}", **{"id": snikket, "character": snikket, **body})
+    post("/api/gm/people", name="Wolf", role="enemy", preset="beast", where="visible")
+    assert play.app.get("/api/gm/state")["fight"] is None
+
+
+def test_unknown_conditions_are_refused(play):
+    with pytest.raises(Refused):
+        play.app.post("/api/gm/conditions", character=play.ids.tess, on=["cursed"])
+
+
+@needs_fights
+def test_the_state_tells_of_a_fight(play):
+    assert play.app.get("/api/gm/state")["fight"] is None
+    store.set_present(play.db, play.ids.snikket)
+    play.engine.teller = Script([verdict(checks=[attack()])])
+    play.engine.rng = FirstHits(1)
+    play.engine.take_turn(play.ids.tess, [play.ids.tess], "I stab the goblin.")
+    fight = play.app.get("/api/gm/state")["fight"]
+    assert fight["round"] >= 1 and all({"id", "name", "now"} <= {*p} for p in fight["order"])
 
 
 def test_the_numbers_of_a_fighter():
@@ -460,8 +603,8 @@ def test_the_page_keeps_to_the_security_policy():
 def test_every_address_the_page_uses_exists(play):
     script = (WEB / "gm.js").read_text(encoding="utf-8")
     ours = {path.removeprefix("/api/gm/") for _method, path in play.app.routes}
-    server = {"events", "seats", "seats/link", "seats/remove", "pause", "finish", "drop", "undo",
-              "retell"}
+    server = {"events", "seats", "seats/link", "seats/characters", "seats/remove", "pause", "finish",
+              "drop", "undo", "retell", "fight/skip", "fight/end"}
     used = set(re.findall(r'(?:\b(?:post|get)\(|\bsend: )"([a-z/]+)"', script))
     assert used and used <= ours | server
     assert ours <= set(re.findall(r'"([a-z/]+)"', script))
