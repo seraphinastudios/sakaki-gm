@@ -190,40 +190,30 @@ def stay_behind(db, place: str) -> None:
     db.execute("DELETE FROM table_scene")
 
 
-# Parts of a place that are still that place.
+# Words that may be added on arrival: going there still means meeting people there.
 _NEARBY = frozenset(
     "inside outside in at of to by near entrance door doorway front yard main hall room "
     "ground floor building".split()
 )
-
-
-# Parts of a place from which nobody is seen on arrival.
-_APART = frozenset(
-    "attic attics basement basements cave caves cell cells cellar cellars chamber chambers "
-    "crypt crypts dungeon dungeons garret kitchen loft lofts passage roof shed stable stables "
-    "storeroom tomb tower towers tunnel tunnels vault vaults well upstairs downstairs".split()
+# Words of a waiting place that may be left out. Any other word, such as "cellar" or
+# "under", makes it a place of its own: not to meet somebody is the milder mistake.
+_LEFT_OUT = frozenset(
+    "in inside at main building old small little big great abandoned ruined "
+    "inn tavern house shop village town".split()
 )
-_JOINS = r"\b(?:of|in|at|under|underneath|below|beneath|behind|above|over|near|beside|by|within)\b"
-
-
-def _words(text: str) -> list[str]:
-    return [w for w in re.findall(r"[^\W_]+", text.casefold())
-            if w not in ("the", "a", "an", "my", "s")]
 
 
 def same_area(place: str, home: str) -> bool:
     """Whether arriving at ``place`` means meeting whoever waits at ``home``."""
-    there, here = set(_words(place)), set(_words(home))
-    if not there or not here:
-        return False
-    if there <= here:
-        # "The cellar of the old mill" and "The mill cellar" are more than the mill.
-        thing = _words(re.split(_JOINS, home.casefold())[0])
-        if not thing or there == here:
-            return True
-        elsewhere = there.isdisjoint(thing) and not _NEARBY.issuperset(thing)
-        return not elsewhere and (thing[-1] not in _APART or thing[-1] in there)
-    return here <= there and there - here <= _NEARBY
+    there, here = (
+        set(re.findall(r"[^\W_]+", text.casefold())) - {"the", "a", "an", "my", "s"}
+        for text in (place, home)
+    )
+    if there == here:
+        return bool(there)
+    return bool((there & here) - _NEARBY) and (
+        there - here <= _NEARBY and here - there <= _LEFT_OUT
+    )
 
 
 def keep_label(db, character_id: int, label: str) -> None:
