@@ -97,7 +97,8 @@ def everything_secret(play):
     post("/api/gm/facts", text="ZZfact")
     post("/api/gm/people", name="ZZlurker", role="enemy", notes="ZZlurks", text="ZZtext",
          where="hidden")
-    post("/api/gm/people", name="ZZfaraway", role="ZZrole", where="away")
+    post("/api/gm/people", name="ZZfaraway", role="ZZrole", where="away", place="ZZwaits",
+         lurks=True)
     post("/api/gm/people/edit", id=ids.odile, notes="ZZodile", role="ZZtraitor", ac=27, hp_max=993)
     post("/api/gm/people/edit", id=ids.bram, notes="ZZbram")
     post("/api/gm/whisper", seat=1, text="ZZwhisper")
@@ -122,7 +123,7 @@ def test_the_state_without_secrets_holds_none_of_them(play):
     # The same marks are all there once the GM asks for them.
     shown = json.dumps(play.app.get("/api/gm/state", secrets="1")["secret"])
     for mark in ("place", "notetitle", "note", "questname", "quest", "status", "world", "fact",
-                 "lurker", "lurks", "text", "faraway", "role", "odile", "traitor", "bram",
+                 "lurker", "lurks", "text", "faraway", "waits", "role", "odile", "traitor", "bram",
                  "whisper", "ruling"):
         assert f"ZZ{mark}" in shown, mark
 
