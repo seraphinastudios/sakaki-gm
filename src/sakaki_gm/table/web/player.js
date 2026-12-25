@@ -302,7 +302,7 @@ function page() {
       make("div", "top", null, ...some(photo(me.picture),
         make("div", "", null, make("h2", "", me.name), ...some(about && make("p", "quiet", about))))),
       vitals.childElementCount && vitals, bar, abilities,
-      block("Skills", list(me.skills, "words-list")),
+      block("Trained in", list(me.skills, "words-list")),
       block("Carries", list(me.items, "items")),
       block("Spells", words(asList(me.spells).join("\n"))),
       block("Features", words(asList(me.features).join("\n"))),
