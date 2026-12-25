@@ -56,7 +56,6 @@ from sakaki_gm.llm_config import (
     is_online_model,
     list_model_choices,
     load_config,
-    model_access,
     request_settings,
     resolve_ask_model,
     save_config,
@@ -1199,7 +1198,7 @@ class MainWindow:
         seat_id = desk_seat["id"] if desk_seat else None
         cfg = load_config(self.config_path)
         entry = resolve_ask_model(cfg, desk_mode="gm")
-        settings = request_settings(cfg, entry)
+        settings = request_settings(cfg, entry, self.config_path)
         assist = effective_ai_assist_mode(cfg, model_entry=entry)
         model_name = str(settings.get("model") or "").strip()
         self._set_ask_busy(True, model=model_name)
@@ -1326,7 +1325,7 @@ class MainWindow:
         seat = normalize_desk_mode(self.desk_mode_var.get())
         # Players never select a model; resolve_ask_model ignores overrides.
         entry = resolve_ask_model(cfg, desk_mode=seat)
-        settings = request_settings(cfg, entry)
+        settings = request_settings(cfg, entry, self.config_path)
         assist = effective_ai_assist_mode(cfg, model_entry=entry)
         tool_db_path = self.db_path
         model_name = str(settings.get("model") or "").strip()
@@ -1543,11 +1542,7 @@ class MainWindow:
     def _ask_tell_story(self, settled, *, scratch=None):
         action = getattr(self, "_pending_ask_action", "") or ""
         seat_id = getattr(self, "_pending_ask_seat_id", None)
-        # The dice dialogs may have stood open while the choice changed.
-        settings = {
-            **(getattr(self, "_pending_ask_settings", None) or {}),
-            "model_access": model_access(load_config(self.config_path)),
-        }
+        settings = getattr(self, "_pending_ask_settings", None) or {}
         assist = getattr(self, "_pending_ask_assist", None) or "manager"
         tool_db_path = getattr(self, "_pending_ask_tool_db", self.db_path)
         story_system, story_user = build_story_messages(

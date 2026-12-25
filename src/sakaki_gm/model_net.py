@@ -4,19 +4,28 @@ Offline models always go through local_net. Only a Grok or OpenAI entry may
 leave the network, only to that service's fixed address, and only when the
 owner's choice in Settings (``model_access``) allows that service. Settings
 without that choice count as offline only. Everything is checked before a key
-is read or anything is sent.
+is read or anything is sent. Settings that name their ``config_path`` are
+checked against the choice saved there now, and a client checks it again before
+each request, so a choice taken back also stops a turn that has begun.
 """
 import urllib.request
 
 from sakaki_gm.llm_config import (
     MODEL_ACCESS_MODES,
     OnlineService,
+    load_config,
     model_allowed,
     normalize_model_access,
+    official_openai_endpoint,
     online_service,
     resolve_api_key,
 )
-from sakaki_gm.local_net import NoRedirect, local_openai_client, open_local
+from sakaki_gm.local_net import (
+    NoRedirect,
+    local_openai_client,
+    open_local,
+    openai_client,
+)
 
 
 class ModelNotAllowedError(RuntimeError):
@@ -29,7 +38,9 @@ def _checked_service(settings: dict) -> OnlineService | None:
     Raises when this model may not be used.
     """
     service = online_service(settings)
-    access = normalize_model_access(settings.get("model_access"))
+    path = settings.get("config_path")
+    saved = load_config(path) if path else settings
+    access = normalize_model_access(saved.get("model_access"))
     if not model_allowed(settings, access):
         kind = f"{service.name}, which is online" if service else "an offline model"
         raise ModelNotAllowedError(
@@ -58,13 +69,13 @@ def model_opener(settings: dict):
 def model_openai_client(settings: dict, **options):
     """An OpenAI-style client for this model, local or online."""
     service = _checked_service(settings)
+    options["before_request"] = lambda: _checked_service(settings)
     if service is None:
         return local_openai_client(settings, **options)
-    from openai import DefaultHttpxClient, OpenAI
-
-    return OpenAI(
-        api_key=resolve_api_key(settings),
-        base_url=service.base_url,
-        http_client=DefaultHttpxClient(follow_redirects=False),
+    return openai_client(
+        resolve_api_key(settings),
+        service.base_url,
+        trust_env=True,
+        organization=official_openai_endpoint(settings),
         **options,
     )

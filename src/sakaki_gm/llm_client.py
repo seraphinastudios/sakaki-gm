@@ -16,7 +16,7 @@ from sakaki_gm.llm_config import (
     resolve_api_key,
     resolve_ask_gm_mode,
 )
-from sakaki_gm.model_net import model_openai_client, model_opener
+from sakaki_gm.model_net import ModelNotAllowedError, model_openai_client, model_opener
 from sakaki_gm.rag_tools import (
     CAMPAIGN_TOOLS,
     LOCATION_INFERENCE,
@@ -155,6 +155,8 @@ def _complete_json(create, model, messages, *, extra_body: dict | None = None) -
             response_format={"type": "json_object"},
             **kwargs,
         )
+    except ModelNotAllowedError:
+        raise
     except Exception:
         response = create(model=model, messages=messages, **kwargs)
     return _message_text(response)
@@ -484,7 +486,8 @@ def _responses_output_item(item):
         return item
     dump = getattr(item, "model_dump", None)
     if callable(dump):
-        return dump()
+        # Only what the server sent: it may refuse the library's empty fields.
+        return dump(exclude_unset=True)
     payload = {"type": _field(item, "type")}
     for key in ("id", "call_id", "name", "arguments", "status", "role", "content"):
         value = _field(item, key, None)
@@ -514,8 +517,8 @@ def _responses_text(response) -> str:
     return strip_thinking_text("\n".join(parts))
 
 
-def _openai_create(settings: dict):
-    client = model_openai_client(settings)
+def _openai_create(settings: dict, **options):
+    client = model_openai_client(settings, **options)
     official_openai = official_openai_endpoint(settings)
 
     def create(**kwargs):
@@ -530,14 +533,26 @@ def _openai_respond(settings: dict):
     client = model_openai_client(settings)
 
     def respond(**kwargs):
-        return client.responses.create(**_openai_safe_kwargs(kwargs))
+        # Nothing is stored there, so the reasoning comes back encrypted for
+        # the next round of the turn.
+        return client.responses.create(
+            include=["reasoning.encrypted_content"],
+            **_openai_safe_kwargs(kwargs),
+        )
 
     return respond
 
 
 def _openai_safe_kwargs(kwargs: dict) -> dict:
-    """Drop GPT-6.2-rejected sampling params and reasoning effort none."""
+    """Drop GPT-6.2-rejected params and reasoning effort none; store nothing.
+
+    OpenAI keeps responses for later retrieval unless ``store`` is false.
+    """
     cleaned = dict(kwargs)
+    cleaned["store"] = False
+    # Refused by reasoning models. Its successor also counts hidden reasoning,
+    # so a limit meant for a short answer could leave none.
+    cleaned.pop("max_tokens", None)
     cleaned.pop("temperature", None)
     cleaned.pop("top_p", None)
     cleaned.pop("extra_body", None)

@@ -7,6 +7,7 @@ environment proxies and redirects are not followed, because either could carry
 the request somewhere else.
 """
 import ipaddress
+import os
 import socket
 import urllib.request
 from urllib.parse import urlsplit
@@ -81,6 +82,63 @@ def open_local(request, timeout):
     return opener.open(request, timeout=timeout)
 
 
+def openai_client(
+    api_key, base_url, *, trust_env, organization=False, before_request=None, **options
+):
+    """An OpenAI-style client that sends only the headers chosen here.
+
+    The openai library adds headers of its own from the environment:
+    OPENAI_CUSTOM_HEADERS, which can even replace the key, OPENAI_ORG_ID and
+    OPENAI_PROJECT_ID. They go to whatever server the client uses, so each
+    request's headers are written anew, and the last two are sent only with
+    ``organization``. ``before_request`` runs before every request, also before
+    the library's own retries, and may raise to stop it.
+    """
+    from openai import DefaultHttpxClient, OpenAI
+
+    class Client(OpenAI):
+        def _prepare_options(self, options):
+            if before_request is not None:
+                before_request()
+            return super()._prepare_options(options)
+
+    def write_headers(request):
+        headers = {
+            # The library reads its own notes from here after the answer came.
+            **{
+                name: value
+                for name, value in request.headers.items()
+                if name.lower().startswith("x-stainless-")
+            },
+            "Host": request.url.netloc.decode("ascii"),
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "Content-Length": str(len(request.read())),
+            "User-Agent": "sakaki-gm",
+            "Authorization": f"Bearer {api_key}",
+        }
+        if organization:
+            for name, variable in (
+                ("OpenAI-Organization", "OPENAI_ORG_ID"),
+                ("OpenAI-Project", "OPENAI_PROJECT_ID"),
+            ):
+                if os.environ.get(variable):
+                    headers[name] = os.environ[variable]
+        request.headers.clear()
+        request.headers.update(headers)
+
+    return Client(
+        api_key=api_key,
+        base_url=base_url,
+        http_client=DefaultHttpxClient(
+            trust_env=trust_env,
+            follow_redirects=False,
+            event_hooks={"request": [write_headers]},
+        ),
+        **options,
+    )
+
+
 def local_openai_client(settings: dict, **options):
     """An OpenAI-style client that can only reach a local server."""
     from sakaki_gm.llm_config import online_service, resolve_api_key
@@ -92,11 +150,6 @@ def local_openai_client(settings: dict, **options):
             f"{service.name} is online. Choose an offline model here."
         )
     base_url = require_local_url(settings.get("base_url"))
-    from openai import DefaultHttpxClient, OpenAI
-
-    return OpenAI(
-        api_key=resolve_api_key(settings),
-        base_url=base_url,
-        http_client=DefaultHttpxClient(trust_env=False, follow_redirects=False),
-        **options,
+    return openai_client(
+        resolve_api_key(settings), base_url, trust_env=False, **options
     )

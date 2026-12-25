@@ -452,12 +452,17 @@ def newly_allowed_services(before: str, after: str) -> list[OnlineService]:
     ]
 
 
-def request_settings(cfg: dict, entry: dict) -> dict:
+def request_settings(cfg: dict, entry: dict, config_path=None) -> dict:
     """Settings for a request with ``entry``, carrying the owner's choice.
 
-    model_net treats settings without the choice as offline only.
+    model_net treats settings without the choice as offline only. With
+    ``config_path``, the file ``cfg`` came from, it reads the choice again
+    before each request.
     """
-    return {**model_settings_dict(entry), "model_access": model_access(cfg)}
+    settings = {**model_settings_dict(entry), "model_access": model_access(cfg)}
+    if config_path is not None:
+        settings["config_path"] = config_path
+    return settings
 
 
 def chat_extra_body(settings: dict | None) -> dict:

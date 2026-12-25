@@ -6,7 +6,8 @@ import struct
 import time
 import zlib
 
-from sakaki_gm.model_net import model_openai_client
+from sakaki_gm.llm_client import _openai_create
+from sakaki_gm.model_net import ModelNotAllowedError
 
 
 _LOOKUP_TOOL = [{
@@ -38,7 +39,7 @@ def run_capability_tests(settings: dict, *, create=None) -> list[dict]:
     if not base_url:
         raise RuntimeError("Set a base URL before testing capabilities.")
     if create is None:
-        create = _create_function(settings)
+        create = _openai_create(settings, timeout=90)
 
     return [
         _run_probe("chat", lambda: _test_chat(create, model)),
@@ -56,6 +57,9 @@ def _run_probe(capability: str, probe) -> dict:
     started = time.monotonic()
     try:
         detail = probe()
+    except ModelNotAllowedError:
+        # The choice changed. No later probe may run either.
+        raise
     except Exception as exc:
         return {
             "capability": capability,
@@ -69,15 +73,6 @@ def _run_probe(capability: str, probe) -> dict:
         "detail": detail,
         "elapsed_seconds": round(time.monotonic() - started, 1),
     }
-
-
-def _create_function(settings: dict):
-    client = model_openai_client(settings, timeout=90)
-
-    def create(**kwargs):
-        return client.chat.completions.create(**kwargs)
-
-    return create
 
 
 def _request(create, model: str, messages: list[dict], **options):

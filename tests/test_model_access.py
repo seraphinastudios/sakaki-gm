@@ -77,13 +77,19 @@ CALLS = {
 
 @pytest.fixture
 def sent(monkeypatch):
-    """Every request as (address, authorization header), and the chat bodies."""
+    """Every request as (address, authorization header), and the chat bodies.
+
+    ``answer`` may be set to a function that returns (status, JSON) for a chat
+    request, or None for the usual answer.
+    """
 
     class Requests(list):
-        bodies = []
+        answer = None
 
     requests = Requests()
     requests.bodies = []
+    requests.headers = []
+    http = sys.modules[openai.DefaultHttpxClient.__mro__[1].__module__.split(".")[0]]
 
     class Reply(io.BytesIO):
         status = 200
@@ -92,10 +98,13 @@ def sent(monkeypatch):
         requests.append((request.full_url, request.get_header("Authorization")))
         return Reply(b'{"data": [{"id": "m"}]}')
 
-    def openai_send(_self, request, **_kwargs):
+    def openai_send(_self, request):
         requests.append((str(request.url), request.headers.get("Authorization")))
         requests.bodies.append(json.loads(request.content))
-        http = sys.modules[type(request).__module__.split(".")[0]]
+        requests.headers.append({name.lower(): value for name, value in request.headers.items()})
+        special = requests.answer() if requests.answer else None
+        if special:
+            return http.Response(special[0], request=request, json=special[1])
         if request.url.path.endswith("/responses"):
             return http.Response(200, request=request, json={
                 "id": "x", "object": "response", "created_at": 0, "model": "m",
@@ -114,7 +123,7 @@ def sent(monkeypatch):
         })
 
     monkeypatch.setattr(urllib.request.OpenerDirector, "open", urllib_open)
-    monkeypatch.setattr(openai.DefaultHttpxClient, "send", openai_send)
+    monkeypatch.setattr(http.HTTPTransport, "handle_request", openai_send)
     monkeypatch.setenv("XAI_API_KEY", "environment-key")
     monkeypatch.setenv("OPENAI_API_KEY", "openai-environment-key")
     return requests
@@ -129,7 +138,7 @@ def _config(tmp_path, **content):
 def _settings(tmp_path, access, entry):
     path = _config(tmp_path, model_access=access, models=ENTRIES)
     cfg = load_config(path)
-    return request_settings(cfg, get_model(cfg, entry["id"]))
+    return request_settings(cfg, get_model(cfg, entry["id"]), path)
 
 
 @pytest.mark.parametrize("call", CALLS)
@@ -171,6 +180,152 @@ def test_the_choice_holds_for_turns_with_tools(tmp_path, sent, access, entry, al
     assert ask() == "{}"
     route = "/responses" if entry is OPENAI else "/chat/completions"
     assert sent == [(entry["base_url"] + route, "Bearer " + entry["api_key"])]
+
+
+def _take_back(tmp_path, entry):
+    """Save a choice that no longer allows ``entry``."""
+    path = tmp_path / "config.json"
+    cfg = load_config(path)
+    cfg["model_access"] = "grok" if entry is OFFLINE else "offline"
+    save_config(cfg, path)
+
+
+def _lookup_call(entry):
+    """A model's answer that asks for a lookup."""
+    name, arguments = "search_documents", '{"query": "crown"}'
+    if entry is OPENAI:
+        return {
+            "id": "x", "object": "response", "created_at": 0, "model": "m",
+            "output": [
+                {"id": "r", "type": "reasoning", "summary": [], "encrypted_content": "sealed"},
+                {"id": "f", "type": "function_call", "call_id": "c", "name": name,
+                 "arguments": arguments, "status": "completed"},
+            ],
+        }
+    return {
+        "id": "x", "object": "chat.completion", "created": 0, "model": "m",
+        "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {
+            "role": "assistant", "content": None,
+            "tool_calls": [{"id": "c", "type": "function",
+                            "function": {"name": name, "arguments": arguments}}],
+        }}],
+    }
+
+
+@pytest.mark.parametrize("taken_back", [False, True])
+@pytest.mark.parametrize("entry", ENTRIES, ids=lambda entry: entry["id"])
+def test_a_choice_taken_back_stops_between_lookups(tmp_path, sent, entry, taken_back):
+    path = tmp_path / "campaign.db"
+    db = get_db(path)
+    db.execute("INSERT INTO notes (title, content) VALUES ('Crown', 'The crown is cursed.')")
+    db.commit()
+    db.close()
+    settings = _settings(tmp_path, "all", entry)
+
+    def answer():
+        if len(sent) > 1:
+            return None
+        if taken_back:
+            _take_back(tmp_path, entry)
+        return 200, _lookup_call(entry)
+
+    sent.answer = answer
+
+    def ask():
+        return complete(
+            settings, "system", "PLAYER ACTION\nLook", tool_db_path=path,
+            model_profiles={model_profile_key(entry): ["tool_use", "structured_json"]},
+        )
+
+    if not taken_back:
+        assert ask() == "{}"
+        assert len(sent) == 2 and "cursed" in json.dumps(sent.bodies[1])
+        return
+    with pytest.raises(ModelNotAllowedError):
+        ask()
+    assert len(sent) == 1 and "cursed" not in json.dumps(sent.bodies)
+
+
+@pytest.mark.parametrize("status", [400, 500])
+@pytest.mark.parametrize("entry", ENTRIES, ids=lambda entry: entry["id"])
+def test_a_choice_taken_back_stops_every_second_attempt(tmp_path, sent, entry, status):
+    """400 is asked again without JSON mode, 500 by the openai library itself."""
+    settings = _settings(tmp_path, "all", entry)
+
+    def answer():
+        _take_back(tmp_path, entry)
+        return status, {"error": {"message": "no"}}
+
+    sent.answer = answer
+    with pytest.raises(ModelNotAllowedError):
+        complete(settings, "system", "user")
+    assert len(sent) == 1
+
+
+def test_a_choice_taken_back_stops_the_capability_tests(tmp_path, sent):
+    settings = _settings(tmp_path, "all", OPENAI)
+    sent.answer = lambda: _take_back(tmp_path, OPENAI)
+    with pytest.raises(ModelNotAllowedError):
+        run_capability_tests(settings)
+    assert len(sent) == 1
+
+
+def test_openai_is_asked_to_store_nothing(tmp_path, sent):
+    path = tmp_path / "campaign.db"
+    get_db(path).close()
+    settings = _settings(tmp_path, "all", OPENAI)
+    sent.answer = lambda: (200, _lookup_call(OPENAI)) if len(sent) == 1 else None
+    complete(settings, "system", "PLAYER ACTION\nLook", tool_db_path=path, model_profiles={})
+    first, second = sent.bodies
+    for body in (first, second):
+        assert body["store"] is False
+        assert body["include"] == ["reasoning.encrypted_content"]
+    # The reasoning goes back as it came, without empty fields added.
+    assert second["input"][1:3] == _lookup_call(OPENAI)["output"]
+    complete(settings, "system", "user")
+    assert sent.bodies[-1]["store"] is False
+    # Other servers may refuse a field they do not know.
+    for entry in (OFFLINE, GROK):
+        complete(_settings(tmp_path, "all", entry), "system", "user")
+        assert "store" not in sent.bodies[-1]
+
+
+def test_capability_tests_fit_each_service(tmp_path, sent):
+    for entry in ENTRIES:
+        run_capability_tests(_settings(tmp_path, "all", entry))
+        limits = {"temperature", "max_tokens"} & set(sent.bodies[-1])
+        assert limits == (set() if entry is OPENAI else {"temperature", "max_tokens"})
+
+
+def test_the_librarys_environment_headers_stay_out(tmp_path, sent, monkeypatch):
+    monkeypatch.setenv("OPENAI_ORG_ID", "org-id")
+    monkeypatch.setenv("OPENAI_PROJECT_ID", "project-id")
+    monkeypatch.setenv("OPENAI_ADMIN_KEY", "admin-key")
+    monkeypatch.setenv(
+        "OPENAI_CUSTOM_HEADERS",
+        "Authorization: Bearer gateway-secret\nX-Gateway: gateway-secret\n"
+        "Host: elsewhere.example\nUser-Agent: gateway-secret\nOpenAI-Project: gateway-secret",
+    )
+    path = tmp_path / "campaign.db"
+    get_db(path).close()
+    account = {"openai-organization": "org-id", "openai-project": "project-id"}
+    for entry in ENTRIES:
+        settings = _settings(tmp_path, "all", entry)
+        complete(settings, "system", "user")
+        complete(settings, "system", "PLAYER ACTION\nLook", tool_db_path=path, model_profiles={})
+        if entry is OFFLINE:
+            # As the web table uses it, with a changed copy of the client.
+            local_openai_client(settings).with_options(max_retries=0).chat.completions.create(
+                model="m", messages=[]
+            )
+        for headers in sent.headers:
+            assert "secret" not in str(headers) and "admin" not in str(headers)
+            assert headers["authorization"] == "Bearer " + entry["api_key"]
+            assert headers["host"] == entry["base_url"].split("/")[2]
+            assert {k: v for k, v in headers.items() if k.startswith("openai-")} == (
+                account if entry is OPENAI else {}
+            )
+        sent.headers.clear()
 
 
 @pytest.mark.parametrize("access, entry, allowed", EVERY_CHOICE)
@@ -547,6 +702,22 @@ def test_screen_shows_which_model_is_online(screen, monkeypatch):
     _choose(screen, "both")
     assert "Turned off" not in screen.place_hint.get()
     assert screen.model_entry_var.get() == "[Online] Grok (grok-4.7)"
+
+
+@pytest.mark.parametrize("field, other", [("model", "llama3.1:8b"), ("base_url", "http://10.0.0.5/v1")])
+def test_screen_labels_do_not_follow_a_typed_name(screen, field, other):
+    key = model_profile_key(OFFLINE)
+    for name in ("tool_use", "structured_json"):
+        screen.model_capabilities[name].set(True)
+    screen.save_llm()
+    getattr(screen, field).set(other)
+    # Save is pressed while the field still has the focus.
+    screen.save_llm()
+    profiles = load_config(screen.main_app.config_path)["model_profiles"]
+    assert profiles[key] == ["tool_use", "structured_json"]
+    assert profiles[model_profile_key({**OFFLINE, field: other})] == []
+    getattr(screen, field).set(OFFLINE[field])
+    assert screen.model_capabilities["tool_use"].get() is True
 
 
 def test_screen_never_carries_a_key_to_another_server(screen):

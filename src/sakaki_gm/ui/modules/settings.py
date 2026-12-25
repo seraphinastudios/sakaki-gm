@@ -260,14 +260,6 @@ class SettingsModule:
         base_url_entry = ttk.Entry(llm, textvariable=self.base_url, width=48)
         self.base_url_entry = base_url_entry
         base_url_entry.grid(row=12, column=1, sticky="w", padx=10, pady=6)
-        base_url_entry.bind(
-            "<FocusOut>",
-            lambda _event: self._load_model_capabilities(),
-        )
-        base_url_entry.bind(
-            "<Return>",
-            lambda _event: self._load_model_capabilities(),
-        )
         ttk.Label(llm, text="Model").grid(row=13, column=0, sticky="w", padx=10, pady=6)
         model_frame = ttk.Frame(llm)
         model_frame.grid(row=13, column=1, sticky="w", padx=10, pady=6)
@@ -350,10 +342,10 @@ class SettingsModule:
                 padx=8,
                 pady=2,
             )
-        self.model_combo.bind(
-            "<<ComboboxSelected>>",
-            lambda _event: self._load_model_capabilities(),
-        )
+        # Labels belong to one model at one address. Save can be clicked while
+        # either field still has the focus, so follow every change.
+        for variable in (self.base_url, self.model):
+            variable.trace_add("write", lambda *_args: self._load_model_capabilities())
 
         buttons = ttk.Frame(llm)
         buttons.grid(row=20, column=1, sticky="w", padx=10, pady=10)
@@ -635,7 +627,9 @@ class SettingsModule:
     def _request_settings(self) -> dict:
         """The form's connection settings, with the owner's saved choice."""
         return request_settings(
-            load_config(self.main_app.config_path), self._llm_dict()
+            load_config(self.main_app.config_path),
+            self._llm_dict(),
+            self.main_app.config_path,
         )
 
     def _load_model_capabilities(self):

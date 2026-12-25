@@ -481,6 +481,7 @@ def consult_main(argv: list[str] | None = None) -> int:
     from sakaki_gm.db import get_db
     from sakaki_gm.llm_client import complete
     from sakaki_gm.llm_config import (
+        CONFIG_PATH,
         load_config,
         request_settings,
         resolve_ask_model,
@@ -512,7 +513,7 @@ def consult_main(argv: list[str] | None = None) -> int:
         seat_id = seat["id"] if seat is not None else None
         cfg = load_config()
         entry = resolve_ask_model(cfg, desk_mode=args.seat)
-        settings = request_settings(cfg, entry)
+        settings = request_settings(cfg, entry, CONFIG_PATH)
 
         def complete_fn(system, user, *, lookup, scratch):
             return complete(
