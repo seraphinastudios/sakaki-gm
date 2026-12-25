@@ -7,7 +7,8 @@ p { margin: .35rem 0; overflow-wrap: anywhere; }
 header { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center;
   gap: .25rem .75rem; padding: .5rem var(--gap); background: var(--card);
   border-bottom: 1px solid var(--line); }
-header p { margin: 0; flex: 1; color: var(--quiet); }
+header h1 { flex: 1; }
+header p { margin: 0; flex: 1 0 100%; order: 3; color: var(--quiet); font-size: .92rem; }
 body.secrets header { border-bottom: 3px solid var(--warn); }
 #secrets[aria-pressed="true"] { border-color: var(--warn); color: var(--warn); font-weight: 600; }
 #notice { margin: 0; padding: .6rem var(--gap); background: var(--card); color: var(--bad);
@@ -60,9 +61,11 @@ button.danger { background: var(--bad); border-color: var(--bad); color: var(--p
 .unseen, .skip:not(:focus) { position: absolute; width: 1px; height: 1px; overflow: hidden;
   clip-path: inset(50%); white-space: nowrap; }
 @media (min-width: 900px) {
+  header h1 { flex: none; }
+  header p { flex: 1; order: 0; font-size: 1rem; }
   main { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 1.5rem;
     max-width: 82rem; margin: 0 auto; }
-  nav { max-width: 82rem; margin: 0 auto; }
+  nav { max-width: 82rem; margin: 0 auto; justify-content: flex-end; }
   nav button { flex: 0 0 auto; }
   nav button[data-view="story"] { display: none; }
   main #story, main[data-view="story"] #people { display: block; }

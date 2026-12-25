@@ -132,7 +132,7 @@ function el(tag, props, ...children) {
     else if (key === "onclick") node.addEventListener("click", value);
     else node.setAttribute(key, value === true ? "" : value);
   }
-  for (const child of children.flat()) if (child) node.append(child);
+  for (const child of children.flat(Infinity)) if (child) node.append(child);
   return node;
 }
 
@@ -154,7 +154,7 @@ const row = (...children) => el("div", { class: "row" }, children);
 function put(id, ...children) {
   const box = $(id), focus = document.activeElement;
   const key = box.contains(focus) && focus.dataset.key;
-  box.replaceChildren(...children.flat().filter(Boolean));
+  box.replaceChildren(...children.flat(Infinity).filter(Boolean));
   if (key) {
     const same = [...box.querySelectorAll("[data-key]")].find((node) => node.dataset.key === key);
     if (same) same.focus({ preventScroll: true });
@@ -208,14 +208,16 @@ function field(spec, at) {
 }
 
 /* Asks, sends and closes. Resolves with the server's answer, or null when cancelled.
-   ``send`` is an address; ``shape`` turns the fields into the body. Errors stay inside. */
+   ``send`` is an address; ``shape`` turns the fields into the body. Errors stay inside.
+   With ``stay`` the button does that, shows its answer and leaves the dialog open. */
 function form({ title, text = "", fields = [], button: label = "Save", danger = false, send,
-                shape = (values) => values, cancel = "Cancel" }) {
+                shape = (values) => values, stay, cancel = "Cancel" }) {
   if (closing) closing(null);
   const readers = fields.map((spec, at) => [spec.name, ...field(spec, at)]);
   $("dialog-title").textContent = title;
   $("dialog-text").textContent = text;
   $("dialog-error").textContent = "";
+  $("dialog-error").className = stay ? "good" : "bad";
   $("fields").replaceChildren(...readers.map((entry) => entry[1]));
   $("submit").textContent = label;
   $("submit").className = danger ? "danger" : "main";
@@ -233,6 +235,7 @@ function form({ title, text = "", fields = [], button: label = "Save", danger = 
     $("form").onsubmit = async (event) => {
       event.preventDefault();
       if ($("submit").disabled) return;
+      if (stay) { $("dialog-error").textContent = stay(); return; }
       try {
         const values = {};
         for (const [name, , read] of readers) values[name] = read();
@@ -279,7 +282,7 @@ async function takeBack(title, text, label, send) {
     await post(send, { lose_edits: false });
   } catch (error) {
     if (!error.changed) { notice(error.message); return; }
-    const what = [...new Set(error.changed.map((name) => EDITED[name] || name))];
+    const what = [...new Set(error.changed.map((name) => EDITED[name] || "other details"))];
     await sure("Your changes would be lost", "You changed something after this turn: "
       + `${what.join(", ") || "it is not known what"}. Going back also takes that back.`,
       "Lose my changes", send, { lose_edits: true });
@@ -533,13 +536,12 @@ async function showLink(name, link) {
     title: `Link for ${name}`, button: "Copy the link", cancel: "Close",
     text: "Send it to this player only. It works once and is not shown again.",
     fields: [{ name: "link", label: "Link", value: address, most: 2000, readonly: true }],
-    shape: () => { copy(address); throw new Error(copied); },
+    stay: () => copy(address),
   });
   $("field-0").select();
   await done;
 }
 
-let copied = "";
 function copy(text) {
   // The clipboard interface needs https, which a table at home does not have.
   const input = $("field-0");
@@ -548,7 +550,7 @@ function copy(text) {
   let worked = false;
   try { worked = document.execCommand("copy"); } catch { /* then by hand */ }
   if (!worked && navigator.clipboard) navigator.clipboard.writeText(text).catch(() => {});
-  copied = worked ? "Copied." : "Please copy the marked link by hand.";
+  return worked ? "Copied." : "Please copy the marked link by hand.";
 }
 
 async function newSeat() {
@@ -604,7 +606,8 @@ const editPlace = (old) => form({
       value: old ? old.description : "" },
     !old && { name: "exit", label: "There is a way there from here", type: "check", value: true },
   ].filter(Boolean),
-  shape: (values) => ({ ...values, id: old ? old.id : undefined }),
+  // Where the party is may be only a name so far. Then this records it.
+  shape: (values) => ({ ...values, ...(old ? { id: old.id, name: old.name } : {}) }),
 });
 
 const editFact = (fact) => form({
@@ -661,7 +664,8 @@ function drawCampaign() {
         && words(`Secret: ${secret.place.description}`),
       quiet(state.exits.length ? `Ways out: ${state.exits.join(", ")}` : ""),
       row(button("Move the party", travel),
-        secret && secret.place ? button("Edit", () => editPlace(secret.place), "this place")
+        secret ? button("Edit",
+          () => editPlace(secret.place || { name: state.location, description: "" }), "this place")
           : button("Public text", () => known("place", null, state.location, state.place_text), "place"),
         button("New place", () => editPlace(null))))),
     group("The world", card("World", "", false,
