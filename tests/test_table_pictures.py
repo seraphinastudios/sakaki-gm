@@ -524,6 +524,20 @@ def test_a_refused_automatic_picture_comes_later_by_itself(play):
     assert pictures.for_state(play.table)["scene"] and play.get()["trouble"] == ""
 
 
+def test_each_given_up_place_keeps_its_own_reason(play):
+    play.gateway.status, play.gateway.error = 400, "bad size"
+    play.step()
+    final = play.get()["trouble"]
+    assert "bad size. Ask for it yourself" in final
+    play.gateway.status = 503
+    play.table.move_to("The old mill")
+    play.step()
+    assert "tries again by itself" in play.get()["trouble"]
+    play.table.move_to("The inn")
+    play.step()
+    assert play.get()["trouble"] == final and len(play.gateway.asked) == 2
+
+
 def test_the_background_picture_waits_longer_each_time_then_gives_up(play):
     play.gateway.status = 503
     play.step()

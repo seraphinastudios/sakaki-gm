@@ -107,7 +107,7 @@ class CannotDraw(RuntimeError):
     """No picture this time. The text is for the GM page and holds no secrets."""
 
     def __init__(self, text: str, *, later: bool = False):
-        super().__init__(text)
+        super().__init__(text if text.endswith(".") else text + ".")
         self.later = later
 
 
@@ -659,7 +659,7 @@ class Studio:
         self._jobs: deque[Job] = deque()
         self._last_job = 0
         self._auto: Auto | None = None
-        self._gave_up: set[str] = set()
+        self._gave_up: dict[str, str] = {}  # why, for each place
         self._next_request = 0.0
         self._look = True
         self.auto_trouble = ""
@@ -827,7 +827,7 @@ class Studio:
         else:
             with self._wake:
                 self._jobs.remove(job)
-            self._gave_up.discard(job.thing.object)
+            self._gave_up.pop(job.thing.object, None)
             self.look_again()
         self.changed(shown=False)
 
@@ -848,7 +848,7 @@ class Studio:
             self._auto, self.auto_trouble = None, ""
             return
         if key in self._gave_up:
-            self._auto = None
+            self._auto, self.auto_trouble = None, self._gave_up[key]
             return
         if self._auto is None or self._auto.object != key:
             self._auto, self.auto_trouble = Auto(key), ""
@@ -861,19 +861,18 @@ class Studio:
         except Busy:
             pass  # it is still due
         except CannotDraw as exc:
-            again = " Ask for it yourself when you want it."
             if not exc.later or self._auto.tries >= len(AUTO_WAITS):
-                self._gave_up.add(key)
+                self.auto_trouble = f"{exc} Ask for it yourself when you want it."
+                self._gave_up[key] = self.auto_trouble
                 self._auto = None
             else:
                 self._auto.due = self.clock() + AUTO_WAITS[self._auto.tries]
                 self._auto.tries += 1
-                again = " The table tries again by itself."
-            self.auto_trouble = str(exc) + again
+                self.auto_trouble = f"{exc} The table tries again by itself."
             self.changed(shown=False)
         except Exception:
-            self._gave_up.add(key)
-            self._auto, self.auto_trouble = None, "Something went wrong while drawing."
+            self.auto_trouble = self._gave_up[key] = "Something went wrong while drawing."
+            self._auto = None
             self.changed(shown=False)
             raise
 
