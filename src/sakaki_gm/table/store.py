@@ -208,11 +208,14 @@ def stay_behind(db, place: str) -> None:
     db.execute("DELETE FROM table_scene")
 
 
-# Parts of a place that are still that place.
+# Words that may be added on arrival: going there still means meeting people there.
 _NEARBY = frozenset(
     "inside outside in at of to by near entrance door doorway front yard main hall room "
     "ground floor building".split()
 )
+# Words of a waiting place that may be left out. Any other word, such as "cellar",
+# "inn" or "inside", makes it a place of its own: not to meet somebody is the milder mistake.
+_LEFT_OUT = frozenset("old small little big great".split())
 
 
 def same_area(place: str, home: str) -> bool:
@@ -221,7 +224,11 @@ def same_area(place: str, home: str) -> bool:
         set(re.findall(r"[^\W_]+", text.casefold())) - {"the", "a", "an", "my", "s"}
         for text in (place, home)
     )
-    return bool(there and here) and (there <= here or (here <= there and there - here <= _NEARBY))
+    if there == here:
+        return bool(there)
+    return bool((there & here) - _NEARBY) and (
+        there - here <= _NEARBY and here - there <= _LEFT_OUT
+    )
 
 
 def keep_label(db, character_id: int, label: str) -> None:

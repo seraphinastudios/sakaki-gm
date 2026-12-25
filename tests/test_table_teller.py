@@ -108,6 +108,14 @@ def test_a_busy_key_is_tried_again_and_never_named(server):
         "first: too many calls at once with this key; second: too many calls at once with this key")
 
 
+def test_the_servers_own_words_are_not_repeated(server):
+    replies, _asked, settings = server
+    replies.update(first=[403], second=[[b'{"error": {"message": "key abcdef"}}']])
+    with pytest.raises(NoAnswer) as failed:
+        hear(teller(settings))
+    assert str(failed.value) == "first: the model server answered 403; second: APIError"
+
+
 @pytest.mark.parametrize("end", ["break", "stall"])
 def test_a_story_that_breaks_off_is_withdrawn(server, end):
     replies, _asked, settings = server
