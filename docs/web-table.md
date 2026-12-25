@@ -18,78 +18,139 @@ only one that touches the campaign, the model or the pictures.
 ```text
 phones and PCs ── browser page ──► table server (Lyra)
                                      ├─ campaign file (SQLite), the only writer
-                                     ├─ turn engine: checks → dice → story → changes
+                                     ├─ turn engine: checks → dice and damage → story → changes
                                      ├─ LiteLLM gateway: text, later pictures
                                      └─ imgdb library: portraits, scenes, maps
 ```
 
 The Tk desk stays for preparing a campaign. It must be closed during play,
-because an open editor can overwrite newer values.
+because an open editor can overwrite newer values. The server takes a lock on
+the campaign file, and the desk must refuse to open a locked one.
 
 ## How a turn works
 
 Today the story is told first and the dice are rolled afterwards. The new order:
 
-1. **Referee.** The model gets the scene and the action, and answers with a
-   short JSON list of checks, or a reason why the action is impossible.
-2. **Dice.** Code looks up the bonus, rolls and scores.
-3. **Story.** The model gets the results as fixed facts and tells what happens.
-   The text streams to every page.
-4. **Changes.** Code applies damage and spent uses itself. The model may only
-   suggest a few other changes, such as a new place or a note. Code checks field
-   names, types and ranges first.
+1. **Referee** (model, JSON). It gets the scene and the action, and returns:
+   - whether the action is possible: an explicit yes or no, with a reason chosen
+     from a fixed list;
+   - the checks it needs: who, what kind, which target and which weapon or skill;
+   - facts to reveal, by id, each tied to "always" or to a check and its outcome.
+2. **Dice and damage** (code). Code refuses checks for characters the player
+   does not control. It looks up armor class, bonuses and proficiency itself. The
+   model sets only difficulty numbers, within limits. Code then rolls, works out
+   damage, hit points and who drops, and releases the facts whose condition was met.
+3. **Story** (model, plain text). It gets those results as fixed facts, so it
+   knows that Snikket fell before it describes the blow. The text streams to the
+   pages.
+4. **Suggested changes** (model, short JSON). A separate call may suggest a new
+   place or a note. Code checks field names, types and ranges.
+5. **Save.** Everything from the turn is written in one transaction. If a step
+   fails, nothing is.
 
-Before each turn the server saves a snapshot, so the last turn can be undone.
-Turns run one at a time, in a queue everyone can see.
+Turns run one at a time, in a queue everyone can see. If a story breaks off, the
+pages get a "withdrawn" event, remove the partial text and wait for the new one.
+The dice stay as rolled.
+
+**Undo.** The server saves a snapshot before each turn, and the GM can undo the
+last one. Seats and invite links live outside the campaign file, so undo never
+brings an old link back. If the GM edited something after the turn, undo first
+says what would be lost. The pages get the same "withdrawn" event.
 
 ### Tried on 2026-12-24
 
-The same seven actions, on Lyra, with one small campaign, one run each:
+The same seven actions with one small campaign, one run each, sent straight to
+Lyra's Ollama. Story first ran on the 30B model only:
 
 | | Story first (today) | Dice first |
 | --- | --- | --- |
 | "I pull out a wand of fireballs" (she has none) | burned the mill down | refused, within the story |
 | "I stab Snikket" | no roll; two checks named the character "Exact Name", copied from the example | attack rolled, miss told as a miss |
-| Checks nobody needed | several, two copied from the prompt's example | none |
+| Checks nobody needed | several, one copied from the prompt's example | none |
 | Name from turn 1 recalled in turn 7 | yes | yes |
 
-Dice first ran on two models. With the model loaded, one turn took about
-2 seconds on `qwen3:30b-a3b-instruct-2507-q4_K_M` and 4 to 6 on `qwen3:14b`
-without thinking. Loading a model added up to 19 seconds. This is a
-first look, not a measurement of quality over a long campaign.
+Dice first ran on two models. Without loading time, a turn took 1.2 to 2.3
+seconds on `qwen3:30b-a3b-instruct-2507-q4_K_M` and 2.4 to 5.7 on `qwen3:14b`
+without thinking. Loading a model added up to 19 seconds.
+
+This is a first look, with clear limits:
+
+- Dice first also got every character's sheet, more of the log and a firmer rule
+  about what characters carry. The better results may come from those, not only
+  from the order.
+- `qwen3:14b` filled in the refusal reason for an ordinary question. The story
+  ignored it, but an engine that trusted it would have blocked a legal action.
+  Hence the explicit yes or no.
+- Prompts stayed under 1,800 tokens. Speed near the full budget is unknown.
+- Not tried: streaming, conditional facts, applying damage, and suggested
+  changes. The turn engine's pull request must try all four through the gateway.
 
 ## What the model sees
 
 Each call gets a fixed budget well under the gateway's 16,384 tokens:
 
-- the acting character's full sheet, and who else is present with HP and AC;
+- the acting character's full sheet, and who else is **visibly** present;
 - the place, its exits, and the active quests;
 - the last 20 or so story lines, without the app's own messages;
 - a running recap, renewed by a small model after each scene.
 
-**Secrets.** Players only ever receive what the server sends to their seat.
-GM notes marked secret go to the referee step, which may name facts to reveal.
-The story step gets only those, so it can't blurt out the rest.
+The referee also gets armor class, hit points, hidden creatures and secrets.
+
+### Secrets
+
+Players only ever receive what the server sends to their seat. Four rules keep
+secrets out of the story:
+
+- Only the referee sees them. The story step gets the facts that code released
+  **after** the roll. A failed search for the trapdoor never mentions it.
+- The referee's own words stay on the GM page. Its refusal reason is a choice
+  from a list, and code writes the sentence that the story step gets.
+- Players see the die, the bonus and the result. The difficulty number is for
+  the GM.
+- Every log line records who may see it. The story step and the recap get only
+  lines that everyone may see, so a whisper to one player never reaches them.
+
+The campaign file has no secret flag on notes and no per-player log lines today.
+Both are new fields.
 
 ## Models
 
 | Job | Gateway model | Note |
 | --- | --- | --- |
-| Referee and story | `qwen3:30b-a3b-instruct-2507-q4_K_M` | best in the trial; its backup runs on a CPU and is slow |
-| The same, when Lyra's card is busy | `large`, thinking off | several machines |
+| Referee, story, changes | `qwen3:30b-a3b-instruct-2507-q4_K_M` | best in the trial |
+| The same, when Lyra is slow to answer | `large`, thinking off | `qwen3:14b` on Lyra, `qwen3:8b` elsewhere; the 8B is not tried yet |
 | Recaps, picture prompts | `helper-fast` | never uses Lyra |
 | Finding old notes | `nomic-embed-text:v1.5` | later |
 
-Lyra's card is held whenever another program draws on it, and its model is then
-unloaded. The server therefore switches to `large` after a short wait and shows
-which model answered.
+Lyra unloads its model after two idle minutes, and at once when another program
+uses the card. The gateway does not report that. It sends the 30B request to a
+CPU backup, which can need minutes for a long prompt. So:
+
+- The server waits 30 seconds for the first words, which is longer than a normal
+  load. Then it cancels and asks `large`.
+- After one switch it stays on `large` for a few minutes, so a busy card doesn't
+  cost 30 seconds every turn.
+- The page says "the storyteller is waking up" while it waits.
+- The GM page shows which model answered.
+
+To settle in the turn engine's pull request: whether a cancelled request frees
+its slot (the key allows two at once), how the server learns which machine
+answered, and whether the 8B referees well enough. If it doesn't, the table
+pauses and says why.
 
 ## Joining and safety
 
-- The GM page makes one invite link per seat. Opening it sets a cookie for that
-  seat; the link can be replaced at any time.
+- **GM page:** opened with a separate secret that the server creates on its own
+  machine. Being on the home network is not enough.
+- **Seats:** the GM page makes one single-use invite link per seat. The link opens
+  a page with a "Join" button, so a chat app's link preview can't use it up.
+- **Replacing a link** ends that seat's old session and its open stream at once.
+- Every request is checked against its seat on the server, not in the page. A
+  player can act only for their own characters, unless the GM allows more. Code
+  enforces that, whatever the referee answers.
+- Cookies are `HttpOnly` and `SameSite=Strict`. The server checks `Host` and
+  `Origin`, so another website can't act for a player.
 - The server listens on the home network only, never the internet.
-- Every request is checked against its seat on the server, not in the page.
 - The page is plain HTML, CSS and JavaScript served by the table, with no
   outside fonts, scripts or build step.
 - Model text is shown as text, never as HTML.
@@ -103,9 +164,15 @@ undo a turn, change HP, whisper to one player, and see the dice and the secrets.
 
 ## Pictures
 
-- Pictures come through the gateway's image route once it exists. Sirius draws
-  first, then Lyra.
-- Drawing can push a chat model off the same card, so pictures are drawn between
+- Pictures come through the gateway's image route, which is not built yet. Sirius
+  draws first, then Lyra.
+- Planned limits: 512 to 1536 pixels a side, prompts up to 4,000 characters and
+  240 seconds per request. One picture is drawn at a time with two waiting; more
+  get "try later". There is no editing of pictures.
+- A picture should take about 3 seconds, or 10 to 30 when the model must load. If
+  a game holds the card, the answer is "not now". The page then keeps the old
+  picture, and the GM can ask again.
+- Drawing on Lyra unloads the chat model there, so pictures are drawn between
   scenes and play never waits for them.
 - Each campaign gets its own `imgdb` library. A campaign table links an object,
   such as `character:3`, to a picture's hash, its role and whether players may
@@ -118,8 +185,8 @@ undo a turn, change HP, whisper to one player, and see the dice and the secrets.
 Each is its own pull request.
 
 1. Local network only ([#1](https://github.com/seraphinastudios/sakaki-gm/pull/1)).
-2. The turn engine, without a window: dice first, checked changes, snapshot and
-   undo, timeouts, one retry for broken JSON.
+2. The turn engine, without a window: the five steps, secrets, snapshot and undo,
+   the model switch, one retry for broken JSON. It repeats the trial above.
 3. The server and the player page: seats, streaming story, dice, party.
 4. The GM page.
 5. **Play one evening, then decide what comes next.**
@@ -127,7 +194,9 @@ Each is its own pull request.
 7. Combat: initiative, conditions, monsters. Quests and recaps on the page.
 
 General fixes can be offered to the original project. The rest goes in new files
-where possible, so its updates stay easy to merge.
+where possible, to keep conflicts small. The studio allows squash merges only,
+so each update from the original arrives as one commit, and later ones can
+conflict again with changes already taken.
 
 ## Not covered yet
 
