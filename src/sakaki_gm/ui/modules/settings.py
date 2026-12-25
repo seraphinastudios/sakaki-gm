@@ -142,9 +142,6 @@ class SettingsModule:
         self.default_hint = tk.StringVar(value="")
         self.key_hint = tk.StringVar(value="")
         self.place_hint = tk.StringVar(value="")
-        # The key field belongs to one provider at a time; see apply_preset.
-        self._form_provider = self.provider.get()
-        self._form_keys = {}
         self.model_capabilities = {
             capability: tk.BooleanVar(value=False)
             for capability in MODEL_CAPABILITIES
@@ -566,12 +563,9 @@ class SettingsModule:
         preset = PRESETS.get(self.provider.get())
         if not preset:
             return
-        provider = self.provider.get()
-        if provider != self._form_provider:
-            # One provider's key must never be sent to the other's server.
-            self._form_keys[self._form_provider] = self.api_key.get()
-            self.api_key.set(self._form_keys.get(provider, ""))
-            self._form_provider = provider
+        if self.base_url.get().strip().rstrip("/") != preset["base_url"]:
+            # A key belongs to one server and must never be sent to another.
+            self.api_key.set("")
         self.base_url.set(preset["base_url"])
         self.model.set(preset["model"])
         self.model_combo["values"] = ()
@@ -587,7 +581,7 @@ class SettingsModule:
             place = "ONLINE: runs at xAI. Campaign text is sent there."
             self.key_hint.set("Leave the key blank to use XAI_API_KEY.")
         else:
-            place = "Offline: runs on your own network."
+            place = "Offline: only a server on your own network is used."
             self.key_hint.set(
                 "Only servers on this machine or its private network are used. "
                 "Leave the key blank if yours needs none."
@@ -618,7 +612,12 @@ class SettingsModule:
             self.model_access.set(MODEL_ACCESS_MODES[before])
             return
         cfg["model_access"] = chosen
-        save_config(cfg, self.main_app.config_path)
+        try:
+            save_config(cfg, self.main_app.config_path)
+        except OSError as exc:
+            self.model_access.set(MODEL_ACCESS_MODES[before])
+            messagebox.showerror("Models allowed", f"The choice was not saved: {exc}")
+            return
         self._refresh_model_entry_picker(cfg)
         self._show_model_place(cfg)
         if hasattr(self.main_app, "_refresh_gm_model_picker"):
@@ -716,8 +715,6 @@ class SettingsModule:
         self.base_url.set(entry.get("base_url") or "")
         self.model.set(entry.get("model") or "")
         self.api_key.set(entry.get("api_key") or "")
-        self._form_provider = self.provider.get()
-        self._form_keys = {}
         self._show_model_place()
         rag_mode = entry.get("rag_mode", "tools")
         self.rag_mode.set(RAG_MODES.get(rag_mode, RAG_MODES["tools"]))

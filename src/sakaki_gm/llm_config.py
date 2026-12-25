@@ -240,12 +240,14 @@ def _settle_provider(provider, base_url, *, before_choice: bool = False):
 
     Grok always gets its fixed address. A Grok entry pointed anywhere else is
     an offline entry, and local_net decides whether its address is allowed.
+    Before the choice existed, Grok was also what an entry naming neither
+    provider nor address meant.
     """
     provider = str(provider or "").strip().casefold()
     base_url = str(base_url or "").strip()
     at_grok = _is_grok_address(base_url)
     if (provider == GROK_PROVIDER and (at_grok or not base_url)) or (
-        before_choice and at_grok
+        before_choice and (at_grok or not (provider or base_url))
     ):
         return GROK_PROVIDER, GROK_BASE_URL
     return DEFAULT_PROVIDER, base_url

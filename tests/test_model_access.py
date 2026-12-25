@@ -7,6 +7,9 @@ import io
 import json
 import sys
 import urllib.request
+import urllib.response
+from email.message import Message
+from unittest.mock import MagicMock
 
 import openai
 import pytest
@@ -197,10 +200,55 @@ def test_the_local_client_refuses_grok_settings(sent):
             local_openai_client({**GROK, "base_url": url, "model_access": "both"})
 
 
-def test_grok_does_not_follow_redirects():
-    client = model_openai_client({**GROK, "model_access": "both"})
+def test_grok_does_not_follow_redirects(monkeypatch):
+    settings = {**GROK, "model_access": "both"}
+    client = model_openai_client(settings)
     assert client._client.follow_redirects is False
     client.close()
+
+    asked = []
+
+    class Redirecting(urllib.request.HTTPSHandler):
+        """Stands in for Grok's server and answers with a redirect."""
+
+        def https_open(self, request):
+            asked.append(request.full_url)
+            headers = Message()
+            headers["Location"] = "https://elsewhere.example/v1/models"
+            reply = urllib.response.addinfourl(io.BytesIO(), headers, request.full_url, 302)
+            reply.msg = "Found"
+            return reply
+
+    build = urllib.request.build_opener
+    monkeypatch.setattr(
+        urllib.request, "build_opener", lambda *handlers: build(Redirecting(), *handlers)
+    )
+    for call in (list_models, check_connection):
+        with pytest.raises(RuntimeError, match="HTTP 302"):
+            call(settings)
+    assert asked == [GROK_BASE_URL + "/models"] * 2
+
+
+@pytest.mark.parametrize("access", ["offline", "grok", "both"])
+def test_ask_gm_carries_the_choice(tmp_path, monkeypatch, access):
+    pytest.importorskip("tkinter")
+    from sakaki_gm.ui import main_window
+
+    used = []
+    monkeypatch.setattr(main_window, "build_messages", lambda *_a, **_k: ("system", "user"))
+    monkeypatch.setattr(
+        main_window, "complete", lambda settings, *_a, **_k: used.append(settings) or "{}"
+    )
+    monkeypatch.setattr(
+        main_window.threading, "Thread",
+        lambda target, daemon: type("Now", (), {"start": staticmethod(target)}),
+    )
+    window = MagicMock(_ask_busy=False)
+    window.config_path = _config(tmp_path, model_access=access, models=[GROK])
+    window.action_entry.get.return_value = "Look around"
+    window.desk_mode_var.get.return_value = "gm"
+    main_window.MainWindow.ask_gm(window)
+    assert [(s["provider"], s["model_access"]) for s in used] == [("spacexai", access)]
 
 
 @pytest.mark.parametrize("saved_provider", ["spacexai", "SpaceXAI", "openai_compatible"])
@@ -230,6 +278,9 @@ def test_grok_from_the_single_model_settings_loads(tmp_path):
     del llm["base_url"]
     entry = load_config(_config(tmp_path, llm=llm))["models"][0]
     assert (entry["base_url"], entry["api_key"]) == (GROK_BASE_URL, "xai-key")
+    # Without a provider or an address, the old default was Grok.
+    entry = load_config(_config(tmp_path, llm={"model": "grok-4.7", "api_key": "xai-key"}))["models"][0]
+    assert (entry["provider"], entry["base_url"]) == ("spacexai", GROK_BASE_URL)
 
 
 def test_grok_keeps_its_own_thinking_fields():
@@ -319,13 +370,36 @@ def test_screen_shows_which_model_is_online(screen, monkeypatch):
     assert screen.model_entry_var.get() == "[Online] Grok (grok-4.7)"
 
 
-def test_screen_never_carries_a_key_to_the_other_provider(screen):
+def test_screen_never_carries_a_key_to_another_server(screen):
+    def pick(provider):
+        screen.provider.set(provider)
+        screen.apply_preset()
+        return screen.api_key.get(), screen.base_url.get()
+
     assert screen.api_key.get() == "gateway-key"
-    screen.provider.set("spacexai")
-    screen.apply_preset()
-    assert (screen.api_key.get(), screen.base_url.get()) == ("", GROK_BASE_URL)
+    assert pick("openai_compatible") == ("gateway-key", OFFLINE_URL)
+    assert pick("spacexai") == ("", GROK_BASE_URL)
     screen.api_key.set("typed-xai-key")
-    screen.provider.set("openai_compatible")
-    screen.apply_preset()
-    assert screen.api_key.get() == "gateway-key"
+    assert pick("openai_compatible") == ("", OFFLINE_URL)
+    # A key typed beside another address does not follow the preset's address.
+    screen.base_url.set(GROK_BASE_URL)
+    screen.api_key.set("typed-xai-key")
+    assert pick("openai_compatible") == ("", OFFLINE_URL)
     assert screen._request_settings()["model_access"] == "offline"
+
+
+def test_screen_shows_the_old_choice_when_saving_fails(screen, monkeypatch):
+    from sakaki_gm.ui.modules import settings as module
+
+    monkeypatch.setattr(screen.messagebox, "askyesno", lambda *_args: True)
+    assert _choose(screen, "both") == "both"
+
+    def full(*_args):
+        raise OSError("disk full")
+
+    errors = []
+    monkeypatch.setattr(module, "save_config", full)
+    monkeypatch.setattr(screen.messagebox, "showerror", lambda *args: errors.append(args))
+    assert _choose(screen, "offline") == "both"
+    assert screen.model_access.get() == llm_config.MODEL_ACCESS_MODES["both"]
+    assert "disk full" in errors[0][1]
