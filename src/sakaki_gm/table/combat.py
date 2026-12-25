@@ -13,6 +13,7 @@ import random
 
 from sakaki_gm.checks import ability_modifier, parse_damage_expression
 from sakaki_gm.table import rules, store
+from sakaki_gm.table.rules import TurnRefused
 from sakaki_gm.table.store import Person, Scene
 
 # So that nobody waits for ever while every player is stunned; then somebody asks again.
@@ -238,6 +239,8 @@ def register(app) -> None:
 
 def _skip(request) -> dict:
     """Pass over the player whose turn it is. The story follows as events."""
+    if request.table.read(lambda db: store.load_scene(db).fight) is None:
+        raise TurnRefused("There is no fight.")  # said at once, not after the turn began
     request.table.play(lambda engine: engine.skip_turn())
     return {}
 
