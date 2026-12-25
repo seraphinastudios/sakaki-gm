@@ -3,6 +3,7 @@ import json
 import os
 import secrets
 from copy import deepcopy
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -13,17 +14,47 @@ LEGACY_CAMPAIGNS_DIR = Path.home() / ".local" / "share" / "pygm" / "campaigns"
 
 DEFAULT_PROVIDER = "openai_compatible"
 
-# The one online provider. Its address is fixed: model_net.py sends nothing to
-# it from any other entry, and nothing from its entries to any other address.
 GROK_PROVIDER = "spacexai"
 GROK_BASE_URL = "https://api.x.ai/v1"
+OPENAI_PROVIDER = "openai"
+OPENAI_BASE_URL = "https://api.openai.com/v1"
+
+
+@dataclass(frozen=True)
+class OnlineService:
+    name: str
+    company: str
+    base_url: str
+    key_variable: str
+
+
+# The only online providers. Their addresses are fixed: model_net.py sends
+# nothing to them from any other entry, and nothing from their entries to any
+# other address.
+ONLINE_SERVICES = {
+    GROK_PROVIDER: OnlineService("Grok", "xAI", GROK_BASE_URL, "XAI_API_KEY"),
+    OPENAI_PROVIDER: OnlineService(
+        "OpenAI", "OpenAI", OPENAI_BASE_URL, "OPENAI_API_KEY"
+    ),
+}
 
 # Which models may be used. Offline is the default, so campaign text leaves the
-# network only after the owner chooses it.
+# network only after the owner chooses it, and only to the services named.
 MODEL_ACCESS_MODES = {
     "offline": "Offline models only",
     "grok": "Grok only (online)",
     "both": "Offline models and Grok (online)",
+    "openai": "OpenAI only (online)",
+    "offline_openai": "Offline models and OpenAI (online)",
+    "all": "Offline models, Grok and OpenAI (online)",
+}
+_ALLOWED_PROVIDERS = {
+    "offline": {DEFAULT_PROVIDER},
+    "grok": {GROK_PROVIDER},
+    "both": {DEFAULT_PROVIDER, GROK_PROVIDER},
+    "openai": {OPENAI_PROVIDER},
+    "offline_openai": {DEFAULT_PROVIDER, OPENAI_PROVIDER},
+    "all": {DEFAULT_PROVIDER, GROK_PROVIDER, OPENAI_PROVIDER},
 }
 
 # openai_compatible is for local servers only: local_net.py refuses any address
@@ -33,8 +64,8 @@ PRESETS = {
         "base_url": GROK_BASE_URL,
         "model": "grok-4.7",
     },
-    "openai": {
-        "base_url": "https://api.openai.com/v1",
+    OPENAI_PROVIDER: {
+        "base_url": OPENAI_BASE_URL,
         "model": "gpt-6.2-sol",
     },
     "openai_compatible": {
@@ -159,9 +190,10 @@ def load_config(path=None) -> dict:
                     for item in campaigns
                     if isinstance(item, dict) and item.get("id") and item.get("path")
                 ]
-            # Written before the choice existed. That version saved Grok
-            # entries as offline ones at Grok's address; only here are they
-            # turned back. Later, such an entry stays offline and is refused.
+            # Written before the choice existed. Such versions could save an
+            # online entry as an offline one at the service's address; only
+            # here are they turned back. Later, such an entry stays offline and
+            # is refused.
             before_choice = "model_access" not in loaded
             cfg["model_access"] = normalize_model_access(loaded.get("model_access"))
             profiles = loaded.get("model_profiles")
@@ -231,29 +263,38 @@ def load_config(path=None) -> dict:
     return cfg
 
 
-def _is_grok_address(base_url) -> bool:
+def _online_provider_at(base_url) -> str | None:
+    """The online provider whose server this address names, if any."""
     try:
         host = urlsplit(str(base_url or "").strip()).hostname
     except ValueError:
-        return False
-    return host == urlsplit(GROK_BASE_URL).hostname
+        return None
+    for provider, service in ONLINE_SERVICES.items():
+        if host == urlsplit(service.base_url).hostname:
+            return provider
+    return None
 
 
 def _settle_provider(provider, base_url, *, before_choice: bool = False):
     """Return the provider and address a saved entry really stands for.
 
-    Grok always gets its fixed address. A Grok entry pointed anywhere else is
-    an offline entry, and local_net decides whether its address is allowed.
-    Before the choice existed, Grok was also what an entry naming neither
-    provider nor address meant.
+    An online service always gets its fixed address. Its entry pointed anywhere
+    else is an offline entry, and local_net decides whether its address is
+    allowed. Before the choice existed, an entry of any other provider at an
+    online address meant that service, and an entry naming neither provider nor
+    address meant Grok.
     """
     provider = str(provider or "").strip().casefold()
     base_url = str(base_url or "").strip()
-    at_grok = _is_grok_address(base_url)
-    if (provider == GROK_PROVIDER and (at_grok or not base_url)) or (
-        before_choice and (at_grok or not (provider or base_url))
-    ):
-        return GROK_PROVIDER, GROK_BASE_URL
+    named = _online_provider_at(base_url)
+    online = None
+    if provider in ONLINE_SERVICES:
+        if named == provider or not base_url:
+            online = provider
+    elif before_choice:
+        online = named or (None if provider or base_url else GROK_PROVIDER)
+    if online:
+        return online, ONLINE_SERVICES[online].base_url
     return DEFAULT_PROVIDER, base_url
 
 
@@ -280,12 +321,12 @@ def normalize_model_entry(
     entry["base_url"] = base_url or entry["base_url"]
     entry["model"] = str(raw.get("model") or "").strip()
     entry["api_key"] = str(raw.get("api_key") or "")
-    # A key saved for Grok never moves to an offline server. Neither does the
-    # key of an unknown provider without an address, which would go to the
-    # local default.
+    # A key saved for an online service never moves to another server. Neither
+    # does the key of an unknown provider without an address, which would go to
+    # the local default.
     saved_as = str(raw.get("provider") or "").strip().casefold()
-    if entry["provider"] == DEFAULT_PROVIDER and (
-        saved_as == GROK_PROVIDER
+    if entry["provider"] != saved_as and (
+        saved_as in ONLINE_SERVICES
         or (saved_as not in ("", DEFAULT_PROVIDER) and not base_url)
     ):
         entry["api_key"] = ""
@@ -372,7 +413,7 @@ def normalize_model_access(value) -> str:
 
 
 def model_access(cfg: dict | None = None) -> str:
-    """Return the saved choice: ``offline``, ``grok`` or ``both``."""
+    """Return the saved choice, a key of ``MODEL_ACCESS_MODES``."""
     if cfg is None:
         cfg = load_config()
     return normalize_model_access(
@@ -380,16 +421,35 @@ def model_access(cfg: dict | None = None) -> str:
     )
 
 
-def is_online_model(settings: dict | None) -> bool:
-    """True for a Grok entry, the only kind that may leave the network."""
+def _provider_of(settings: dict | None) -> str:
     provider = settings.get("provider") if isinstance(settings, dict) else None
-    return str(provider or "").strip().casefold() == GROK_PROVIDER
+    return str(provider or "").strip().casefold()
+
+
+def online_service(settings: dict | None) -> OnlineService | None:
+    """The online service this entry belongs to; None for an offline model."""
+    return ONLINE_SERVICES.get(_provider_of(settings))
+
+
+def is_online_model(settings: dict | None) -> bool:
+    """True for a Grok or OpenAI entry, the only kinds that may leave the network."""
+    return online_service(settings) is not None
 
 
 def model_allowed(settings: dict | None, access: str) -> bool:
     """Whether the owner's choice permits this entry."""
-    access = normalize_model_access(access)
-    return access == "both" or is_online_model(settings) == (access == "grok")
+    provider = _provider_of(settings) if is_online_model(settings) else DEFAULT_PROVIDER
+    return provider in _ALLOWED_PROVIDERS[normalize_model_access(access)]
+
+
+def newly_allowed_services(before: str, after: str) -> list[OnlineService]:
+    """Online services that ``after`` allows and ``before`` did not."""
+    return [
+        service
+        for provider, service in ONLINE_SERVICES.items()
+        if model_allowed({"provider": provider}, after)
+        and not model_allowed({"provider": provider}, before)
+    ]
 
 
 def request_settings(cfg: dict, entry: dict) -> dict:
@@ -405,12 +465,13 @@ def chat_extra_body(settings: dict | None) -> dict:
 
     Ollama and LiteLLM both read ``reasoning_effort``. LiteLLM can refuse
     unknown fields, so no other flag is sent to them. Grok gets the two flags
-    it was always sent. Provider default omits everything.
+    it was always sent. OpenAI gets nothing, because it refuses all of them.
+    Provider default omits everything.
     """
     mode = normalize_thinking_mode(
         (settings or {}).get("thinking") if isinstance(settings, dict) else None
     )
-    if mode == "default":
+    if mode == "default" or official_openai_endpoint(settings):
         return {}
     if is_online_model(settings):
         enabled = mode == "on"
@@ -672,8 +733,7 @@ def _settle_profile_keys(profiles: dict, *, before_choice: bool) -> dict:
 
 def official_openai_endpoint(settings: dict | None) -> bool:
     """True for an entry of the OpenAI preset, whose address is fixed."""
-    provider = settings.get("provider") if isinstance(settings, dict) else None
-    return str(provider or "").strip().casefold() == "openai"
+    return _provider_of(settings) == OPENAI_PROVIDER
 
 
 def model_profile_key(settings: dict) -> str:
@@ -716,18 +776,22 @@ def save_config(cfg: dict, path=None) -> None:
 def resolve_api_key(llm: dict) -> str:
     """The saved key, or what this provider uses without one.
 
-    Only Grok falls back to ``XAI_API_KEY``. An offline server gets a
-    placeholder, never a key from the environment.
+    An online service falls back to its own variable, ``XAI_API_KEY`` or
+    ``OPENAI_API_KEY``. An offline server gets a placeholder, never a key from
+    the environment.
     """
     key = str(llm.get("api_key") or "").strip()
     if key:
         return key
-    if not is_online_model(llm):
+    service = online_service(llm)
+    if service is None:
         return "local"
-    env = os.environ.get("XAI_API_KEY", "").strip()
+    env = os.environ.get(service.key_variable, "").strip()
     if env:
         return env
-    raise RuntimeError("Set XAI_API_KEY or enter an API key in Settings.")
+    raise RuntimeError(
+        f"Set {service.key_variable} or enter an API key in Settings."
+    )
 
 
 def model_capabilities(settings: dict, profiles: dict | None = None) -> list[str]:
@@ -754,9 +818,9 @@ def resolve_ask_gm_mode(
     """Choose tools vs app-retrieved context from settings and capability labels.
 
     Offline models stay on app-retrieved context unless both tool_use and
-    structured_json are labeled for that exact model. Grok may use tools when
-    the user selected that mode and it either has no labels yet or has both.
-    Missing labels never invent capability.
+    structured_json are labeled for that exact model. Grok and OpenAI may use
+    tools when the user selected that mode and the model either has no labels
+    yet or has both. Missing labels never invent capability.
 
     Muse assist mode and an empty enabled-tool list always force context (no
     model-initiated RAG tools).

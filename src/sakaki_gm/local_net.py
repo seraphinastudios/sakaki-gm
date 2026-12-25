@@ -1,7 +1,7 @@
 """Keep offline-model and table traffic inside the house.
 
 Every request to an offline model server or a campaign table goes through this
-module. The one online provider, Grok, is handled in model_net.py.
+module. The online services, Grok and OpenAI, are handled in model_net.py.
 The server must resolve only to loopback or private addresses, and
 environment proxies and redirects are not followed, because either could carry
 the request somewhere else.
@@ -83,11 +83,14 @@ def open_local(request, timeout):
 
 def local_openai_client(settings: dict, **options):
     """An OpenAI-style client that can only reach a local server."""
-    from sakaki_gm.llm_config import is_online_model, resolve_api_key
+    from sakaki_gm.llm_config import online_service, resolve_api_key
 
-    if is_online_model(settings):
+    service = online_service(settings)
+    if service:
         # Its key must not reach a local server, whatever the address says.
-        raise NotLocalError("Grok is online. Choose an offline model here.")
+        raise NotLocalError(
+            f"{service.name} is online. Choose an offline model here."
+        )
     base_url = require_local_url(settings.get("base_url"))
     from openai import DefaultHttpxClient, OpenAI
 

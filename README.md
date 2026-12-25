@@ -95,20 +95,24 @@ Settings has three presets:
 
 - `openai_compatible`: a local server such as Ollama or a LiteLLM gateway. It starts at `http://127.0.0.1:11434/v1`. A key is optional.
 - `spacexai`: Grok, online at `https://api.x.ai/v1`, model `grok-4.7`. The address is fixed. Leave the key blank to use `XAI_API_KEY`, or type a key in the password field.
+- `openai`: OpenAI, online at `https://api.openai.com/v1`, model `gpt-6.2-sol`. The address is fixed; the model field stays editable. Leave the key blank to use `OPENAI_API_KEY`, or type a key in the password field. Ask GM tool turns use the Responses API; turns without tools stay on Chat Completions.
 
 **Models allowed** in Settings chooses which of them may be used:
 
 - **Offline models only** (the default): nothing is sent outside your network.
 - **Grok only (online)**: offline models are not used.
-- **Offline models and Grok (online)**: both can be configured side by side. The default model answers, and the GM can switch it in the **Model** list above the action bar.
+- **Offline models and Grok (online)**: both can be used side by side.
+- **OpenAI only (online)**, **Offline models and OpenAI (online)**, and **Offline models, Grok and OpenAI (online)**: the same for OpenAI. Allowing Grok never allows OpenAI, or the other way round.
 
-When you ask Grok, campaign text goes to xAI, including the players' writing and story secrets. Settings asks before it allows Grok. Model lists mark Grok with `[Online]`, and a model that the choice does not allow with `[off]`. Such a model is refused before anything is sent. A changed choice applies from the next question; one already being answered finishes.
+Several models can be configured. The default model answers, and the GM can switch it in the **Model** list above the action bar.
 
-To add Grok, choose what is allowed, press **Add**, choose the `spacexai` preset and press **Save**. Grok entries from older settings are kept with their labels and keys, but stay off until you allow them. An old Grok entry with any address other than `api.x.ai` becomes an offline entry without its key.
+When you ask Grok, campaign text goes to xAI; when you ask an OpenAI model, it goes to OpenAI. That includes the players' writing and story secrets. Settings asks before it allows a service that was off, and names it. Model lists mark Grok and OpenAI models with `[Online]`, and a model that the choice does not allow with `[off]`. Such a model is refused before anything is sent. This holds for Ask GM, Consult Referee, the `consult-referee` command and the tests in Settings. A changed choice applies from the next request, also between the check and the story of one Ask GM; a request already sent finishes.
 
-An offline model's server must be on this machine or its private network: any other address is refused before anything is sent. The same goes for joining a table. If a server's name also has a public address, use its private IP address instead. Proxies and redirects are not followed. `XAI_API_KEY` is never sent to an offline server.
+To add an online model, choose what is allowed, press **Add**, choose the `spacexai` or `openai` preset and press **Save**. Grok and OpenAI entries from older settings are kept with their labels and keys, but stay off until you allow them. An old Grok or OpenAI entry with any address other than its own service's becomes an offline entry without its key.
 
-**Thinking** sends offline models `reasoning_effort` (`none` for Off, `medium` for On), which Ollama and LiteLLM both accept. Grok gets `enable_thinking` instead.
+An offline model's server must be on this machine or its private network: any other address is refused before anything is sent. The same goes for joining a table. If a server's name also has a public address, use its private IP address instead. Proxies and redirects are not followed. `XAI_API_KEY` is only sent to xAI and `OPENAI_API_KEY` only to OpenAI.
+
+**Thinking** sends offline models `reasoning_effort` (`none` for Off, `medium` for On), which Ollama and LiteLLM both accept. Grok gets `enable_thinking` instead. OpenAI models get neither, so the setting has no effect on them.
 
 **Test** checks the `/models` endpoint. **Ask GM** sends the action as a `[Play]` turn. If the action needs a check, the model declares it, the engine rolls and settles the result, the desk shows that settled roll, and only then is the story written. The story call sees public text and the settled result. Game Master notes, hidden people, and GM-private log lines stay off the story call; the GM seat can still read them on the desk. The model does not roll or do the arithmetic.
 

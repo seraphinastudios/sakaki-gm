@@ -26,8 +26,8 @@ def test_presets_keep_spacexai_and_add_openai():
         "model": "gpt-6.2-sol",
     }
     assert PRESETS["openai_compatible"]["base_url"] == "http://127.0.0.1:11434/v1"
-    assert DEFAULT_CONFIG["models"][0]["provider"] == "spacexai"
-    assert DEFAULT_CONFIG["models"][0]["model"] == "grok-4.7"
+    assert DEFAULT_CONFIG["models"][0]["provider"] == "openai_compatible"
+    assert DEFAULT_CONFIG["models"][0]["model"] == ""
 
 
 def test_existing_saved_configs_keep_working(tmp_path):
@@ -65,8 +65,8 @@ def test_existing_saved_configs_keep_working(tmp_path):
     assert loaded["llm"]["provider"] == "spacexai"
 
     empty = load_config(tmp_path / "missing.json")
-    assert empty["models"][0]["provider"] == "spacexai"
-    assert empty["models"][0]["base_url"] == PRESETS["spacexai"]["base_url"]
+    assert empty["models"][0]["provider"] == "openai_compatible"
+    assert empty["models"][0]["base_url"] == PRESETS["openai_compatible"]["base_url"]
 
 
 def test_openai_blank_key_uses_openai_api_key(monkeypatch):
@@ -90,7 +90,7 @@ def test_openai_blank_key_uses_openai_api_key(monkeypatch):
     assert resolve_api_key({
         "provider": "openai_compatible",
         "api_key": "",
-    }) == "env-xai-key"
+    }) == "local"
 
 
 def test_openai_blank_key_does_not_use_xai_or_local(monkeypatch):
@@ -140,8 +140,8 @@ def test_resolve_ask_gm_mode_gates_openai_as_strong():
 
     # Local openai_compatible stays on app-retrieved context until labeled.
     assert resolve_ask_gm_mode(local, {}) == "context"
-    # Official OpenAI URL is strong even if an older row still says compatible.
-    assert resolve_ask_gm_mode(mislabeled_official, {}) == "tools"
+    # An offline entry at OpenAI's address stays offline; model_net refuses it.
+    assert resolve_ask_gm_mode(mislabeled_official, {}) == "context"
 
 
 def _openai_settings(**overrides):

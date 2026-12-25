@@ -20,7 +20,6 @@ from sakaki_gm.llm_config import (
     allocate_model_id,
     enabled_ai_tools,
     get_model,
-    is_online_model,
     list_model_choices,
     load_config,
     model_access,
@@ -28,7 +27,9 @@ from sakaki_gm.llm_config import (
     model_choice_label,
     model_display_label,
     model_profile_key,
+    newly_allowed_services,
     normalize_thinking_mode,
+    online_service,
     remove_model,
     request_settings,
     save_config,
@@ -159,17 +160,17 @@ class SettingsModule:
             textvariable=self.model_access,
             values=list(MODEL_ACCESS_MODES.values()),
             state="readonly",
-            width=32,
+            width=40,
         )
         access_combo.pack(side=tk.LEFT, padx=(8, 6))
         access_combo.bind("<<ComboboxSelected>>", self.on_model_access_selected)
         ttk.Label(
             llm,
             text=(
-                "Offline models run on your own network. Grok runs at xAI: when "
-                "you ask it, campaign text goes there, including the players' "
-                "writing and story secrets. To add Grok, press Add and choose "
-                "the spacexai preset."
+                "Offline models run on your own network. Grok runs at xAI and "
+                "OpenAI's models at OpenAI: when you ask one, campaign text goes "
+                "there, including the players' writing and story secrets. To add "
+                "one, press Add and choose the spacexai or openai preset."
             ),
             wraplength=640,
         ).grid(row=1, column=0, columnspan=2, sticky="w", padx=10, pady=(0, 4))
@@ -578,10 +579,10 @@ class SettingsModule:
         """Say plainly whether the model in the form is online, and if it may run."""
         cfg = cfg or load_config(self.main_app.config_path)
         settings = {"provider": self.provider.get()}
-        online = is_online_model(settings)
-        if online:
-            place = "ONLINE: runs at xAI. Campaign text is sent there."
-            self.key_hint.set("Leave the key blank to use XAI_API_KEY.")
+        service = online_service(settings)
+        if service:
+            place = f"ONLINE: runs at {service.company}. Campaign text is sent there."
+            self.key_hint.set(f"Leave the key blank to use {service.key_variable}.")
         else:
             place = "Offline: only a server on your own network is used."
             self.key_hint.set(
@@ -591,8 +592,8 @@ class SettingsModule:
         if not model_allowed(settings, model_access(cfg)):
             place += " Turned off by “Models allowed”."
         self.place_hint.set(place)
-        # Grok's address is fixed.
-        self.base_url_entry.configure(state="readonly" if online else "normal")
+        # The address of an online service is fixed.
+        self.base_url_entry.configure(state="readonly" if service else "normal")
 
     def on_model_access_selected(self, _event=None):
         """Save the choice at once, asking first when it lets text go online."""
@@ -605,11 +606,17 @@ class SettingsModule:
         )
         if chosen == before:
             return
-        if before == "offline" and not messagebox.askyesno(
-            "Allow Grok",
-            "Grok runs at xAI, outside your network. When you ask it, campaign "
-            "text goes there, including the players' writing and story secrets."
-            "\n\nAllow Grok?",
+        services = newly_allowed_services(before, chosen)
+        names = " and ".join(service.name for service in services)
+        places = "".join(
+            f"\n• {service.name}: goes to {service.company} ({service.base_url})"
+            for service in services
+        )
+        if services and not messagebox.askyesno(
+            f"Allow {names}",
+            "This lets campaign text leave your network when you ask an online "
+            f"model:\n{places}\n\nThat includes the players' writing and story "
+            f"secrets.\n\nAllow {names}?",
         ):
             self.model_access.set(MODEL_ACCESS_MODES[before])
             return

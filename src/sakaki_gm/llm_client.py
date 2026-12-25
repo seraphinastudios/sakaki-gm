@@ -69,9 +69,7 @@ def complete(
         {"role": "system", "content": system},
         {"role": "user", "content": user},
     ]
-    # Official OpenAI GPT-6.2 rejects temperature / top_p and reasoning none.
-    # Qwen extra_body flags stay on SpaceXAI and local servers only.
-    extra_body = None if official_openai else (chat_extra_body(settings) or None)
+    extra_body = chat_extra_body(settings) or None
     if tool_db_path is None or not lookup:
         # Story calls and other public turns skip document lookup so GM notes
         # and hidden people cannot enter the narration prompt.
