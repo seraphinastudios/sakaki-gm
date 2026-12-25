@@ -271,7 +271,7 @@ class TurnEngine:
             for name, person_id in ids.items():
                 store.keep_label(db, person_id, name)
             for roll in outcome["rolls"]:
-                if roll["kind"] == "attack" and not roll["reaction"]:
+                if roll["kind"] in ("attack", "burst", "resist") and not roll["reaction"]:
                     db.execute(
                         "UPDATE table_scene SET attacked=1 WHERE character_id=?",
                         (ids[roll["target"]],),

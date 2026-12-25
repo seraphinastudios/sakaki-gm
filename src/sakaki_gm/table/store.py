@@ -32,6 +32,7 @@ from sakaki_gm.item_db import (
 from sakaki_gm.object_graph_db import get_navigation_exits
 from sakaki_gm.seat_db import character_recorded_places
 from sakaki_gm.skill_db import get_character_skills
+from sakaki_gm.table.spells import catalog, known_spells
 
 PUBLIC_KINDS = ("character", "place", "quest", "note", "world")
 # More than the recap waits for, so that no line falls between the two.
@@ -281,6 +282,8 @@ class Person:
     place: str = ""
     # Death saves and the like. Whoever has hit points is neither dying nor dead.
     state: dict = field(default_factory=dict)
+    # What they can cast, with the spell's level.
+    spells: dict[str, int] = field(default_factory=dict)
 
     @property
     def dead(self) -> bool:
@@ -327,6 +330,8 @@ class Scene:
     lines: list[dict]
     # The last stories told at this place, with the one about coming here.
     told_here: list[str]
+    # Every spell there is a name for, with its level.
+    spell_names: dict[str, int] = field(default_factory=dict)
 
     def by_name(self, name: str) -> Person | None:
         return next((p for p in self.people if p.name == name), None)
@@ -467,6 +472,7 @@ def load_scene(db) -> Scene:
         row["character_id"]: read_sheet(row["data"])
         for row in db.execute("SELECT * FROM table_state")
     }
+    spell_names = catalog(db)
     people = []
     for row in db.execute(
         "SELECT id, name, data, campaign_role, object_id FROM characters ORDER BY id"
@@ -499,6 +505,7 @@ def load_scene(db) -> Scene:
             skills=[dict(skill) for skill in get_character_skills(db, row["id"])],
             place=places[0]["name"] if places else "",
             state=_state_now(states.get(row["id"], {}), hit_points(data)),
+            spells=known_spells(db, row["id"], data, spell_names),
         ))
     _tell_apart(db, people)
     recap = db.execute("SELECT text FROM table_recap WHERE id=1").fetchone()
@@ -534,6 +541,7 @@ def load_scene(db) -> Scene:
         recap=recap["text"] if recap else "",
         lines=public_lines(db, limit=STORY_LINES),
         told_here=_told_here(db),
+        spell_names=spell_names,
     )
 
 
