@@ -418,6 +418,8 @@ def test_a_sent_text_comes_back_when_it_never_became_a_turn():
     later = "many(80, 129)"
     accepted = sent.replace("{", "{accepted: true, ")
     assert run(f"p.fate({accepted}, {{status: 'ready', log: {later}}}, null, 9000)") == "done"
+    next_line = "many(8, 57)"
+    assert run(f"p.fate({accepted}, {{status: 'ready', log: {next_line}}}, null, 9000)") == "restore"
     playing = "{who: 'Tess', text: 'I hide'}"
     assert run(f"p.fate({sent}, {{status: 'ready', log: {earlier}}}, {playing}, 9000)") == "wait"
 
@@ -449,6 +451,7 @@ const server = {
     if (!stream.closed) stream.dispatchEvent(event);
   },
   answer: async () => ({}),
+  early: 0,
   slow: 0,
 };
 const reply = (body, status = 200) => new Response(JSON.stringify(body), {status});
@@ -458,6 +461,7 @@ window.fetch = async (address, options) => {
     return reply(await server.answer(), 202);
   }
   server.loads += 1;
+  await later(server.early);
   const now = JSON.stringify({...server.state, seq: server.seq});
   await later(server.slow || 1);
   return new Response(now);
@@ -477,13 +481,13 @@ window.addEventListener("load", async () => {
 """
 
 
-def browse(tmp_path, scenario, seconds=8):
+def browse(tmp_path, scenario, before="", seconds=8):
     """Plays a scenario in headless Chrome, whose clock runs ahead of the real one."""
     chrome = program("google-chrome", "chromium", "chromium-browser", "chrome")
     page = (WEB / "player.html").read_text(encoding="utf-8").replace(
         '<script src="/static/player.js"', '<script src="/test.js"></script><script src="/static/player.js"')
     files = {"/": (page, "text/html"),
-             "/test.js": (f"{SCRIPTED}\nasync function scenario() {{ {scenario} }}", "text/javascript")}
+             "/test.js": (f"{SCRIPTED}\n{before}\nasync function scenario() {{ {scenario} }}", "text/javascript")}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -550,29 +554,61 @@ def test_a_lost_answer_repeats_the_same_request(tmp_path):
     assert seen == {"text": "I run", "after": "", "same": True}
 
 
-def test_events_during_a_load_are_neither_lost_nor_doubled(tmp_path):
+def test_events_during_the_first_load_are_neither_lost_nor_doubled(tmp_path):
     seen = browse(tmp_path, """
-      server.send("action", {who: "Tess", text: "I run"});
-      server.state = {...server.state, status: "telling", acting: "Tess",
-        live: {who: "Tess", text: "I run", dice: ["a die"], story: "One "}};
-      server.slow = 200;
-      server.send("changed", {});
-      await later(50);
-      server.send("story", {text: "two "});
+      const tell = (text) => {
+        server.state.live = {...server.state.live, story: server.state.live.story + text};
+        server.send("story", {text});
+      };
+      tell("in the state, ");
+      await later(100);
+      tell("after the state");
       server.send("picture", {});
       server.state.scene_picture = "/pictures/ab";
-      server.state.live = {...server.state.live, story: "One two "};
-      await later(1000);
-      server.send("story", {text: "three"});
-      server.send("whisper", {text: "psst"});
-      server.state.log = [{id: 1, kind: "whisper", who: "GM", text: "psst"}];
-      await later(1000);
-      Object.assign(results, {story: document.querySelector("#live .told").textContent,
-        dice: count("a die"), whispers: count("psst"), picture: $("scene").hidden});
+      await later(200);
+      results.story = document.querySelector("#live .told").textContent;
+      results.loads = server.loads;
+      await later(800);
+      Object.assign(results, {dice: count("a die"), noPicture: $("scene").hidden});
+    """, before="""
+      Object.assign(server, {early: 150, slow: 200});
+      Object.assign(server.state, {status: "telling", acting: "Tess",
+        live: {who: "Tess", text: "I run", dice: ["a die"], story: ""}});
     """)
-    assert seen["dice"] == seen["whispers"] == 1
-    assert seen["picture"] is False
-    assert seen["story"] == "One two "  # the last state replaced the piece it did not know
+    assert seen == {"story": "in the state, after the state", "loads": 2, "dice": 1, "noPicture": False}
+
+
+def test_a_whisper_shows_once_whatever_comes_first(tmp_path):
+    seen = browse(tmp_path, """
+      const whisper = (id, text) => ({id, kind: "whisper", who: "GM", text});
+      server.state.log = [whisper(1, "first")];
+      server.send("whisper", {text: "first"});
+      results.atOnce = count("first");
+      await later(200);
+      results.eventFirst = count("first");
+      server.state.log = [whisper(1, "first"), whisper(2, "second")];
+      server.send("changed", {});
+      await later(200);
+      server.send("whisper", {text: "second"});
+      results.noFlash = count("second");
+      await later(200);
+      results.logFirst = count("second");
+    """)
+    assert seen == {"atOnce": 1, "eventFirst": 1, "noFlash": 1, "logFirst": 1}
+
+
+def test_focus_stays_with_a_player_who_writes_ahead(tmp_path):
+    seen = browse(tmp_path, """
+      server.answer = async () => { server.send("status", {status: "thinking", acting: "Tess"}); await later(300); return {}; };
+      write("I run");
+      $("send").focus();
+      $("send").click();
+      await later(50);
+      document.querySelector("nav [data-view=people]").focus();
+      await later(600);
+      results.on = document.activeElement.dataset.view;
+    """)
+    assert seen == {"on": "people"}
 
 
 def test_a_stream_that_died_in_silence_is_replaced(tmp_path):

@@ -85,7 +85,7 @@ function fate(sent, state, live, now) {
   if (state.log.some((line) => line.id > sent.after && line.kind === "action"
       && same(line.who, line.text))) return "done";
   // So much happened since that the log no longer reaches back: it was surely played.
-  if (sent.accepted && state.log.length >= PAGE_OF_LOG && state.log[0].id > sent.after) return "done";
+  if (sent.accepted && state.log.length >= PAGE_OF_LOG && state.log[0].id > sent.after + 1) return "done";
   return state.status !== "ready" || now - sent.at < 4000 ? "wait" : "restore";
 }
 
@@ -540,8 +540,9 @@ function page() {
     // A refusal can come before this answer, and its reason must stay.
     if (trouble) $("problem").textContent = trouble;
     drawAct();
-    // The button cannot keep the focus while nothing can be sent.
-    if (byButton && $("send").disabled) (matchMedia("(pointer: fine)").matches ? field : story).focus({ preventScroll: true });
+    // The button cannot keep the focus while nothing can be sent. Leave a player who moved on alone.
+    const idle = [document.body, $("send")].includes(document.activeElement);
+    if (byButton && idle && $("send").disabled) (matchMedia("(pointer: fine)").matches ? field : story).focus({ preventScroll: true });
   }
 
   /* ---- The server ---- */
