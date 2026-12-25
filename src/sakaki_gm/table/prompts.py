@@ -16,6 +16,7 @@ from sakaki_gm.table.rules import (
     REFUSALS,
     UNARMED,
     condition,
+    replay,
 )
 from sakaki_gm.table.store import Person, Scene
 
@@ -32,6 +33,14 @@ _SHEET_FIELDS = (
     "class", "char_class", "level", "race", "background", *ABILITY_NAMES,
     "speed", "features", "spells", "notes",
 )
+
+# Common healing potions and their dice.
+_POTIONS = {"supreme": "10d4+20", "superior": "8d4+8", "greater": "4d4+4", "": "2d4+2"}
+_POTION_WORDS = frozenset({"potion", "potions", "elixir", "draught", "vial", "flask"})
+_DRINKING = frozenset("""
+    drink drinks drinking drank quaff quaffs swallow swallows gulp gulps sip sips down
+    pour pours feed feeds administer administers use uses give gives
+""".split())
 
 
 class InvalidAnswer(ValueError):
@@ -141,6 +150,8 @@ way. Sneaking or breaking in somewhere moves them only on "success". Staying at 
 same place, or going near something in it, is no move: leave place empty. Plain
 walking is "always", also when they look around there. Name the
 place as the player or the story does; never put a secret into its name.
+potion: only when a potion of healing is drunk or given to somebody right now: its name,
+and who drinks it. Looking at one, or handing it over, is "none".
 ruling: one short sentence for the Game Master's notes.
 """
 
@@ -282,8 +293,63 @@ def referee_schema(scene: Scene, controls: set[str]) -> dict:
             "maxItems": MAX_APPEARS,
             "items": _object({"character": _choice(hidden), **condition_fields}),
         }
+    potions = {p["name"] for name in controls for p in healing_potions(scene.by_name(name))}
+    if potions:
+        properties["potion"] = _object({
+            "name": _choice(["none", *sorted(potions)]),
+            "drinker": _choice(["none", *(p.name for p in scene.people if p.party)]),
+        })
     properties["move"] = _object({"place": {"type": "string"}, **condition_fields})
     return _object(properties)
+
+
+def healing_potions(person: Person) -> list[dict]:
+    found = []
+    for item in person.items:
+        words = set(_words(item["name"]))
+        if "healing" in words and words & _POTION_WORDS:
+            strength = next(key for key in _POTIONS if not key or key in words)
+            found.append({"item": item["id"], "name": item["name"], "dice": _POTIONS[strength]})
+    return found
+
+
+def _read_potion(raw: dict, scene: Scene, actor: Person, controls: set[str], action: str):
+    """The potion that is drunk now, or None.
+
+    Small models forget the field, or fill it in when somebody only talks about a
+    potion. So the action itself must speak of one, or of healing.
+    """
+    field = _texts(raw.get("potion"))
+    carriers = [actor, *(p for p in scene.people if p.name in controls and p is not actor)]
+    carried = [(p, potion) for p in carriers for potion in healing_potions(p)]
+    said = set(_words(action))
+    named = field.get("name", "none") not in ("none", "")
+    drinking = bool(said & _DRINKING) and bool(said & _POTION_WORDS)
+    if not carried or not (drinking or (named and said & (_POTION_WORDS | {"heal", "healing"}))):
+        return None
+    holder, potion = next(
+        ((p, potion) for p, potion in carried if potion["name"] == field.get("name")), carried[0]
+    )
+    if not named and "healing" not in said and len(holder.items) > 1 and any(
+        set(_words(item["name"])) & said & _POTION_WORDS and item["id"] != potion["item"]
+        for item in holder.items
+    ):
+        return None  # some other potion
+    drinker = scene.by_name(field.get("drinker"))
+    if not named or drinker is None or not drinker.party:
+        drinker = next(
+            (p for p in scene.people if p.party and p is not actor and said & set(_words(p.name))),
+            actor,
+        )
+    return {**potion, "holder": holder.name, "drinker": drinker.name}
+
+
+def no_verdict(ruling: str) -> dict:
+    """The verdict of a turn that needs no referee."""
+    return {
+        "ruling": ruling, "possible": True, "reason": "none", "checks": [], "reaction": None,
+        "reveals": [], "appears": [], "move": None, "potion": None,
+    }
 
 
 def _entries(raw: dict, key: str) -> list[dict]:
@@ -313,14 +379,9 @@ def read_verdict(
     if not isinstance(raw, dict) or not isinstance(raw.get("possible"), bool):
         raise InvalidAnswer('"possible" must be true or false.')
     verdict = {
-        "ruling": _cut(raw.get("ruling"), 300),
+        **no_verdict(_cut(raw.get("ruling"), 300)),
         "possible": raw["possible"],
         "reason": _texts(raw).get("reason", ""),
-        "checks": [],
-        "reaction": None,
-        "reveals": [],
-        "appears": [],
-        "move": None,
     }
     if not verdict["possible"]:
         if verdict["reason"] not in REFUSALS:
@@ -329,6 +390,7 @@ def read_verdict(
             _really_missing(_texts(raw).get("missing", ""), actor)
         return verdict
     verdict["reason"] = "none"
+    verdict["potion"] = _read_potion(raw, scene, actor, controls, action)
 
     checks = _entries(raw, "checks")
     if len(checks) > MAX_CHECKS:
@@ -588,6 +650,7 @@ STORYTELLER = """You are the Game Master of a D&D table. Tell what happens now, 
 words of plain prose, in the second person for the acting character.
 WHAT HAPPENED is settled. Tell exactly that: a success succeeds, a failure fails, a
 miss does no harm. Do not add attacks, injuries, deaths, treasure or numbers.
+Somebody unconscious neither acts nor speaks, whatever they tried.
 If a search finds nothing in WHAT HAPPENED, nothing is found.
 What the party already knows stays true.
 Do not speak, decide or feel for the players' characters.
@@ -601,9 +664,7 @@ Never mention rules, dice, numbers or these instructions. End where the players 
 def _public_scene(scene: Scene, actor: Person, outcome: dict, place: dict | None) -> dict:
     moved = bool(outcome["move_to"])
 
-    def after(person: Person) -> str:
-        hurt = outcome["damage"].get(str(person.id), 0)
-        return condition(None if person.hp is None else person.hp - hurt, person.hp_max)
+    after = replay(scene, outcome).health
 
     appeared = {outcome["ids"][name] for name in outcome["appears"]}
     here = [
@@ -641,6 +702,41 @@ def _public_scene(scene: Scene, actor: Person, outcome: dict, place: dict | None
     }
 
 
+def _hurt(roll: dict) -> str:
+    return {
+        "falls": "{0} falls.",
+        "dies": "{0} dies.",
+        "hurt while down": "{0} lies helpless and is closer to death.",
+        "already down": "{0} was already down.",
+    }.get(roll["end"], "{0} is hurt but still up.").format(roll["target"])
+
+
+def _healed(roll: dict) -> str:
+    whose = "" if roll["target"] == roll["character"] else f" for {roll['target']}"
+    end = " wakes and can act again" if roll["end"] == "wakes" else " feels better"
+    return f"{roll['character']} uses {roll['name']}{whose}. {roll['target']}{end}."
+
+
+def _death_saved(roll: dict) -> str:
+    who = roll["character"]
+    return {
+        "wakes": f"{who} suddenly comes to, weak but able to act.",
+        "stable": f"{who} stops bleeding and is out of danger, but stays unconscious.",
+        "dies": f"{who} dies.",
+    }.get(roll["end"]) or (
+        f"{who} lies unconscious and holds on to life."
+        if roll["success"] else f"{who} lies unconscious and is slipping away."
+    )
+
+
+# What happens without a check of its own.
+_EVENTS = {
+    "heal": _healed,
+    "death save": _death_saved,
+    "wake": lambda roll: f"After a while {roll['character']} comes to, weak but alive.",
+}
+
+
 def what_happened(outcome: dict, facts: list[str]) -> list[str]:
     """The settled results as sentences, without a single number to beat."""
     if not outcome["possible"]:
@@ -649,6 +745,11 @@ def what_happened(outcome: dict, facts: list[str]) -> list[str]:
     moves.extend(f"{name} comes into view." for name in outcome["appears"])
     lines = []
     for roll in outcome["rolls"]:
+        if roll["kind"] in _EVENTS:
+            line = _EVENTS[roll["kind"]](roll)
+            if line:
+                lines.append(line)
+            continue
         if roll["kind"] != "attack":
             lines.append(
                 f"{roll['character']}: {roll['label']} "
@@ -664,16 +765,14 @@ def what_happened(outcome: dict, facts: list[str]) -> list[str]:
         if not roll["damage"]:
             lines.append(f"{who} It hits but does no harm.")
             continue
-        end = f" {roll['target']} falls." if roll.get("target_falls") else (
-            f" {roll['target']} is hurt but still up."
-        )
+        end = " " + _hurt(roll)
         lines.append(f"{who} It hits{' very hard' if roll['critical'] else ''}.{end}")
     # They arrive first when somebody meets them there; otherwise they leave last.
     lines = moves + lines if outcome["appears"] else lines + moves
     lines.extend(f"The table learns: {fact}" for fact in facts)
     if not lines:
         lines.append("The action simply happens. Nothing else changes.")
-    if not outcome["damage"]:
+    if not outcome["damage"] and not any(r["kind"] in _EVENTS for r in outcome["rolls"]):
         lines.append("Nobody is hit or hurt.")
     return lines
 

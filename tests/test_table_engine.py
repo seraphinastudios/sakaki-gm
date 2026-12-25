@@ -206,17 +206,6 @@ def test_turns_that_cannot_start(tmp_path, who, controls, action, words):
         game.take_turn(getattr(ids, who), {getattr(ids, c) for c in controls}, action)
 
 
-def test_someone_who_is_down_cannot_act(tmp_path):
-    game, db, ids, _seen = table(tmp_path, Script([]))
-    with db:
-        db.execute(
-            "UPDATE characters SET data=? WHERE id=?",
-            (json.dumps({**data(db, ids.tess), "hp_current": 0}), ids.tess),
-        )
-    with pytest.raises(engine.TurnRefused, match="is down"):
-        game.take_turn(ids.tess, {ids.tess}, "I stand up.")
-
-
 def test_whispers_reach_one_seat_only(tmp_path):
     db, _path, _ids = campaign(tmp_path)
     store.whisper(db, 1, "You hear a bell.")

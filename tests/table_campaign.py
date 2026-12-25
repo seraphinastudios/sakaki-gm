@@ -9,6 +9,7 @@ from sakaki_gm.item_db import create_item, set_character_items
 from sakaki_gm.quest_db import save_quest
 from sakaki_gm.skill_db import get_skills, set_character_skills
 from sakaki_gm.table import store
+from sakaki_gm.table.engine import TurnEngine
 from sakaki_gm.table.teller import Answer, NoAnswer
 
 SECRET = "Odile sold her brother to the marsh king."
@@ -118,3 +119,19 @@ class Script:
 def data(db, person_id):
     row = db.execute("SELECT data FROM characters WHERE id=?", (person_id,)).fetchone()
     return json.loads(row["data"])
+
+
+def change(db, person_id, **values):
+    with db:
+        db.execute("UPDATE characters SET data=? WHERE id=?",
+                   (json.dumps({**data(db, person_id), **values}), person_id))
+
+
+def table(tmp_path, script, *dice, **options):
+    db, path, ids = campaign(tmp_path)
+    seen = []
+    game = TurnEngine(
+        db, path, script, rng=Dice(*dice),
+        emit=lambda kind, value: seen.append((kind, value)), **options,
+    )
+    return game, db, ids, seen
