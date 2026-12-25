@@ -108,7 +108,7 @@ class FakeTable:
             online = {one for one, _ in self.streams}
             return {
                 "seat": {"id": seat, "name": self.seats[seat]},
-                "status": self.status, "acting": self.acting, "seq": self.seq,
+                "status": self.status, "paused": self.status == "paused", "acting": self.acting, "seq": self.seq,
                 "live": self.live and dict(self.live),
                 "location": "The Wick and Barrel inn", "exits": ["The old mill", "The river road"],
                 "place_text": "A low, smoky inn where the river road meets the forest.",
@@ -668,7 +668,42 @@ def test_a_text_written_ahead_is_never_sent_as_another_character(tmp_path):
     """, before="""
       server.state.mine.push({...server.state.mine[0], id: 5, name: "Wren"});
     """)
-    assert seen == {"written": ["1", True, None], "empty": ["5", True, "5"]}
+    assert seen == {"written": ["1 Tess", True, "1 Tess"], "empty": ["5 Wren", True, "5 Wren"]}
+
+
+def test_a_text_waits_for_a_choice_when_its_character_is_gone(tmp_path):
+    seen = browse(tmp_path, """
+      const [tess] = server.state.mine;
+      const wren = {...tess, id: 5, name: "Wren"};
+      const mine = async (...people) => {
+        server.state.mine = people;
+        server.send("changed", {});
+        await later(100);
+      };
+      const now = () => [$("who").value, $("who").hidden, $("send").disabled, $("text").value];
+      write("I stab");
+      await mine(wren);
+      results.gone = now();
+      $("send").click();
+      await mine(tess, wren);
+      results.back = now();
+      await mine({...tess, name: "Odo"}, wren);
+      results.sameNumber = now();
+      $("who").value = "5 Wren";
+      $("who").dispatchEvent(new Event("change"));
+      results.chosen = now();
+      write("");
+      await mine(tess);
+      results.empty = now();
+      await mine();
+      results.nobody = now();
+      results.posts = server.posts.length;
+    """)
+    assert seen == {
+        "gone": ["", False, True, "I stab"], "back": ["1 Tess", False, False, "I stab"],
+        "sameNumber": ["", False, True, "I stab"], "chosen": ["5 Wren", False, False, "I stab"],
+        "empty": ["1 Tess", True, True, ""], "nobody": ["", True, True, ""], "posts": 0,
+    }
 
 
 def test_a_stream_that_died_in_silence_is_replaced(tmp_path):
