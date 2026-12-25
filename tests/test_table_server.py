@@ -320,3 +320,22 @@ def test_the_demo_starts_with_a_scene_and_only_trained_skills(tmp_path):
     assert scene.lines[0]["speaker"] == "GM" and "Perrin" in scene.lines[0]["message"]
     trained = [s["name"] for s in scene.by_id(tess).skills if s["proficient"]]
     assert trained == ["Perception", "Stealth"]
+
+
+def test_pictures_reach_the_page(play, monkeypatch):
+    from types import SimpleNamespace
+
+    from sakaki_gm.table import state as page_state
+
+    table, ids, _gm, player = play(Script([]))
+    page, _ = player("Zoey", ids.tess)
+    table.call(lambda engine: store.set_public_text(engine.db, "note", 1, "A torn map."))
+    assert page.ask("GET", "/api/state")[1]["handouts"] == [
+        {"title": "Plot", "text": "A torn map.", "picture": None}]
+    fake = SimpleNamespace(for_state=lambda _table: {
+        "scene": "/pictures/a", "people": {ids.odile: "/pictures/b"},
+        "handouts": {1: "/pictures/c"}})
+    monkeypatch.setattr(page_state, "part", lambda name: fake if name == "pictures" else None)
+    state = page.ask("GET", "/api/state")[1]
+    assert (state["scene_picture"], state["here"][0]["picture"], state["handouts"][0]["picture"]
+            ) == ("/pictures/a", "/pictures/b", "/pictures/c")

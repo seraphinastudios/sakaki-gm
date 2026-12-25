@@ -101,7 +101,9 @@ def player_state(table, seat) -> dict:
                 {"name": q["name"], "text": q["public"]} for q in scene.quests if q["public"]
             ],
             "handouts": [
-                {"title": n["title"], "text": n["public"]} for n in scene.notes if n["public"]
+                {"title": n["title"], "text": n["public"],
+                 "picture": images.get("handouts", {}).get(n["id"])}
+                for n in scene.notes if n["public"]
             ],
             "known": scene.known,
             "seats": [{"name": s.name, "online": s.id in online} for s in seats],
