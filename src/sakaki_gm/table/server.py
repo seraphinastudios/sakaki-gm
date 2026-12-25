@@ -93,6 +93,7 @@ class App:
         self.route("GET", "/api/gm/seats", _seats, who="gm")
         self.route("POST", "/api/gm/seats", self._add_seat, who="gm")
         self.route("POST", "/api/gm/seats/link", self._new_link, who="gm")
+        self.route("POST", "/api/gm/seats/characters", _set_characters, who="gm")
         self.route("POST", "/api/gm/seats/remove", _remove_seat, who="gm")
         self.route("POST", "/api/gm/pause", _pause, who="gm")
         self.route("POST", "/api/gm/finish", lambda r: r.table.finish(), who="gm")
@@ -128,10 +129,8 @@ class App:
         return f"{self.address}/gm/{self.table.seats.gm_secret}"
 
     def _add_seat(self, request: Request) -> dict:
-        characters = request.data.get("characters") or []
-        if not isinstance(characters, list) or not all(type(c) is int for c in characters):
-            raise Refused("Choose the characters from the list.")
-        seat, token = request.table.seats.add(request.data.get("name", ""), characters)
+        seat, token = request.table.seats.add(
+            request.data.get("name", ""), _characters(request.data))
         request.table.publish("changed", {})
         return {"id": seat.id, "link": self.invite(token)}
 
@@ -140,6 +139,20 @@ class App:
         link = self.invite(request.table.seats.new_link(seat_id))
         request.table.end_seat(seat_id)
         return {"link": link}
+
+
+def _characters(data: dict) -> list[int]:
+    characters = data.get("characters") or []
+    if not isinstance(characters, list) or not all(type(c) is int for c in characters):
+        raise Refused("Choose the characters from the list.")
+    return characters
+
+
+def _set_characters(request: Request) -> dict:
+    """The player keeps the link and sees the change at once."""
+    request.table.seats.set_characters(request.data.get("seat"), _characters(request.data))
+    request.table.publish("changed", {})
+    return {}
 
 
 def _file(name: str) -> Reply:

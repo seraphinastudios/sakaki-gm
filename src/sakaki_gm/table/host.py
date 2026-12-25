@@ -69,6 +69,7 @@ class Table:
         self._lock = threading.RLock()
         self._streams: list[Stream] = []
         self._watchers: list = []
+        self._at_stop: list = []
         self._seen: deque = deque(maxlen=REQUESTS_KEPT)
         self._number = 0
         self._phase = ""
@@ -146,7 +147,16 @@ class Table:
         finally:
             copy.close()
 
+    def at_stop(self, work) -> None:
+        """Call ``work()`` when the table stops, while the campaign is still open."""
+        self._at_stop.append(work)
+
     def stop(self) -> None:
+        for work in self._at_stop:
+            try:
+                work()
+            except Exception:  # noqa: BLE001 - the others still have to end
+                traceback.print_exc()
         with self._lock:
             if self._timer:
                 self._timer.cancel()
@@ -236,7 +246,8 @@ class Table:
         with self._lock:
             live = self._live
             return {
-                "status": self.status, "acting": self._acting, "seq": self._number,
+                "status": self.status, "paused": self._paused, "acting": self._acting,
+                "seq": self._number,
                 "live": {**live, "dice": list(live["dice"])} if live else None,
             }
 
@@ -340,6 +351,9 @@ class Table:
         def run(engine):
             try:
                 work(engine)
+                # Numbers of people who are undone are given out again.
+                self.seats.keep_characters(
+                    {row["id"] for row in engine.db.execute("SELECT id FROM characters")})
             finally:
                 self._after_turn(engine)
 
