@@ -813,11 +813,11 @@ def test_looking_at_a_locked_file_ends(play, monkeypatch):
 def test_a_tunnel_on_this_machine_brings_the_public_address(tmp_path, monkeypatch):
     _db, path, ids = campaign(tmp_path)
     table = Table(path, Script([verdict()]))
-    web, app = make_server(table, "127.0.0.1", 0, ["127.0.0.1"], "https://dnd.example.com")
+    web, app = make_server(table, "127.0.0.1", 0, ["127.0.0.1"], "https://table.example.com")
     threading.Thread(target=web.serve_forever, daemon=True).start()
     try:
         port = web.server_address[1]
-        name = "dnd.example.com"
+        name = "table.example.com"
         there = {"Host": name, "Origin": f"https://{name}"}
         _seat, token = table.seats.add("Zoey", [ids.tess])
         assert app.invite(token) == f"https://{name}/join/{token}"
@@ -855,9 +855,44 @@ def test_an_odd_spelling_does_not_reach_the_game_masters_routes(play):
         assert gm.ask("GET", path)[0] == 404, path
 
 
+def test_the_game_masters_page_can_have_a_name_of_its_own(tmp_path, monkeypatch):
+    _db, path, ids = campaign(tmp_path)
+    table = Table(path, Script([]))
+    web, app = make_server(table, "127.0.0.1", 0, ["127.0.0.1"], "https://table.example.com",
+                           "https://gm.example.com")
+    threading.Thread(target=web.serve_forever, daemon=True).start()
+    try:
+        port = web.server_address[1]
+        players, masters = ({"Host": name, "Origin": f"https://{name}"}
+                            for name in ("table.example.com", "gm.example.com"))
+        assert app.gm_link.startswith("https://gm.example.com/gm/")
+        secret = {"secret": app.gm_link.split("/")[-1]}
+        gm = Page(port)
+        assert gm.ask("POST", "/api/gm/join", secret, **{**masters, "Origin": players["Origin"]})[0] == 403
+        assert gm.ask("POST", "/api/gm/join", secret, **masters)[0] == 200
+        assert "; Secure" in gm.headers["Set-Cookie"]
+        for page in ("/gm", "/static/gm.js", "/static/theme.css", "/api/gm/state"):
+            assert gm.ask("GET", page, **masters)[0] == 200, page
+        _status, made = gm.ask("POST", "/api/gm/seats", {"name": "Zoey", "characters": [ids.tess]}, **masters)
+        assert made["link"].startswith("https://table.example.com/join/")
+        # Even the Game Master's own cookie opens nothing under the players' name.
+        for page in ("/gm", "/gm/", f"/gm/{secret['secret']}", "/api/gm", "/api/gm/state",
+                     "/api/gm/events", "/api/gm/seats", "/api/gm/pictures", "//gm", "//api/gm/state"):
+            assert gm.ask("GET", page, **players)[0] == 404, page
+        assert gm.ask("POST", "/api/gm/join", secret, **players)[0] == 404
+        assert gm.ask("GET", "/", **players)[0] == 200
+        assert gm.ask("GET", "/gm")[0] == 200, "at home it stays where it was"
+        monkeypatch.setattr(server, "_is_this_machine", lambda _address: False)
+        assert gm.ask("GET", "/gm", **masters)[0] == 421
+    finally:
+        web.shutdown()
+        web.server_close()
+        table.stop()
+
+
 def test_without_a_public_address_none_is_accepted(play):
     _table, _ids, gm, _player = play(Script([]))
-    assert gm.ask("GET", "/", Host="dnd.example.com")[0] == 421
+    assert gm.ask("GET", "/", Host="table.example.com")[0] == 421
     raw = http.client.HTTPConnection("127.0.0.1", gm.port, timeout=10)
     raw.putrequest("GET", "/", skip_host=True)
     raw.endheaders()
@@ -867,9 +902,9 @@ def test_without_a_public_address_none_is_accepted(play):
 
 
 @pytest.mark.parametrize("url, fine", [
-    ("https://dnd.example.com", True), ("http://dnd.example.com", False), ("https://", False),
-    ("https://dnd", False), ("https://dnd.example.com:8443", False),
-    ("https://dnd.example.com/table", False), ("https://me@dnd.example.com", False),
+    ("https://table.example.com", True), ("http://table.example.com", False), ("https://", False),
+    ("https://table", False), ("https://table.example.com:8443", False),
+    ("https://table.example.com/table", False), ("https://me@table.example.com", False),
 ])
 def test_which_public_addresses_are_fine(url, fine):
     assert _is_public_url(url) is fine
@@ -892,11 +927,17 @@ def test_links_go_into_a_private_file(tmp_path, monkeypatch, capsys):
     with socket.create_server(("127.0.0.1", 0)) as free:
         port = free.getsockname()[1]
     arguments = [str(tmp_path / "new.db"), "--demo", "--model", "x", "--port", str(port),
-                 "--public-url", "https://DND.example.com/", "--seat", "Zoey=Tess Alder"]
+                 "--public-url", "https://TABLE.example.com/", "--seat", "Zoey=Tess Alder"]
     assert main([*arguments, "--links-file", str(links)]) == 0
     shown, written = capsys.readouterr().out, links.read_text()
-    assert "https://dnd.example.com/gm/" in written and "/join/" in written
+    assert "https://table.example.com/gm/" in written and "/join/" in written
     assert "/gm/" not in shown and "/join/" not in shown and str(links) in shown
+    assert main([*arguments, "--gm-url", "https://gm.example.com", "--links-file", str(links)]) == 0
+    written = links.read_text()
+    assert "https://gm.example.com/gm/" in written and "https://table.example.com/join/" in written
+    for wrong in ("https://table.example.com", "http://gm.example.com"):
+        with pytest.raises(SystemExit):
+            main([*arguments, "--gm-url", wrong])
     joined = Seats(tmp_path / "new-table" / "seats.json")
     _seat, session = joined.join(written.split("/join/")[1].split()[0])
     folder = tmp_path / "folder"

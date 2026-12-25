@@ -76,7 +76,8 @@ class _Route:
 class App:
     """The routes, and who may use them."""
 
-    def __init__(self, table: Table, names: list[str], port: int, public: str = ""):
+    def __init__(self, table: Table, names: list[str], port: int, public: str = "",
+                 gm_public: str = ""):
         self.table = table
         self.port = port
         self.hosts = {f"{name}:{port}".casefold() for name in names}
@@ -84,7 +85,9 @@ class App:
             self.hosts |= {name.casefold() for name in names}
         # Behind a tunnel, browsers use https and another name.
         self.public = urlsplit(public).netloc.casefold()
+        self.gm_public = urlsplit(gm_public).netloc.casefold()
         self.address = f"https://{self.public}" if public else f"http://{names[0]}:{port}"
+        self.gm_address = f"https://{self.gm_public}" if gm_public else self.address
         self._routes: dict[tuple[str, str], _Route] = {}
         for path, page in (("/", "player"), ("/gm", "gm"), ("/join/*", "join"),
                            ("/gm/*", "gm-join")):
@@ -131,7 +134,7 @@ class App:
 
     @property
     def gm_link(self) -> str:
-        return f"{self.address}/gm/{self.table.seats.gm_secret}"
+        return f"{self.gm_address}/gm/{self.table.seats.gm_secret}"
 
     def _add_seat(self, request: Request) -> dict:
         seat, token = request.table.seats.add(
@@ -162,6 +165,10 @@ def _set_characters(request: Request) -> dict:
 
 def _is_this_machine(address: str) -> bool:
     return ipaddress.ip_address(address.partition("%")[0]).is_loopback
+
+
+def _is_gm_path(path: str) -> bool:
+    return any(path == start or path.startswith(f"{start}/") for start in ("/gm", "/api/gm"))
 
 
 def _file(name: str) -> Reply:
@@ -292,8 +299,8 @@ class Handler(BaseHTTPRequestHandler):
         host = (self.headers.get("Host") or "").casefold()
         # Another website cannot pretend to be this one, whatever its name points to.
         # The tunnel ends on this machine. Nobody else may use the public name.
-        public = bool(host) and host == self.app.public and _is_this_machine(
-            self.client_address[0])
+        public = bool(host) and host in (self.app.public, self.app.gm_public) and (
+            _is_this_machine(self.client_address[0]))
         if not public and host not in self.app.hosts:
             raise Refused("Unknown address. Use the link you were given.", 421)
         page = f"{'https' if public else 'http'}://{host}"
@@ -303,6 +310,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.requestline.split()[1].startswith("//"):
             raise Refused("Not found.", 404)
         url = urlsplit(self.path)
+        # With a name of its own, the Game Master's page does not exist under the players' one.
+        if self.app.gm_public and host == self.app.public and _is_gm_path(url.path):
+            raise Refused("Not found.", 404)
         query = dict(parse_qsl(url.query))
         if method == "GET" and url.path in ("/api/events", "/api/gm/events"):
             return self._events(url.path == "/api/gm/events", query)
@@ -418,11 +428,12 @@ class TableServer(ThreadingHTTPServer):
 
 def make_server(
     table: Table, listen: str, port: int, names: list[str], public: str = "",
+    gm_public: str = "",
 ) -> tuple[TableServer, App]:
     """Bind first, so that port 0 (any free one) works in tests."""
     server = TableServer((listen, port), Handler)
     try:
-        app = App(table, names, server.server_address[1], public)
+        app = App(table, names, server.server_address[1], public, gm_public)
     except BaseException:
         server.server_close()
         raise
