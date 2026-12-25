@@ -29,8 +29,9 @@ function step(live, kind, data) {
   const turn = live || newTurn();
   switch (kind) {
     case "action": return newTurn({ who: data.who || "", text: data.text || "" });
-    // The same dice may come again, and the story starts over after them.
-    case "dice": return { ...turn, dice: [...(data.lines || [])], story: "", done: false };
+    // The same dice may come again, and the story starts over after them. After a finished
+    // story they belong to a turn that nobody typed.
+    case "dice": return { ...(turn.done ? newTurn() : turn), dice: [...(data.lines || [])], story: "", done: false };
     case "story":
       return { ...turn, story: (turn.done ? "" : turn.story) + (data.text || ""), done: false };
     case "withdrawn": return live && { ...live, story: "", done: false };
@@ -171,7 +172,8 @@ function page() {
       const dice = readDice(text);
       if (!dice) return make("div", "dice", text);
       if (dice.won === null) {
-        return make("div", "dice", null, make("span", "", dice.what), make("span", "result", dice.result));
+        return make("div", "dice", null, make("span", "", dice.what),
+          make("span", "outcome", null, make("span", "result", dice.result)));
       }
       return make("div", `dice ${dice.won ? "won" : "lost"}`, null,
         make("span", "", dice.what), make("span", "total", dice.total),
@@ -453,6 +455,11 @@ function page() {
     $("send").textContent = sending ? "Sending…" : "Send";
   }
 
+  function choose(id) {
+    $("who").value = String(id);
+    memory.set("who", $("who").value);
+  }
+
   function drawWho() {
     const mine = state.mine;
     const select = $("who");
@@ -468,11 +475,12 @@ function page() {
       select.dataset.for = signature;
     }
     // The turn passed to one of this player's characters: act as that one, and say so.
+    // A text that is already written belongs to the character it was written for.
     const now = onTurn(state);
     if (now?.id !== turnOf) {
       turnOf = now?.id;
       if (now && mine.some((one) => one.id === now.id)) {
-        select.value = String(now.id);
+        if (!field.value.trim()) choose(now.id);
         say(`It is ${now.name}’s turn.`);
       }
     }
@@ -497,7 +505,7 @@ function page() {
     memory.set("sent", null);
     const now = field.value.trim();
     if (squeeze(now) !== squeeze(sent.text)) write(now ? `${sent.text}\n${now}` : sent.text);
-    if (state.mine.some((one) => one.id === sent.character)) $("who").value = String(sent.character);
+    if (state.mine.some((one) => one.id === sent.character)) choose(sent.character);
   }
 
   function checkSent() {
@@ -723,7 +731,7 @@ function page() {
     if (!online || !current || ended || loading) return;
     const mine = stream;
     const since = heard;
-    const now = () => JSON.stringify([state.status, newestId(lines), live?.story, live?.text]);
+    const now = () => JSON.stringify([state.status, newestId(lines), live?.story || "", live?.text || ""]);
     const before = now();
     await load();
     if (stream !== mine || !online || now() === before) return;

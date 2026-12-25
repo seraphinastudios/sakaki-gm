@@ -352,6 +352,11 @@ def test_dice_of_the_same_turn_never_show_twice():
     assert live["text"] == "I  hide"
 
 
+def test_dice_after_a_finished_story_start_a_turn_nobody_typed():
+    live = run(f"play([{START}, ['told', {{turn: 3, text: 'All.'}}], ['dice', {{turn: 4, lines: ['c']}}]])")
+    assert (live["who"], live["text"], live["dice"], live["story"]) == ("", "", ["c"], "")
+
+
 def test_pieces_are_withdrawn_and_replaced_by_the_whole_story():
     pieces = "['story', {text: 'One '}], ['story', {text: 'two'}]"
     assert run(f"play([{START}, {pieces}]).story") == "One two"
@@ -642,6 +647,28 @@ def test_focus_stays_with_a_player_who_writes_ahead(tmp_path):
       results.on = document.activeElement.dataset.view;
     """)
     assert seen == {"on": "people"}
+
+
+def test_a_text_written_ahead_is_never_sent_as_another_character(tmp_path):
+    seen = browse(tmp_path, """
+      const turn = async (id) => {
+        server.state.fight = {round: 1, order: [1, 4, 5].map((one) => ({id: one, name: "N" + one, now: one === id}))};
+        server.send("changed", {});
+        await later(100);
+      };
+      const now = () => [$("who").value, $("send").disabled, JSON.parse(localStorage.getItem("table.1.who"))];
+      await turn(4);
+      write("I stab with my dagger");
+      await turn(5);
+      results.written = now();
+      write("");
+      await turn(4);
+      await turn(5);
+      results.empty = now();
+    """, before="""
+      server.state.mine.push({...server.state.mine[0], id: 5, name: "Wren"});
+    """)
+    assert seen == {"written": ["1", True, None], "empty": ["5", True, "5"]}
 
 
 def test_a_stream_that_died_in_silence_is_replaced(tmp_path):
