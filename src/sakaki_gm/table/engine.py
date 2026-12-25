@@ -88,17 +88,9 @@ class TurnEngine:
         self.emit = emit
         self.rng = rng or random.SystemRandom()
         self.snapshots = store.Snapshots(db, db_path)
-        # Characters somebody plays, whatever their role says: an ally may have a
-        # player too. Filled from ``controls``; the table may also set it from its seats.
-        self.played: set[int] = set()
+        # The ids of all characters with a seat, set by the table before each turn.
+        self.played: set[int] | None = None
         self._busy = threading.Lock()
-
-    def _scene(self) -> store.Scene:
-        """The scene, with everybody a player plays marked as such."""
-        scene = store.load_scene(self.db)
-        for person in scene.people:
-            person.player |= person.party and person.id in self.played
-        return scene
 
     # -- a turn --
 
@@ -118,14 +110,13 @@ class TurnEngine:
         with self._one_at_a_time():
             if self.pending():
                 raise TurnRefused("The last turn still waits for its story.")
-            scene = self._scene()
+            scene = store.load_scene(self.db, self.played)
             actor = scene.by_id(actor_id)
             mine = {p.name for p in scene.people if p.party and p.id in set(controls)}
             if actor is None or actor.name not in mine:
                 raise TurnRefused("That is not your character.")
             for name in mine:
-                scene.by_name(name).player = True
-                self.played.add(scene.by_name(name).id)
+                scene.by_name(name).player = True  # whatever their role says
             if actor.dead:
                 raise TurnRefused(f"{actor.name} is dead.")
             if scene.fight:
@@ -157,7 +148,7 @@ class TurnEngine:
         with self._one_at_a_time():
             if self.pending():
                 raise TurnRefused("The last turn still waits for its story.")
-            scene = self._scene()
+            scene = store.load_scene(self.db, self.played)
             if scene.fight is None:
                 raise TurnRefused("There is no fight.")
             person = combat.current(scene) or next(p for p in scene.people if p.party)

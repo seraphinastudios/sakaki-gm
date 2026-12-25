@@ -111,8 +111,8 @@ better off is only shaken for a round.
   enemies and allies without a player strike with their hardest weapon at whoever just
   hurt them, or at anybody standing. The dying make their saves, the stunned lose
   their turn. One story tells it all.
-- The engine learns from `controls` who has a player, so an ally with a seat gets turns
-  too. `engine.played`, a set of ids, can be filled from the seats before anybody acts.
+- An ally with a seat gets turns like any player. The table sets `engine.played`, the
+  ids of all characters with a seat, before each turn.
 - The fight ends when one side is down, out of view or has given up, or when every
   character with a player is dead. Leaving the place
   costs a blow from every enemy, and the whole party goes. A player gives up by saying

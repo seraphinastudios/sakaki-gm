@@ -583,7 +583,12 @@ def _is_place(target: dict, relation: str) -> bool:
     )
 
 
-def load_scene(db) -> Scene:
+def load_scene(db, played=None) -> Scene:
+    """Everything a turn needs to know.
+
+    ``played`` holds the ids of everybody with a player, because an ally may have
+    one as well. Without it, the fight remembers who had.
+    """
     location = world_value(db, "location", "")
     location = location.strip() if isinstance(location, str) else ""
     place = _resolve_location_object(db, location)
@@ -644,8 +649,8 @@ def load_scene(db) -> Scene:
     _tell_apart(db, people)
     fight = _fight_now(db, people)
     for person in people:
-        # An ally may have a player as well; the fight remembers who does.
-        person.player |= person.party and person.id in (fight or {}).get("played", ())
+        person.player |= person.party and person.id in (
+            (fight or {}).get("played", ()) if played is None else played)
     recap = db.execute("SELECT text FROM table_recap WHERE id=1").fetchone()
     world = world_value(db, "prompt", "")
     open_facts = db.execute(

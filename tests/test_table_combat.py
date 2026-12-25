@@ -898,7 +898,7 @@ def test_an_ally_with_a_player_gets_turns(tmp_path):
         2, 15, 5, 2, 1, 2)
     with db:
         db.execute("UPDATE characters SET campaign_role='ally' WHERE id IN (?, ?)", (ids.tess, ids.bram))
-    game.played = {ids.bram}  # known from a seat, or from an earlier turn
+    game.played = {ids.bram}  # known from a seat
     game.take_turn(ids.tess, {ids.tess}, "I stab Snikket.")
     assert order(db) == ["Tess", "Bram*", "Snikket"]
     # A restart forgets nothing.
