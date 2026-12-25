@@ -1,5 +1,6 @@
 """Class inventory kits with irrelevant-dupe skipping."""
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -114,11 +115,11 @@ def test_generator_on_eldenweave_snapshot_is_conservative(tmp_path):
     source = Path(
         "/home/ubuntu/.cursor/projects/workspace/uploads/6175732bd8a9_57d4.db"
     )
-    if not source.exists():
+    if not os.path.exists(source):
         source = Path(
             "/home/ubuntu/.cursor/projects/workspace/uploads/6175732bd8a9_a6fb.db"
         )
-    if not source.exists():
+    if not os.path.exists(source):
         return
     dest = tmp_path / "eldenweave.db"
     shutil.copy(source, dest)

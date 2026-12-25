@@ -12,6 +12,7 @@ _ROLE_TOKEN_RE = re.compile(r"[a-z0-9]+")
 
 PLAYERISH_ROLE_TOKENS = frozenset({"party", "protagonist", "player", "pc"})
 ALLYISH_ROLE_TOKENS = frozenset({"ally", "party", "companion"})
+HOSTILE_ROLE_TOKENS = frozenset({"antagonist", "enemy", "foe", "hostile", "monster", "villain"})
 
 
 def campaign_role_tokens(role: str | None) -> set[str]:
