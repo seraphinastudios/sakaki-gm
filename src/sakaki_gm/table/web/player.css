@@ -36,10 +36,10 @@ nav button[aria-current="true"] { color: var(--ink); box-shadow: inset 0 -2px va
 #news { display: inline-block; width: 8px; height: 8px; margin: 0 0 .1rem .35rem;
   border-radius: 50%; background: var(--accent); }
 
-#fight { grid-area: fight; display: flex; align-items: center; gap: .75rem; min-width: 0;
+#fight { grid-area: fight; display: flex; flex-wrap: wrap; align-items: center; gap: .15rem .75rem; min-width: 0;
   padding: .4rem 1rem; border-bottom: 1px solid var(--line); }
 #round { flex: none; font-size: 1rem; }
-#order { display: flex; gap: .35rem; overflow-x: auto; scrollbar-width: none; padding: 3px; }
+#order { min-width: 0; display: flex; gap: .35rem; overflow-x: auto; scrollbar-width: none; padding: 3px; }
 #order li { flex: none; padding: .15rem .65rem; border: 1px solid var(--line); border-radius: 99px;
   font-size: .9rem; color: var(--quiet); }
 #order [aria-current] { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
@@ -173,5 +173,6 @@ dialog form { text-align: right; }
 .short #scene { height: 30px; width: 42px; min-height: 0; }
 .short nav button { min-height: 36px; }
 .short #fight { padding-block: 0; }
+.short #order { display: none; }
 .short #act { padding-block: .3rem; }
 .short #asking { margin-bottom: .2rem; }
