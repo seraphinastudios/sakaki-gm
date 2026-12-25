@@ -148,7 +148,7 @@ The GM page also gets `gm` (`{turn, verdict, outcome}`, full of secrets), `troub
 ## The Game Master's addresses
 
 The server prints one secret link at the start: `GET /gm/<secret>` shows a button, and
-`POST /api/gm/join` `{secret}` sets a cookie of its own. `GET /gm` is `gm.html`.
+`POST /api/gm/join` `{secret}` sets a cookie of its own. Both end when the server stops. `GET /gm` is `gm.html`.
 
 | Address | Owner |
 |---|---|
@@ -169,6 +169,7 @@ seconds. `undo` and `retell` answer 409 `{"error": ..., "changed": ["notes"]}` w
 ## Hooks between the parts
 
 - `pictures.for_state(table)` returns `{"scene": address or None, "people":
-  {id: address}, "handouts": {note id: address}}` with only what players may see. The server fills in the state.
+  {id: address}, "handouts": {note id: address}}` with only what players may see.
+  The server fills in the state.
 - `combat.for_state(engine)` gets an object of which only `.db` (the copy) may be used,
   and returns `{"fight": ..., "effects": {id: [words]}}`.
