@@ -35,9 +35,11 @@ Today the story is told first and the dice are rolled afterwards. The new order:
    - whether the action is possible: an explicit yes or no, with a reason chosen
      from a fixed list;
    - the checks it needs: who, what kind, which target and which weapon or skill;
+   - at most one reaction by an enemy, such as a counter-attack;
    - facts to reveal, by id, each tied to "always" or to a check and its outcome.
-2. **Dice and damage** (code). Code refuses checks for characters the player
-   does not control. It looks up armor class, bonuses and proficiency itself. The
+2. **Dice and damage** (code). The player's action may use only the
+   characters they control. Enemy reactions and saving throws are separate, and
+   code rolls those too, so nobody is hit without dice. Code looks up armor class, bonuses and proficiency itself. The
    model sets only difficulty numbers, within limits. Code then rolls, works out
    damage, hit points and who drops, and releases the facts whose condition was met.
 3. **Story** (model, plain text). It gets those results as fixed facts, so it
@@ -45,12 +47,15 @@ Today the story is told first and the dice are rolled afterwards. The new order:
    pages.
 4. **Suggested changes** (model, short JSON). A separate call may suggest a new
    place or a note. Code checks field names, types and ranges.
-5. **Save.** Everything from the turn is written in one transaction. If a step
-   fails, nothing is.
+5. **Save.** Everything from the turn is written in one transaction.
 
-Turns run one at a time, in a queue everyone can see. If a story breaks off, the
-pages get a "withdrawn" event, remove the partial text and wait for the new one.
-The dice stay as rolled.
+Turns run one at a time, in a queue everyone can see.
+
+**When a step fails.** The rolled results are stored as a pending turn before the
+story starts. If the story breaks off or the server restarts, the pages get a
+"withdrawn" event, remove the partial text and wait for a new story with the
+same dice. The campaign itself changes only at step 5. If the suggestions fail,
+the turn is saved without them.
 
 **Undo.** The server saves a snapshot before each turn, and the GM can undo the
 last one. Seats and invite links live outside the campaign file, so undo never
@@ -103,31 +108,34 @@ secrets out of the story:
 
 - Only the referee sees them. The story step gets the facts that code released
   **after** the roll. A failed search for the trapdoor never mentions it.
-- The referee's own words stay on the GM page. Its refusal reason is a choice
+- The referee's own words stay on the GM page, behind its "Show secrets" button. Its refusal reason is a choice
   from a list, and code writes the sentence that the story step gets.
 - Players see the die, the bonus and the result. The difficulty number is for
   the GM.
 - Every log line records who may see it. The story step and the recap get only
   lines that everyone may see, so a whisper to one player never reaches them.
 
-The campaign file has no secret flag on notes and no per-player log lines today.
-Both are new fields.
+The campaign file has neither secret texts nor per-player log lines today. Notes,
+quests, places and characters each get a separate GM-only text. The existing
+text of non-player characters, notes and quests counts as GM-only until someone
+marks it public, and only public text goes to the story step.
 
 ## Models
 
 | Job | Gateway model | Note |
 | --- | --- | --- |
 | Referee, story, changes | `qwen3:30b-a3b-instruct-2507-q4_K_M` | best in the trial |
-| The same, when Lyra is slow to answer | `large`, thinking off | `qwen3:14b` on Lyra, `qwen3:8b` elsewhere; the 8B is not tried yet |
+| The same, when Lyra is slow to answer | `large`, thinking off | `qwen3:14b` on Lyra and Sirius, `qwen3:8b` on Orion and Vega; the 8B is not tried yet |
 | Recaps, picture prompts | `helper-fast` | never uses Lyra |
 | Finding old notes | `nomic-embed-text:v1.5` | later |
 
 Lyra unloads its model after two idle minutes, and at once when another program
 uses the card. The gateway does not report that. It sends the 30B request to a
-CPU backup, which can need minutes for a long prompt. So:
+CPU backup, which can need minutes for a long prompt, or refuses it when the
+backup is not available. So:
 
 - The server waits 30 seconds for the first words, which is longer than a normal
-  load. Then it cancels and asks `large`.
+  load. Then it cancels and asks `large`. After a refusal it does so at once.
 - After one switch it stays on `large` for a few minutes, so a busy card doesn't
   cost 30 seconds every turn.
 - The page says "the storyteller is waking up" while it waits.
@@ -162,6 +170,11 @@ pauses and says why.
 One extra page for the host: pause the table, edit or retell the last story,
 undo a turn, change HP, whisper to one player, and see the dice and the secrets.
 
+The host usually plays a character too (owner's choice, 2026-12-24). So the AI
+runs the game alone, and the page opens without secrets: refusal reasons,
+difficulty numbers and secret texts appear only after a "Show secrets" button
+that warns first. Pause, undo and retell work without it.
+
 ## Pictures
 
 - Pictures come through the gateway's image route, which is not built yet. Sirius
@@ -170,7 +183,7 @@ undo a turn, change HP, whisper to one player, and see the dice and the secrets.
   240 seconds per request. One picture is drawn at a time with two waiting; more
   get "try later". There is no editing of pictures.
 - A picture should take about 3 seconds, or 10 to 30 when the model must load. If
-  a game holds the card, the answer is "not now". The page then keeps the old
+  neither Sirius nor Lyra can draw, the answer is "not now". The page then keeps the old
   picture, and the GM can ask again.
 - Drawing on Lyra unloads the chat model there, so pictures are drawn between
   scenes and play never waits for them.
@@ -187,7 +200,8 @@ Each is its own pull request.
 1. Local network only ([#1](https://github.com/seraphinastudios/sakaki-gm/pull/1)).
 2. The turn engine, without a window: the five steps, secrets, snapshot and undo,
    the model switch, one retry for broken JSON. It repeats the trial above.
-3. The server and the player page: seats, streaming story, dice, party.
+3. The server and the player page: seats, streaming story, dice, party. A command
+   on the server's machine prints the invite links until the GM page exists.
 4. The GM page.
 5. **Play one evening, then decide what comes next.**
 6. Pictures.
