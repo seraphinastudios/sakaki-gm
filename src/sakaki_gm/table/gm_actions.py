@@ -414,8 +414,8 @@ def set_conditions(db, data):
 
 
 def _drop_old_fight(db) -> None:
-    """The store hides a fight without enemies. Without this, the next enemy to show up
-    would bring back its old turn order."""
+    """The store hides a fight without enemies. Called before somebody shows up, who
+    would otherwise bring back its old turn order."""
     if hasattr(store, "put_fight") and store.load_scene(db).fight is None:
         with db:
             store.put_fight(db, None)
@@ -434,7 +434,7 @@ def set_location(db, data):
         if not along:
             store.release_labels(db)
             store.stay_behind(db, old)
-    _drop_old_fight(db)  # before anybody at the new place is met
+    _drop_old_fight(db)
     for person in store.load_scene(db).people:
         if not person.here and store.same_area(place, person.place):
             store.set_present(db, person.id, visible=not person.lurks)
@@ -451,8 +451,8 @@ def set_scene(db, data):
         store.set_absent(db, person.id)
         store.set_home(db, person.id, "")  # or the party would meet them here again
     else:
+        _drop_old_fight(db)
         store.set_present(db, person.id, visible=where == "visible")
-    _drop_old_fight(db)
 
 
 def edit_story(db, data):
@@ -756,6 +756,7 @@ def add_people(db, data):
     text, home, lurks = _text(data, "text", LONG), _text(data, "place"), _flag(data, "lurks")
     if where == "away" and lurks and not home:
         raise Refused(NO_PLACE)
+    _drop_old_fight(db)
     ids = []
     for _ in range(_number(data, "count", 1, 8, 1)):
         ids.append(_make(db, name, sheet, role, weapons=weapons, text=text))
@@ -795,6 +796,8 @@ def edit_person(db, data):
         raise Refused(NO_PLACE)
     if "name" in data:
         sheet["name"] = name
+    if role is not None:
+        _drop_old_fight(db)  # they may become an enemy
     update_character(db, person.id, name, sheet, role)
     if "place" in data or "lurks" in data:
         store.set_home(db, person.id, place, hidden=lurks)
@@ -808,7 +811,6 @@ def remove_person(db, data):
         raise Refused("Finish or drop the waiting turn first.")
     store.set_public_text(db, "character", person.id, "")
     delete_character(db, person.id)
-    _drop_old_fight(db)
 
 
 # --- addresses ----------------------------------------------------------------------------

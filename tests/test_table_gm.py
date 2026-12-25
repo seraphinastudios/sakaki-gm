@@ -443,7 +443,8 @@ def test_conditions(play):
 
 @needs_fights
 @pytest.mark.parametrize("leave", [
-    ("location", {"place": "Far road"}), ("scene", {"where": "away"}), ("people/remove", {})])
+    ("location", {"place": "Far road"}), ("scene", {"where": "away"}), ("people/remove", {}),
+    ("hp", {"hp": 0})])
 def test_an_old_fight_does_not_come_back(play, leave):
     post, snikket = play.app.post, play.ids.snikket
     store.set_present(play.db, snikket)
