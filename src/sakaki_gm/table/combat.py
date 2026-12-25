@@ -67,14 +67,15 @@ def pass_turn(scene: Scene, rng: random.Random, person: Person) -> dict:
 # --- sides ----------------------------------------------------------------------
 
 
-def _hostile_act(entry: dict) -> bool:
-    return entry["kind"] in ("attack", "burst", "resist") or bool(entry.get("inflicts"))
+def _hostile_act(run: rules.Run, entry: dict) -> bool:
+    return rules.hostile_act(
+        entry["kind"], entry.get("inflicts", ""), run.scene.by_name(entry["target"]))
 
 
 def _opener(run: rules.Run) -> Person | None:
     """Whoever struck the first blow against the other side."""
     for entry in run.outcome["rolls"]:
-        if _hostile_act(entry):
+        if _hostile_act(run, entry):
             one, other = map(run.scene.by_name, (entry["character"], entry["target"]))
             if one.party != other.party:
                 return one
@@ -85,7 +86,7 @@ def _foes(run: rules.Run) -> list[Person]:
     """Enemies who are still up, and only those the players can see."""
     provoked = {
         entry["target"] for entry in run.outcome["rolls"]
-        if _hostile_act(entry) and run.scene.by_name(entry["character"]).party
+        if _hostile_act(run, entry) and run.scene.by_name(entry["character"]).party
     }
     return [
         p for p in run.scene.people
@@ -103,7 +104,11 @@ def _heroes(run: rules.Run) -> list[Person]:
 
 
 def _over(run: rules.Run) -> bool:
-    return not _foes(run) or not _heroes(run)
+    """One side is out of it, or no player has anybody left to play."""
+    played = [p for p in run.scene.people if p.party and p.player]
+    return not _foes(run) or not _heroes(run) or (
+        bool(played) and all(map(run.tally.dead, played))
+    )
 
 
 # --- turns ----------------------------------------------------------------------
@@ -156,7 +161,11 @@ def _go_on(run: rules.Run, fight: dict, last: int) -> None:
     if _over(run):
         _end(run)
         return
-    run.outcome["fight"] = {"round": turn, "order": order, "now": order[at]}
+    run.outcome["fight"] = {
+        "round": turn, "order": order, "now": order[at],
+        # The pages and a restart know from this whom the table waits for.
+        "played": [p.id for p in run.scene.people if p.party and p.player],
+    }
 
 
 def _act(run: rules.Run, person: Person) -> None:
@@ -183,12 +192,22 @@ def _average(weapon: dict) -> float:
 def _leave(run: rules.Run, actor: Person) -> None:
     """The party runs. Every enemy who can gets one more blow."""
     for foe in _foes(run):
-        if _heroes(run):
+        # Whoever waits at the other place is not here to strike.
+        if foe.visible and _heroes(run):
             _act(run, foe)
     if not _heroes(run):
-        run.outcome["move_to"] = ""
+        _stay(run)
     run.end_turn(actor)
     _end(run)
+
+
+def _stay(run: rules.Run) -> None:
+    """Nobody got away, so nobody meets the people of the other place."""
+    outcome = run.outcome
+    outcome["move_to"] = ""
+    outcome["appears"] = [n for n in outcome["appears"] if run.scene.by_name(n).here]
+    met = {*outcome["appears"], *(entry[k] for entry in outcome["rolls"] for k in ("character", "target"))}
+    outcome["ids"] = {name: i for name, i in outcome["ids"].items() if name in met}
 
 
 def _end(run: rules.Run) -> None:

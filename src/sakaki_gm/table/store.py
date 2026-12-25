@@ -282,6 +282,14 @@ def put_fight(db, fight: dict | None) -> None:
         db.execute("INSERT INTO table_fight (id, data) VALUES (1, ?)", (json.dumps(fight),))
 
 
+def no_fight(db) -> None:
+    """The fight is over, and with it whoever of the party had given up."""
+    put_fight(db, None)
+    for person in load_scene(db).people:
+        if person.party and person.state.get("surrendered"):
+            put_state(db, person.id, {k: v for k, v in person.state.items() if k != "surrendered"})
+
+
 def set_condition(db, character_id: int, name: str, on: bool = True) -> None:
     """The GM's own hand: it lasts until the GM or a spell ends it."""
     if name not in CONDITIONS:
@@ -627,6 +635,10 @@ def load_scene(db) -> Scene:
             lurks=bool(home and home["hidden"]),
         ))
     _tell_apart(db, people)
+    fight = _fight_now(db, people)
+    for person in people:
+        # An ally may have a player as well; the fight remembers who does.
+        person.player |= person.party and person.id in (fight or {}).get("played", ())
     recap = db.execute("SELECT text FROM table_recap WHERE id=1").fetchone()
     world = world_value(db, "prompt", "")
     open_facts = db.execute(
@@ -661,7 +673,7 @@ def load_scene(db) -> Scene:
         lines=public_lines(db, limit=STORY_LINES),
         told_here=_told_here(db),
         spell_names=spell_names,
-        fight=_fight_now(db, people),
+        fight=fight,
     )
 
 
