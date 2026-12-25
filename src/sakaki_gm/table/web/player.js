@@ -470,7 +470,7 @@ function page() {
       select.prepend(option);
     }
     select.value = known ? wanted : ask || !state.mine.length ? "" : key(state.mine[0]);
-    if (known) memory.set("who", wanted);
+    if (known || ask) memory.set("who", wanted);
     drawAsk();
   }
 
@@ -516,6 +516,7 @@ function page() {
   function write(text) {
     field.value = text;
     memory.set("draft", text);
+    if (!text && !chosen()) choose("");
     grow();
     drawAct();
   }
@@ -553,7 +554,7 @@ function page() {
         || whyNot({ state, online, sending, slow, length: squeeze(text).length, me })) return;
     // The same text after a lost answer keeps its request, so it can never count twice.
     const last = memory.get("sent");
-    const again = last && !last.accepted && last.text === text && last.character === me.id;
+    const again = last && !last.accepted && last.text === text && last.character === me.id && last.who === me.name;
     const sent = again ? last : {
       request: Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, "0")).join(""),
       character: me.id, who: me.name, text, after: newestId(state.log),

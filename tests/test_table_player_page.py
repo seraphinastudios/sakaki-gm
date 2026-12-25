@@ -706,6 +706,39 @@ def test_a_text_waits_for_a_choice_when_its_character_is_gone(tmp_path):
     }
 
 
+def test_a_refused_text_keeps_asking_when_its_character_is_gone(tmp_path):
+    seen = browse(tmp_path, """
+      const [tess, wren] = server.state.mine;
+      const change = async (more) => {
+        Object.assign(server.state, more);
+        server.send("changed", {});
+        await later(100);
+      };
+      const now = () => [$("who").value, $("send").disabled, $("text").value];
+      write("I stab");
+      $("send").click();
+      await later(100);
+      const order = [{id: 1, name: "Tess", now: false}, {id: 5, name: "Wren", now: true}];
+      await change({fight: {round: 1, order}});
+      results.passed = now();
+      await change({mine: [wren]});
+      server.send("refused", {text: "No."});
+      results.refused = now();
+      await change({mine: [wren, {...tess, id: 7, name: "Odo"}]});
+      results.changed = now();
+      server.answer = async () => { await later(200); return {}; };
+      await change({mine: [tess, wren], fight: null});
+      $("send").click();
+      await change({mine: [wren]});
+      await later(300);
+      results.sent = now();
+    """, before="""
+      server.state.mine.push({...server.state.mine[0], id: 5, name: "Wren"});
+    """)
+    assert seen == {"passed": ["5 Wren", True, ""], "refused": ["", True, "I stab"],
+                    "changed": ["", True, "I stab"], "sent": ["5 Wren", True, ""]}
+
+
 def test_a_stream_that_died_in_silence_is_replaced(tmp_path):
     seen = browse(tmp_path, """
       server.send = () => {};
