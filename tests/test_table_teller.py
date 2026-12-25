@@ -1,0 +1,176 @@
+"""The model client against a real local streaming server."""
+import json
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import openai
+import pytest
+
+from sakaki_gm.table.prompts import InvalidAnswer
+from sakaki_gm.table.teller import (
+    Model, NoAnswer, Teller, _whole_sentences, _without_thinking,
+)
+
+
+@pytest.fixture
+def server():
+    """Each model name maps to a list of replies, used in order."""
+    replies, asked = {}, []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            asked.append(body)
+            queue = replies[body["model"]]
+            reply = queue.pop(0) if len(queue) > 1 else queue[0]
+            if isinstance(reply, int):
+                self.send_response(reply)
+                self.end_headers()
+                return
+            if reply == "silent":
+                time.sleep(1)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("x-litellm-model-id", f"machine-of-{body['model']}")
+            self.end_headers()
+            for piece in reply:
+                if piece == "break":
+                    return
+                if piece == "stall":
+                    time.sleep(1)
+                    return
+                finish = piece if piece in ("stop", "length") else None
+                chunk = {"id": "1", "object": "chat.completion.chunk", "created": 1, "model": "m",
+                         "choices": [{"index": 0, "finish_reason": finish,
+                                      "delta": {} if finish else {"content": piece}}]}
+                self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+                self.wfile.flush()
+            self.wfile.write(b"data: [DONE]\n\n")
+
+        def log_message(self, *_args):
+            pass
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    settings = {"base_url": f"http://127.0.0.1:{httpd.server_port}/v1", "api_key": "k"}
+    yield replies, asked, settings
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def teller(settings, **options):
+    return Teller(settings, [Model("first"), Model("second", {"reasoning_effort": "none"})],
+                  first_words=0.3, **options)
+
+
+def hear(talker, messages=({"role": "user", "content": "go"},)):
+    heard = []
+    answer = talker.tell(list(messages), heard.append, lambda: heard.append(None))
+    return answer, heard
+
+
+def test_text_streams_and_names_its_machine(server):
+    replies, asked, settings = server
+    replies["first"] = [["The mill ", "stands.", "stop"]]
+    answer, heard = hear(teller(settings))
+    assert (answer.value, answer.machine) == ("The mill stands.", "machine-of-first")
+    assert heard == ["The mill ", "stands."]
+    assert "reasoning_effort" not in asked[0]
+
+
+@pytest.mark.parametrize("bad", ["silent", 503, 429])
+def test_silence_or_refusal_moves_to_the_next_model(server, bad):
+    replies, asked, settings = server
+    replies.update(first=[bad], second=[["Yes.", "stop"]])
+    answer, heard = hear(teller(settings))
+    assert answer.model == "second" and heard == ["Yes."]
+    assert [body["model"] for body in asked] == ["first", "second"]
+    assert asked[1]["reasoning_effort"] == "none"
+
+
+@pytest.mark.parametrize("end", ["break", "stall"])
+def test_a_story_that_breaks_off_is_withdrawn(server, end):
+    replies, _asked, settings = server
+    replies.update(first=[["Half", end]], second=[["Whole.", "stop"]])
+    answer, heard = hear(teller(settings))
+    assert heard == ["Half", None, "Whole."] and answer.value == "Whole."
+
+
+def test_after_a_switch_it_stays_for_a_while(server):
+    replies, asked, settings = server
+    replies.update(first=[503], second=[["Yes.", "stop"]])
+    now = [0.0]
+    talker = teller(settings, clock=lambda: now[0])
+    hear(talker), hear(talker)
+    now[0] = 301
+    hear(talker)
+    assert [b["model"] for b in asked] == ["first", "second", "second", "first", "second"]
+
+
+def test_two_slow_starts_in_a_row_switch_but_one_does_not(server):
+    replies, asked, settings = server
+    replies.update(first=[["A.", "stop"]], second=[["B.", "stop"]])
+    now, step = [0.0], [0.0]
+
+    def clock():
+        now[0] += step[0]
+        return now[0]
+
+    talker = teller(settings, clock=clock)
+    for step[0] in (11, 0, 11, 11, 0):
+        hear(talker)
+    assert [b["model"] for b in asked] == ["first"] * 4 + ["second"]
+
+
+def test_no_model_left(server):
+    replies, _asked, settings = server
+    replies.update(first=[503], second=[["stop"]])
+    with pytest.raises(NoAnswer, match="second said nothing"):
+        hear(teller(settings))
+
+
+def test_a_wrong_key_is_not_hidden_by_the_next_model(server):
+    replies, asked, settings = server
+    replies.update(first=[401], second=[["Yes.", "stop"]])
+    with pytest.raises(openai.AuthenticationError):
+        hear(teller(settings))
+    assert len(asked) == 1
+
+
+def _read(raw):
+    if "ok" not in raw:
+        raise InvalidAnswer('"ok" is missing.')
+    return raw["ok"]
+
+
+def test_broken_json_gets_one_more_try_with_the_reason(server):
+    replies, asked, settings = server
+    replies["first"] = [['{"no": 1}', "stop"], ['{"ok": 2}', "stop"]]
+    answer = teller(settings).ask_json([{"role": "user", "content": "go"}], {"type": "object"}, _read)
+    assert answer.value == 2
+    assert '"ok" is missing.' in asked[1]["messages"][-1]["content"]
+    assert asked[0]["response_format"]["json_schema"]["strict"] is True
+
+
+def test_twice_broken_json_goes_to_the_next_model(server):
+    replies, asked, settings = server
+    replies.update(first=[['{"cut', "length"]], second=[['{"ok": 3}', "stop"]])
+    answer = teller(settings).ask_json([{"role": "user", "content": "go"}], {"type": "object"}, _read)
+    assert (answer.value, answer.model, len(asked)) == (3, "second", 3)
+
+
+def test_thinking_is_never_shown(server):
+    replies, _asked, settings = server
+    replies["first"] = [["<thi", "nk>the secret", "</think>", "Hello.", "stop"]]
+    answer, heard = hear(teller(settings))
+    assert answer.value == "Hello." and heard == ["Hello."]
+    assert _without_thinking("<think>never closed") == ""
+
+
+def test_an_answer_that_ran_out_of_room_ends_with_a_sentence(server):
+    replies, _asked, settings = server
+    replies["first"] = [["He nods. She tur", "length"]]
+    assert hear(teller(settings))[0].value == "He nods."
+    assert _whole_sentences("no end at all") == "no end at all"

@@ -74,6 +74,11 @@ Use **Backup** in the campaign header to create a timestamped SQLite snapshot of
 
 The **Geography** tab is a query view over objects classified with geographic kinds such as region, settlement, area, or point. Objects remain part of a shared object graph and may have other relationships; the geography view does not constrain them to map-only links or grid/hex geometry. Entering a container through a `contains` relationship also offers an inferred exit to its parent when both objects are navigable; it is labeled as inferred rather than treated as a recorded route. Contained items do not automatically become navigable exits.
 
+## Web table (in progress)
+
+A browser table for several players is being built. See the [design](docs/web-table.md)
+and the [turn engine](docs/turn-engine.md), which has no page yet.
+
 ## Model
 
 Settings has one preset, `openai_compatible`, for a local server such as Ollama or a LiteLLM gateway. It starts at `http://127.0.0.1:11434/v1`. A key is optional.
