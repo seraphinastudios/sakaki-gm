@@ -157,11 +157,12 @@ class Table:
             copy.close()
 
     def at_stop(self, work) -> None:
-        """Call ``work()`` when the table stops, while the campaign is still open."""
+        """Call ``work()`` once when the table stops. It must not use ``call``."""
         self._at_stop.append(work)
 
     def stop(self) -> None:
-        for work in self._at_stop:
+        works, self._at_stop = self._at_stop, []
+        for work in works:
             try:
                 work()
             except Exception:  # noqa: BLE001 - the others still have to end
@@ -360,13 +361,24 @@ class Table:
         def run(engine):
             try:
                 work(engine)
-                # Numbers of people who are undone are given out again.
-                self.seats.keep_characters(
-                    {row["id"] for row in engine.db.execute("SELECT id FROM characters")})
-            finally:
+                self._forget_undone_people(engine)
+            except BaseException:
                 self._after_turn(engine)
+                if self._waiting:
+                    self._try_again_later()
+                raise
+            self._after_turn(engine)
 
         self.call(run)
+
+    def _forget_undone_people(self, engine) -> None:
+        """Their numbers are given out again, and must not reach the old player."""
+        try:
+            self.seats.keep_characters(
+                {row["id"] for row in engine.db.execute("SELECT id FROM characters")})
+        except (OSError, sqlite3.Error):
+            # The change itself is done. The seats can be set by hand.
+            traceback.print_exc()
 
     def _look_for_waiting_turn(self, engine) -> None:
         row = engine.pending()

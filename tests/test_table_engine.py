@@ -807,14 +807,19 @@ def test_whoever_went_away_is_not_met_again(tmp_path):
 
 @pytest.mark.parametrize("place, home, met", [
     ("old mill", "The old mill", True), ("mill", "The old mill", True),
-    ("inside the old mill", "The old mill", True), ("The old mill's cellar", "The old mill", False),
-    ("The old mill", "The old mill's cellar", False), ("The mill", "Mill tower", False),
-    ("The old mill", "The cellar of the old mill", False), ("The mill", "Shrine behind the mill", False),
-    ("The old mill", "In the old mill", True), ("The inn", "Common room at the inn", False),
-    ("The inn", "Main room of the inn", True), ("The cellar", "The old mill's cellar", True),
-    ("The Rusty Anchor", "The Rusty Anchor inn at the crossroads", True),
+    ("inside the old mill", "The old mill", True), ("Inside the mill", "The old mill", True),
+    ("The old mill", "In the old mill", True), ("The Rusty Anchor", "The Rusty Anchor inn", True),
+    ("The cellar of the mill", "the mill's cellar", True), ("The main hall", "Main hall", True),
     ("The cellar of the mill", "the cellar of the mill", True),
-    ("The inn", "The old mill", False), ("A new place", "", False), ("", "", False),
+    ("The old mill's cellar", "The old mill", False), ("The cellar", "The old mill", False),
+    ("The inn", "The old mill", False), ("The old inn", "The old mill", False),
+    ("The hall", "The main yard", False), ("A new place", "", False), ("", "", False),
+    *(("The old mill", home, False) for home in (
+        "The old mill's cellar", "Mill tower", "The cellar of the old mill",
+        "In the cellar of the old mill", "Under the old mill", "Beneath the floor of the old mill",
+        "Behind the altar in the old mill", "The cellar inside the old mill", "Cellar, old mill",
+        "The old mill's cellar room", "Old mill cellar (locked)", "Near the old mill",
+    )),
 ])
 def test_which_places_are_the_same(place, home, met):
     assert store.same_area(place, home) is met

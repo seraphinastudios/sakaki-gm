@@ -696,9 +696,32 @@ def test_parts_end_with_the_table(tmp_path):
     _db, path, _ids = campaign(tmp_path)
     table, seen = Table(path, Script([])), []
     table.at_stop(lambda: 1 / 0)
-    table.at_stop(lambda: seen.append(table.call(lambda engine: engine.pending())))
+    table.at_stop(lambda: seen.append("ended"))
     table.stop()
-    assert seen == [None]
+    table.stop()
+    assert seen == ["ended"]
+
+
+def test_a_change_that_fails_leaves_no_turn_behind(play, monkeypatch):
+    table, ids, _gm, player = play(
+        Script([verdict()], [NoAnswer("off"), "Told.", "Told again."]), retry_after=(0.3,) * 9)
+    page, _ = player("Zoey", ids.tess)
+    act(page, ids.tess)
+    wait_for(lambda: table.status == "waiting")
+    hurry(table)
+    other = locked(table.campaign, "IMMEDIATE")
+    with pytest.raises(sqlite3.OperationalError):
+        table.drop()
+    other.rollback()
+    ready(table)
+
+    def full(_existing):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(table.seats, "keep_characters", full)
+    table.retell()
+    ready(table)
+    assert table.read(store.load_scene).lines[-1]["message"] == "Told again."
 
 
 def locked(path, how):
