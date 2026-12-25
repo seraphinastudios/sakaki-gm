@@ -943,6 +943,14 @@ NO_POTION = {"name": "none", "drinker": "none"}
     ("I pour the vial of acid on the lock.", ["other"], False),
     ("I give Bram the healing potion.", ["other"], True),
     ("I quickly drink the potion.", ["other"], True),
+    ("Should I drink the healing potion, Bram?", ["other"], False),
+    ("I give Bram the healing potion so he can carry it.", ["other"], False),
+    ("Bram can't drink by himself, so I pour my healing potion into his mouth.", ["other"], True),
+    ("Not knowing how to stop the bleeding, I give Bram my healing potion.", ["other"], True),
+    ("I hold Bram's head and pour my healing potion into his mouth.", ["other"], True),
+    ("I toss the flask of ale aside and drink my healing potion.", ["other"], True),
+    ("I drink my healing potion. Is Bram all right?", ["other"], True),
+    ("I down my healing potion.", ["other"], True),
 ])
 def test_a_potion_is_only_drunk_by_drinking(tmp_path, action, involves, drunk):
     db, _path, ids = campaign(tmp_path)
@@ -956,6 +964,9 @@ def test_nobody_drinks_against_their_word(tmp_path):
     give(db, ids.tess, ("Potion of Healing", 1))
     raw = verdict(potion={"name": "Potion of Healing", "drinker": "Tess"})
     assert read(db, raw, "I do not drink the potion yet.")["potion"] is None
+    for action in ("Bram can't drink by himself, so I pour the potion into his mouth.",
+                   "Not knowing how to stop the bleeding, I give Bram my potion."):
+        assert read(db, raw, action)["potion"]
 
 
 @pytest.mark.parametrize("action, rest", [
@@ -969,6 +980,11 @@ def test_nobody_drinks_against_their_word(tmp_path):
     ("We bar the door and go to sleep.", "long"),
     ("After the battle, let's take a short rest.", "short"),
     ("I wait until dark, then make camp.", "long"),
+    ("I watch the innkeeper lock up and go to bed.", ""),
+    ("The party takes a long rest.", "long"),
+    ("We bandage our wounds and take a short rest.", "short"),
+    ("We cannot go any further so we make camp.", "long"),
+    ("I'm tired, time to go to bed.", "long"),
 ])
 def test_only_the_partys_own_rest_counts(tmp_path, action, rest):
     db, _path, _ids = campaign(tmp_path)
@@ -1009,6 +1025,7 @@ def test_everyday_words_are_no_spells(tmp_path, action, known):
 @pytest.mark.parametrize("action, cast", [
     ("I cast fear.", "Fear"), ("I cast a mighty web over them.", "Web"),
     ("I speak the words and cast my spell: aid!", "Aid"),
+    ("I cast at them a terrible Web!", "Web"),
 ])
 def test_everyday_words_can_still_be_spells(tmp_path, action, cast):
     db, _path, ids = campaign(tmp_path)
@@ -1033,6 +1050,9 @@ def test_a_named_spell_is_not_swapped_for_healing(tmp_path, name, action):
     ("I drop my weapon and draw my dagger.", False),
     ("I surrender and raise my hands.", True), ("I surrender, please don't hit me!", True),
     ("We lay down our arms.", True), ("I quickly give up.", True),
+    ("Before he can strike again, I surrender.", True), ("I surrender my sword to Snikket.", True),
+    ("When Snikket raises his blade I surrender.", True), ("Before I surrender, I spit at him.", False),
+    ("I give in to my anger and stab Snikket.", False), ("I yield no ground.", False),
 ])
 def test_who_gives_up(tmp_path, action, yields):
     db, _path, ids = campaign(tmp_path)
@@ -1106,6 +1126,8 @@ def test_a_blow_at_the_dead_goblin_meets_the_living_one(tmp_path):
     ("I grab a chair and smash it over Snikket's head.", "Snikket", "attack"),
     ("I grab a bottle and throw it at Snikket.", "Snikket", "attack"),
     ("I throw Snikket to the ground.", "Snikket", "skill"),
+    ("I throw sand at Snikket's eyes.", "Snikket", "skill"),
+    ("I throw myself at Snikket and tackle him to the ground.", "Snikket", "skill"),
     ("I grab Bram and drag him behind the altar.", "Bram", "skill"),
 ])
 def test_wrestling_and_real_blows(tmp_path, action, target, kind):
@@ -1210,3 +1232,56 @@ def test_a_spell_outlives_a_deleted_caster(tmp_path):
     tally = rules.Tally(store.load_scene(db).people)
     tally.apply({"who": ids.bram, "do": "cure", "names": ["blessed"]})
     assert tally.touched == {ids.bram} and tally.state[ids.bram]["conditions"] == []
+
+
+def test_the_story_is_told_that_somebody_was_passed_over(tmp_path):
+    game, db, ids, _seen = brawl(tmp_path, [verdict(checks=[attack()])], 2, 15, 5, 1, 2)
+    game.take_turn(ids.tess, {ids.tess}, "I stab Snikket.")
+    game.skip_turn()
+    assert "Not acting in this part: Tess, Bram." in game.teller.told[1]
+
+
+def test_the_fallen_and_the_hidden_do_not_stand_and_wait(tmp_path):
+    game, db, ids, _seen = brawl(tmp_path, [verdict(checks=[attack(target="Goblin")])], 19, 4,
+                                 goblins=3)
+    first, second = [p for p in store.load_scene(db).people if p.sheet_name == "Goblin"]
+    store.set_present(db, ids.snikket, visible=False)
+    with db:
+        store.put_fight(db, {"round": 1, "now": ids.tess,
+                             "order": [ids.tess, ids.bram, ids.snikket, first.id, second.id]})
+    game.take_turn(ids.tess, {ids.tess}, "I stab the goblin.")
+    told = game.teller.told[0]
+    assert "Goblin falls." in told and "Not acting in this part: Bram, Goblin 2." in told
+    assert "Snikket" not in told
+
+
+def test_a_corpse_is_not_its_living_namesake(tmp_path):
+    db, _path, ids = campaign(tmp_path)
+    for hp in (0, 5):
+        guard = create_character(db, "Guard", {"hp_current": hp, "hp_max": 5}, "npc")
+        store.set_present(db, guard)
+    raw = verdict(checks=[attack(target="Guard")])
+    for action in ("I stab the dead guard to make sure.", "I stab the guard."):
+        assert read(db, raw, action)["checks"][0]["target"] == "Guard"
+
+
+@pytest.mark.parametrize("action", [
+    "I hurl a bolt of fire at Snikket.", "I attack Snikket with my magic.",
+])
+def test_magic_in_other_words_is_still_magic(tmp_path, action):
+    db, _path, ids = campaign(tmp_path)
+    caster(db, ids.tess, "Fire Bolt")
+    store.set_present(db, ids.snikket)
+    raw = spell("Fire Bolt", "Snikket", checks=[attack()])
+    assert read(db, raw, action)["spell"]["name"] == "Fire Bolt"
+
+
+def test_an_ally_without_a_seat_any_more_acts_alone(tmp_path):
+    game, db, ids, _seen = brawl(tmp_path, [verdict()], 2, 1, 2)
+    with db:
+        db.execute("UPDATE characters SET campaign_role='ally' WHERE id=?", (ids.bram,))
+        store.put_fight(db, {"round": 1, "order": [ids.tess, ids.bram, ids.snikket], "now": ids.tess,
+                             "played": [ids.tess, ids.bram]})
+    game.played = {ids.tess}
+    game.take_turn(ids.tess, {ids.tess}, "I look around.")
+    assert order(db)[0] == "Tess*" and store.load_scene(db).fight["played"] == [ids.tess]

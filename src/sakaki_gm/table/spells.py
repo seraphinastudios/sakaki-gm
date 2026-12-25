@@ -174,7 +174,7 @@ def level_of(data: dict) -> int:
     match = re.search(r"\d+", str(data.get("level") or ""))
     if match:
         return max(1, min(20, int(match[0])))
-    numbers = re.findall(r"\d+", str(data.get("class") or data.get("char_class") or ""))
+    numbers = re.findall(r"\b\d+\b", str(data.get("class") or data.get("char_class") or ""))
     return max(1, min(20, sum(map(int, numbers))))
 
 

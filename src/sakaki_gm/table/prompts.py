@@ -58,6 +58,7 @@ _NOT = r"(?:not|never|cannot|without|\w+n['’]t)"
 _NOT_DRUNK = re.compile(
     rf"\b{_NOT}\s+(?:\w+\s+)?(?:{'|'.join(sorted(_DRINKING | _PERHAPS_DRINKING))})\b|"
     r"\b(?:how|whether|when) to\b", re.IGNORECASE)
+_DOWNED = re.compile(r"\bI (?:quickly )?down (?:my|the|a)\b", re.IGNORECASE)
 _KEPT = re.compile(r"\b(?:carry|carries|keep|keeps|hold|holds|later)\b", re.IGNORECASE)
 _OTHER_DRINK = re.compile(
     r"\b(?:potion|elixir|draught|vial|flask) of (?!(?:\w+ )?healing\b)\w", re.IGNORECASE)
@@ -375,11 +376,9 @@ def _read_potion(raw: dict, scene: Scene, actor: Person, controls: set[str], act
     carried = [(p, potion) for p in carriers for potion in healing_potions(p)]
     said = set(_words(action))
     named = field.get("name", "none") not in ("none", "")
-    drinking = bool(said & _POTION_WORDS) and not _OTHER_DRINK.search(action) and (
-        bool(said & _DRINKING) or bool(
-            said & _PERHAPS_DRINKING and said & {"heal", "healing"} and not _KEPT.search(action))
-    ) and "?" not in action and not _only_words(involves)
-    if not carried or _NOT_DRUNK.search(action) or not (drinking or (named and said & (_POTION_WORDS | {"heal", "healing"}))):
+    refused, drinking = _drinks(action)
+    drinking = drinking and not _only_words(involves)
+    if not carried or refused or not (drinking or (named and said & (_POTION_WORDS | {"heal", "healing"}))):
         return None
     holder, potion = next(
         ((p, potion) for p, potion in carried if potion["name"] == field.get("name")), carried[0]
@@ -398,6 +397,35 @@ def _read_potion(raw: dict, scene: Scene, actor: Person, controls: set[str], act
     return {**potion, "holder": holder.name, "drinker": drinker.name}
 
 
+def _clauses(action: str) -> list[tuple[str, bool]]:
+    """The parts of what a player wrote, and whether each belongs to a question."""
+    return [
+        (clause, sentence.endswith("?"))
+        for sentence in re.findall(r"[^.;!?]+[.;!?]?", action)
+        for clause in re.split(r"[,:.;!?]|\b(?:so|then|but)\b", sentence) if clause.strip()
+    ]
+
+
+def _drinks(action: str) -> tuple[bool, bool]:
+    """Whether the player says that nobody drinks, and that somebody clearly does."""
+    against = willing = clear = False
+    for clause, question in _clauses(action):
+        said = set(_words(clause))
+        surely = bool(said & _DRINKING) or bool(_DOWNED.search(clause))
+        if not (surely or said & _PERHAPS_DRINKING):
+            continue
+        if _NOT_DRUNK.search(clause):
+            against = True
+            continue
+        willing = True
+        healing = bool(said & {"heal", "healing"})
+        if question or not said & _POTION_WORDS or (_OTHER_DRINK.search(clause) and not healing):
+            continue
+        given = re.search(rf"\b(?:{'|'.join(_PERHAPS_DRINKING)})\b(.*)", action, re.IGNORECASE)
+        clear |= surely or (healing and not (given and _KEPT.search(given[1])))
+    return against and not willing, clear
+
+
 _CASTING = re.compile(r"\b(?:cast|casts|casting)\b", re.IGNORECASE)
 _HEALING = re.compile(r"\b(?:heals?|healing|cures?|mends?)\b", re.IGNORECASE)
 _ONLY_WORDS = frozenset({"talk", "look", "search"})
@@ -411,7 +439,7 @@ def _only_words(involves: list) -> bool:
 
 def _means_the_spell(name: str, action: str) -> bool:
     """Fear, Web, Aid and the like are everyday words as well."""
-    return " " in name or bool(re.search(
+    return " " in name or bool(re.search(rf"[\w,] {re.escape(name)}\b", action)) or bool(re.search(
         rf"\bspell\b|\bcast(?:s|ing)?\s+(?:(?!{_CAST_AWAY}\b)[\w'’-]+\s+){{0,3}}{re.escape(name)}\b",
         action, re.IGNORECASE))
 
@@ -435,7 +463,8 @@ def _read_spell(raw: dict, scene: Scene, actor: Person, controls: set[str], acti
         named = [n for n in named if n == chosen or _means_the_spell(n, action)]
     mine = [name for name in named if name in known]
     # The referee likes to add a spell to a plain blow with a weapon.
-    blow = bool(_BLOW.search(action)) and any(
+    magic = {"magic", "spell", "conjure", *(_words(chosen))} & set(_words(action))
+    blow = bool(_BLOW.search(action)) and not magic and any(
         check.get("kind") == "attack" and check.get("weapon") in person.weapons
         for check in _loose(raw, "checks")
         for person in casters if person.name == check.get("character")
@@ -495,7 +524,7 @@ def _spell_targets(field: dict, name: str, level: int, scene: Scene, caster: Per
     named = find_spell_names_in_text(action, [p.name for p in scene.people])
     harmful = spells.harms(name)
     if harmful:
-        listed, named = ([_standing(scene, n) for n in names] for names in (listed, named))
+        listed, named = ([_standing(scene, n, action) for n in names] for names in (listed, named))
 
     def fits(person: Person) -> bool:
         if harmful:
@@ -539,13 +568,13 @@ _SHORT_REST = re.compile(
 
 # What may stand between "we" and what we do.
 _ON_THE_WAY = frozenset("""
-    all both now then finally just simply want wish would like will ll d re m am are is going to
+    all both now then finally just simply want wish would like will ll d re m am are is going to time
     decide try need should can may must also quickly quietly together once more again stop here
-    there settle in lie take have make
+    there settle in lie take takes have has make makes
 """.split())
 _WE = re.compile(r"\b(?:i|we|us|let['’]s|party|everybody|everyone)\b", re.IGNORECASE)
 _NOT_NOW = re.compile(
-    rf"\b(?:{_NOT}|until|till|while|when|before|if|unless|whether|than|instead of)\b",
+    rf"\b(?:{_NOT}|until|till|while|when|before|if|unless|whether|than|instead of|watch|see|hear|tell|ask)\b",
     re.IGNORECASE)
 
 
@@ -556,13 +585,14 @@ def _is_done(found: re.Match | None, action: str) -> bool:
     """
     if found is None:
         return False
-    before = re.split(r"[,.;:!?]|\bthen\b", action[: found.start()])[-1]
+    before = re.split(r"[,.;:!?]|\b(?:then|so)\b", action[: found.start()])[-1]
     if _NOT_NOW.search(before):
         return False
     we = list(_WE.finditer(before))
     between = _words(before[we[-1].end():] if we else before)
-    return (not we and len(between) < 2) or (bool(we) and (
-        _ON_THE_WAY.issuperset(between) or between[-1] == "and"))
+    while between and between[-1] in _ON_THE_WAY:
+        between.pop()
+    return not between or (bool(we) and between[-1] == "and")
 
 
 def _read_rest(involves: list, action: str) -> str:
@@ -591,16 +621,24 @@ _NO_REST_SAID = re.compile(
     rf"\b{_NOT}\s+(?:\w+\s+){{0,3}}(?:rest|sleep|camp|nap|break|breather)\b", re.IGNORECASE)
 
 
+_ARMS = re.compile(
+    r"\s+(?:my|our) (?:\w+ )?(?:weapons?|arms|swords?|blades?|daggers?|axe|bow|mace|staff|spear)\b",
+    re.IGNORECASE)
+
+
 def _read_yielding(action: str) -> bool:
     """Whether the player gives up, and does not swear never to."""
     for found in _YIELDING.finditer(action):
-        sentence = re.split(r"[.;!\n]", action[: found.start()])[-1]
+        before = re.split(r"[,.:;!?\n]", action[: found.start()])[-1]
+        after = action[found.end():]
         rest = re.split(r"(?<=[.;!?\n])", action[found.start():])[0]
         if not (
             re.search(rf"\b{_NOT}\b", found[0], re.IGNORECASE)
-            or re.search(r"\b(?:if|whether|unless|when|before|would|should)\b", sentence, re.IGNORECASE)
+            or re.search(r"\b(?:if|whether|unless|would|should)\b|\b(?:when|before|until)\s*$",
+                         before, re.IGNORECASE)
             or "?" in rest or _SWAPS.search(rest)
-            or re.match(r"\s+(?:on|trying|my|the|\w+ing)\b", action[found.end():], re.IGNORECASE)
+            or (re.match(r"\s+(?:on|trying|no|nothing|my|our|the|to (?:my|the)|\w+ing)\b",
+                         after, re.IGNORECASE) and not _ARMS.match(after))
         ):
             return True
     return False
@@ -694,7 +732,7 @@ def read_verdict(
     wrestling = checks != given
     for check in checks:
         if check.get("kind") == "attack" or check.get("inflicts", "none") != "none":
-            check["target"] = _standing(scene, check.get("target"))
+            check["target"] = _standing(scene, check.get("target"), action)
     attacks = [c for c in checks if c.get("kind") == "attack"]
     if attacks and "attack" not in involves:
         raise InvalidAnswer(
@@ -918,17 +956,21 @@ _WRESTLING = {
 }
 _BLOW = re.compile(
     r"\b(?:stab|slash|swing|hit|strike|shoot|attack|punch|kick|cut|kill|smash|bash|whip|clobber|"
-    r"beat|pound|bite|headbutt|(?:throw|hurl|toss|fling)\b.*\bat)\b", re.IGNORECASE)
+    r"beat|pound|bite|headbutt)\b", re.IGNORECASE)
+_THROW = re.compile(
+    r"\b(?:throw|hurl|toss|fling)\b(?! (?:my|him|her|them)self\b).*\bat\b", re.IGNORECASE)
 
 
-def _standing(scene: Scene, name: str | None) -> str | None:
+def _standing(scene: Scene, name: str | None, action: str) -> str | None:
     """The goblin who still stands, when the referee names the dead one."""
     person = scene.by_name(name)
-    if person is None or person.party or not person.down:
+    if person is None or person.party or not person.down or re.search(
+        r"\b(?:dead|corpse|body)\b", action, re.IGNORECASE
+    ):
         return name
     return next((
         p.name for p in scene.visible
-        if not p.party and not p.down and p.sheet_name.casefold() == person.sheet_name.casefold()
+        if p.hostile and not p.down and p.sheet_name.casefold() == person.sheet_name.casefold()
     ), name)
 
 
@@ -936,6 +978,7 @@ def _no_blow(check: dict, person: Person, action: str) -> dict:
     """Shoving and grabbing are checks, also when the referee calls them an attack."""
     if (
         check.get("kind") != "attack" or _BLOW.search(action)
+        or (_THROW.search(action) and not _WRESTLING["blinded"].search(action))
         or _names_a_weapon([person], action)
         or not any(s["name"] == "Athletics" and s["ability"] for s in person.skills)
     ):
@@ -1209,15 +1252,19 @@ def what_happened(outcome: dict, facts: list[str]) -> list[str]:
     return lines
 
 
-def _who_waits(scene: Scene, actor: Person, outcome: dict) -> list[str]:
+def _who_waits(scene: Scene, actor: Person, action: str, outcome: dict) -> list[str]:
     """In a fight, models like to let everybody strike. Name those who did not."""
     if not outcome.get("fight"):
         return []
-    acted = {actor.name, *(roll["character"] for roll in outcome["rolls"])}
+    acted = {roll["character"] for roll in outcome["rolls"]}
+    if action:
+        acted.add(actor.name)  # the GM passed over somebody without one
     fighting = [scene.by_id(person_id) for person_id in outcome["fight"]["order"]]
+    tally = replay(scene, outcome)
     idle = [
         p.name for p in fighting
-        if p is not None and p.name not in acted and not p.down
+        if p is not None and p.name not in acted and not tally.down(p)
+        and (p.visible or p.name in outcome["appears"])
     ]
     if not idle:
         return []
@@ -1237,7 +1284,7 @@ def story_messages(
         system += "\nTHE WORLD\n" + _cut(scene.world_public, 3000)
     background = _dump(_public_scene(scene, actor, outcome, place))
     happened = "\n".join(
-        f"- {line}" for line in what_happened(outcome, facts) + _who_waits(scene, actor, outcome))
+        f"- {line}" for line in what_happened(outcome, facts) + _who_waits(scene, actor, action, outcome))
 
     def build(lines: list[dict]) -> str:
         recap = f"EARLIER\n{_cut(scene.recap, 2500)}\n\n" if scene.recap else ""
