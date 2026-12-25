@@ -43,7 +43,7 @@ async function call(method, path, body) {
   const data = await answer.json().catch(() => ({}));
   if (!answer.ok) {
     const error = new Error(answer.status === 401
-      ? "Open the Game Master's link from the server again."
+      ? "Open the newest link the server printed."
       : data.error || "That did not work.");
     error.status = answer.status;
     error.changed = answer.status === 409 ? data.changed : undefined;
@@ -214,12 +214,14 @@ function field(spec, at) {
     input = el("textarea", { id, maxlength: spec.most || 8000 });
   } else {
     input = el("input", { id, type: spec.type || "text", maxlength: spec.most || 80,
-      min: spec.min, max: spec.max, autocomplete: "off", readonly: spec.readonly });
+      min: spec.min, max: spec.max, autocomplete: "off", readonly: spec.readonly, list: spec.suggest && `${id}-list` });
   }
   if (spec.value !== undefined && spec.value !== null) input.value = spec.value;
   if (spec.help) input.setAttribute("aria-describedby", `${id}-help`);
   const wrap = el("div", { class: spec.type === "number" ? "field small" : "field" },
     el("label", { for: id }, spec.label), input,
+    spec.suggest && el("datalist", { id: `${id}-list` },
+      spec.suggest.map((value) => el("option", { value }))),
     spec.help && el("span", { class: "quiet", id: `${id}-help` }, spec.help));
   return [wrap, () => {
     if (spec.type !== "number") return input.value;
@@ -454,8 +456,15 @@ const abilityFields = (scores) => ABILITIES.map(([name, label]) =>
     optional: !Number.isInteger(scores[name]) }));
 const abilities = (values) => Object.fromEntries(ABILITIES.map(([name]) => [name, values[name]]));
 
+/* Every place the page knows by name. Without secrets that is only what the players know. */
+function placeNames() {
+  const { places = [], people = [] } = state.secret || {};
+  return [...new Set([state.location, ...state.exits, ...places.map(({ name }) => name),
+    ...people.map(({ place: at }) => at)])].filter(Boolean).sort();
+}
+
 const waiting = (person) => [
-  { name: "place", label: "Waits at", value: person && person.place,
+  { name: "place", label: "Waits at", value: person && person.place, suggest: placeNames(),
     help: "The party meets them when it gets there." },
   { name: "lurks", label: "Out of sight there", type: "check", value: person && person.lurks }];
 
@@ -662,7 +671,7 @@ function drawSeats() {
 const travel = () => form({
   title: "Move the party", send: "location", button: "Move",
   fields: [
-    { name: "place", label: "Where to", value: state.location,
+    { name: "place", label: "Where to", value: state.location, suggest: placeNames(),
       help: state.exits.length ? `Known ways: ${state.exits.join(", ")}` : undefined },
     { name: "together", label: "Everybody who is here comes along", type: "check" }],
 });
