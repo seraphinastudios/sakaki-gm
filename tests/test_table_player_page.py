@@ -161,6 +161,10 @@ class FakeTable:
         turn = next(self.turns)
         dice = [f"{name}: DEX check (stealth) — d20 14 +5 = 19 — success",
                 f"Snikket: attack on {name} (scimitar) — d20 6 +4 = 10 — miss"]
+        if "fight" in text:
+            dice += [f"Initiative: {name} strikes first, then Snikket 16, Bram Holt 11",
+                     f"Bram Holt: Cure Wounds for {name} — 7 hit points back",
+                     f"{name}: death save — d20 20 — back up with 1 hit point"]
         time.sleep(12 if "slow" in text else self.pace * 10)
         self.tell(turn, dice)
         if "withdraw" in text or "waiting" in text:
@@ -188,8 +192,8 @@ class FakeTable:
                 self.scene = "/pictures/ab12"
             if "fight" in text:
                 self.fight = {"round": 2, "order": [
-                    {"id": 1, "name": "Tess Alder", "now": False}, {"id": 6, "name": "Snikket", "now": True},
-                    {"id": 4, "name": "Bram Holt", "now": False}, {"id": 5, "name": "Wren", "now": False},
+                    {"id": 1, "name": "Tess Alder", "now": False}, {"id": 6, "name": "Snikket", "now": False},
+                    {"id": 4, "name": "Bram Holt", "now": True}, {"id": 5, "name": "Wren", "now": False},
                 ]}
             self.set_status("paused" if "pause" in text else "ready")
         self.publish("changed", {})
@@ -328,6 +332,7 @@ def run(expression):
     node = program("node")
     code = (
         f"const p = require({json.dumps(str(WEB / 'player.js'))});"
+        "const tess = {id: 1, name: 'Tess'}, wren = {id: 5, name: 'Wren'};"
         "const line = (id, kind = 'story', text = 'x', who = 'GM') => ({id, kind, who, text});"
         "const many = (from, to) => Array.from({length: to - from + 1}, (_, i) => line(from + i));"
         "const play = (events, live = null) => events.reduce((l, [k, d]) => p.step(l, k, d), live);"
@@ -386,16 +391,44 @@ def test_the_engines_dice_lines_are_understood():
     from sakaki_gm.table.rules import dice_line
 
     roll = {"character": "Tess", "label": "STR check", "d20": 14, "bonus": -1, "total": 13,
-            "success": True, "weapon": "", "damage": 0, "damage_type": "", "critical": False, "kind": "ability"}
+            "success": True, "weapon": "", "damage": 0, "damage_type": "", "critical": False, "kind": "ability",
+            "target": "Snikket"}
     hit = {**roll, "label": "attack on Snikket (dagger)", "kind": "attack", "damage": 6,
            "damage_type": "piercing", "critical": True}
     check = run(f"p.readDice({json.dumps(dice_line(roll))})")
-    assert check == {"what": "Tess: STR check", "sum": "d20 14 -1", "total": "13",
-                     "result": "success", "won": True}
+    assert check.pop("what").startswith("Tess: STR check")
+    assert check == {"sum": "d20 14 -1", "total": "13", "result": "success", "won": True}
     attack = run(f"p.readDice({json.dumps(dice_line(hit))})")
     assert attack["result"] == "critical hit, 6 piercing damage"
     assert run(f"p.readDice({json.dumps(dice_line({**hit, 'success': False}))})")["won"] is False
     assert run("p.readDice('Something else')") is None
+
+
+@pytest.mark.parametrize(("line", "parts"), [
+    ("Tess: death save — d20 9 — failure", ("Tess: death save", "d20 9", "9", "failure", False)),
+    ("Tess: death save — d20 20 — back up with 1 hit point",
+     ("Tess: death save", "d20 20", "20", "back up with 1 hit point", True)),
+    ("Tess: attack on Bo (dagger) — d20 9 (9 and 14, disadvantage) +5 +2 (blessed) = 16 — hit, 4 damage",
+     ("Tess: attack on Bo (dagger)", "d20 9 (9 and 14, disadvantage) +5 +2 (blessed)", "16", "hit, 4 damage", True)),
+    ("Bo: DEX saving throw against Fireball — helpless — failure, 20 fire damage",
+     ("Bo: DEX saving throw against Fireball", "helpless", "", "failure, 20 fire damage", False)),
+    ("Bram: Cure Wounds for Tess — 7 hit points back", ("Bram: Cure Wounds for Tess", "", "", "7 hit points back", None)),
+])
+def test_dice_lines_of_fights_and_magic_are_understood(line, parts):
+    assert tuple(run(f"p.readDice({json.dumps(line)})")[key]
+                 for key in ("what", "sum", "total", "result", "won")) == parts
+
+
+def test_in_a_fight_only_the_one_whose_turn_it_is_can_act():
+    def why(me, now):
+        return run(f"p.whyNot({{online: true, length: 5, me: {me}, state: {{status: 'ready', mine: [tess, wren], "
+                   f"fight: {{round: 1, order: [{{...tess, now: {now} === 1}}, {{...wren, now: {now} === 5}}, "
+                   f"{{id: 4, name: 'Bram', now: {now} === 4}}]}}}}}})")
+
+    assert why("tess", 1) == ""
+    assert why("tess", 0) == ""
+    assert "Choose Wren" in why("tess", 5)
+    assert why("tess", 4) == "It is Bram’s turn. Tess has to wait. You can write ahead."
 
 
 def test_sending_waits_with_a_plain_reason():

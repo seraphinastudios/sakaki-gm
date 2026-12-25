@@ -47,16 +47,23 @@ function unfinished(state) {
   return live.story && last && squeeze(last.text) === squeeze(live.story) ? null : live;
 }
 
-/* "Tess: STR check — d20 14 +5 = 19 — success" in parts, or null for anything else. */
+/* "Tess: STR check — d20 14 +5 = 19 — success" in parts. A line without a die, such as
+   healing, has only ``what`` and ``result``. Null for a plain sentence. */
 function readDice(text) {
-  const parts = /^(.+?) — (d20 .+?) = (-?\d+) — (.+)$/s.exec(text);
-  if (!parts) return null;
-  const [, what, sum, total, result] = parts;
-  return { what, sum, total, result, won: /^(success|hit|critical hit)\b/.test(result) };
+  const roll = /^(.+?) — (d20 (\d+).*?|helpless)(?: = (-?\d+))? — (.+)$/s.exec(text);
+  if (roll) {
+    const [, what, sum, die, total, result] = roll;
+    return { what, sum, total: total ?? die ?? "", result, won: /^(success|hit|critical hit|back up)\b/.test(result) };
+  }
+  const note = /^(.+?) — (.+)$/s.exec(text);
+  return note && { what: note[1], sum: "", total: "", result: note[2], won: null };
 }
 
+/* Whose turn it is in a fight, or null when anybody may act. */
+const onTurn = (state) => state?.fight?.order?.find((one) => one.now) || null;
+
 /* Why nothing can be sent now, or "" when it can. */
-function whyNot({ state, online, sending, slow, length }) {
+function whyNot({ state, online, sending, slow, length, me }) {
   if (!state) return "Opening the table…";
   if (!online) return "The connection is lost. Your text is kept while the page tries again.";
   if (!state.mine.length) return "You have no character yet. Ask your Game Master for one.";
@@ -73,6 +80,12 @@ function whyNot({ state, online, sending, slow, length }) {
   }
   if (!STATUS.has(state.status)) return "The table is not ready yet.";
   if (sending) return "Sending…";
+  const now = onTurn(state);
+  if (now && me && now.id !== me.id) {
+    return state.mine.some((one) => one.id === now.id)
+      ? `It is ${now.name}’s turn. Choose ${now.name} above to act.`
+      : `It is ${now.name}’s turn. ${me.name} has to wait. You can write ahead.`;
+  }
   if (length > MAX_ACTION) return `Please keep it under ${MAX_ACTION} characters. It has ${length} now.`;
   return "";
 }
@@ -105,6 +118,7 @@ function page() {
   let ended = false;
   let sending = false;
   let slow = false;
+  let turnOf;             // whose turn it was in the last state
   let spokenDice = "";
   const shown = new Map();
 
@@ -156,6 +170,9 @@ function page() {
     if (kind === "dice") {
       const dice = readDice(text);
       if (!dice) return make("div", "dice", text);
+      if (dice.won === null) {
+        return make("div", "dice", null, make("span", "", dice.what), make("span", "result", dice.result));
+      }
       return make("div", `dice ${dice.won ? "won" : "lost"}`, null,
         make("span", "", dice.what), make("span", "total", dice.total),
         make("span", "outcome", null, make("span", "result", dice.result), make("small", "", dice.sum)));
@@ -391,15 +408,18 @@ function page() {
     const fight = state.fight;
     $("fight").hidden = !fight;
     if (fight) {
-      $("round").textContent = `Round ${fight.round}`;
+      const now = onTurn(state);
+      const own = now && state.mine.some((one) => one.id === now.id);
+      const whose = !now ? "" : own && state.mine.length === 1 ? " · Your turn" : ` · ${now.name}’s turn`;
+      $("round").textContent = `Round ${fight.round}${whose}`;
       const order = (fight.order || []).map((one) => {
         const item = make("li", "", one.name);
         if (one.now) item.setAttribute("aria-current", "true");
         return item;
       });
       $("order").replaceChildren(...order);
-      const now = order.find((item) => item.hasAttribute("aria-current"));
-      if (now) $("order").scrollLeft = now.offsetLeft - $("order").offsetLeft - 12;
+      const current = order.find((item) => item.hasAttribute("aria-current"));
+      if (current) $("order").scrollLeft = current.offsetLeft - $("order").offsetLeft - 12;
     }
   }
 
@@ -425,7 +445,7 @@ function page() {
   const chosen = () => state && (state.mine.find((one) => String(one.id) === $("who").value) || state.mine[0]);
 
   function drawAct() {
-    const reason = ended ? "" : whyNot({ state, online, sending, slow, length: squeeze(field.value).length });
+    const reason = ended ? "" : whyNot({ state, online, sending, slow, length: squeeze(field.value).length, me: chosen() });
     const can = !ended && reason === "";
     $("send").disabled = !can || !field.value.trim();
     $("reason").textContent = reason
@@ -446,6 +466,15 @@ function page() {
       }));
       if (mine.some((one) => String(one.id) === before)) select.value = before;
       select.dataset.for = signature;
+    }
+    // The turn passed to one of this player's characters: act as that one, and say so.
+    const now = onTurn(state);
+    if (now?.id !== turnOf) {
+      turnOf = now?.id;
+      if (now && mine.some((one) => one.id === now.id)) {
+        select.value = String(now.id);
+        say(`It is ${now.name}’s turn.`);
+      }
     }
     select.hidden = mine.length < 2;
     $("ask").textContent = mine.length === 1 ? `What does ${mine[0].name} do?`
@@ -492,7 +521,7 @@ function page() {
     const text = field.value.trim();
     const me = chosen();
     if (!text || !me || sending || ended
-        || whyNot({ state, online, sending, slow, length: squeeze(text).length })) return;
+        || whyNot({ state, online, sending, slow, length: squeeze(text).length, me })) return;
     // The same text after a lost answer keeps its request, so it can never count twice.
     const last = memory.get("sent");
     const again = last && !last.accepted && last.text === text && last.character === me.id;
@@ -795,7 +824,7 @@ function page() {
   new ResizeObserver(() => { if (following) toEnd(); }).observe(story);
   $("scene").addEventListener("click", () => enlarge(state.scene_picture, "The scene"));
   $("act").addEventListener("submit", (event) => { event.preventDefault(); send(); });
-  $("who").addEventListener("change", () => { memory.set("who", $("who").value); });
+  $("who").addEventListener("change", () => { memory.set("who", $("who").value); drawAct(); });
   field.addEventListener("input", () => {
     memory.set("draft", field.value);
     if (!ended) $("problem").textContent = "";
@@ -845,7 +874,7 @@ function page() {
 }
 
 if (typeof document === "undefined") {
-  module.exports = { mergeLog, step, unfinished, readDice, whyNot, fate };
+  module.exports = { mergeLog, step, unfinished, readDice, onTurn, whyNot, fate };
 } else {
   page();
 }
