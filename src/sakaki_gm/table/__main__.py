@@ -105,6 +105,7 @@ def main(argv=None) -> int:
     sys.stdout.flush()
 
     def end(*_args):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)  # once is enough
         raise KeyboardInterrupt
 
     signal.signal(signal.SIGTERM, end)
