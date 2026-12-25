@@ -76,8 +76,16 @@ The **Geography** tab is a query view over objects classified with geographic ki
 
 ## Web table (in progress)
 
-A browser table for several players is being built. See the [design](docs/web-table.md)
-and the [turn engine](docs/turn-engine.md), which has no page yet.
+A browser table for several players, run by offline models. See the
+[design](docs/web-table.md) and the [turn engine](docs/turn-engine.md). Try it with a
+small adventure:
+
+```bash
+sakaki-table my-campaign.db --demo --model NAME --seat "Avery=Tess Alder"
+```
+
+It prints one link for the Game Master and one for each seat. `--listen ADDRESS` opens it
+to the home network, and `sakaki-table --help` shows the rest.
 
 ## Model
 

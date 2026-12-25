@@ -35,12 +35,16 @@ async function call(method, path, body) {
   let answer;
   try {
     answer = await fetch("/api/gm/" + path, {
-      method, credentials: "same-origin",
+      method, credentials: "same-origin", redirect: "manual",
       headers: body ? { "Content-Type": "application/json" } : {},
       body: body ? JSON.stringify(body) : undefined,
     });
   } catch {
     throw new Error("The table does not answer. Is it still running?");
+  }
+  // The table never sends a page elsewhere. A sign-in in front of it does when it runs out.
+  if (answer.type === "opaqueredirect") {
+    throw new Error("Your sign-in has run out. Reload this page to sign in again.");
   }
   const data = await answer.json().catch(() => ({}));
   if (!answer.ok) {

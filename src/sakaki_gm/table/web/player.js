@@ -572,9 +572,14 @@ function page() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ character: sent.character, text, request: sent.request }),
+        redirect: "manual",
         signal: AbortSignal.timeout(20000),
       });
-      if (answer.ok) {
+      if (answer.type === "opaqueredirect") {
+        memory.set("sent", null);
+        trouble = SIGN_IN;
+        load();
+      } else if (answer.ok) {
         // The refusal may already have come and put the text back.
         if (memory.get("sent")?.request === sent.request) {
           memory.set("sent", { ...sent, accepted: true, at: Date.now() });
@@ -620,8 +625,10 @@ function page() {
       do {
         loadAgain = false;
         if (current) missed = [];
-        const answer = await fetch("/api/state", { cache: "no-store", signal: AbortSignal.timeout(20000) });
+        const answer = await fetch("/api/state",
+          { cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(20000) });
         if (answer.status === 401) { end(); return; }
+        signedOut = answer.type === "opaqueredirect";
         if (!answer.ok) throw new Error();
         const fresh = await answer.json();
         if (stream === from) take(fresh);
@@ -685,6 +692,9 @@ function page() {
     drawAct();
   }
 
+  // The table never sends a page elsewhere. A sign-in in front of it does when it runs out.
+  const SIGN_IN = "Your sign-in has run out. Reload this page to sign in again. Your text is kept.";
+  let signedOut = false;
   let stream = null;
   let retry = 0;
   let wait = 1000;
@@ -698,7 +708,7 @@ function page() {
     online = false;
     current = false;
     missed = [];
-    $("link").textContent = state ? "Reconnecting…" : "Connecting…";
+    $("link").textContent = signedOut ? SIGN_IN : state ? "Reconnecting…" : "Connecting…";
     drawAct();
     clearTimeout(retry);
     retry = setTimeout(connect, wait);
@@ -769,8 +779,10 @@ function page() {
 
   async function checkSeat() {
     try {
-      const answer = await fetch("/api/state", { cache: "no-store" });
+      const answer = await fetch("/api/state", { cache: "no-store", redirect: "manual" });
       if (answer.status === 401) end();
+      signedOut = answer.type === "opaqueredirect";
+      if (signedOut) $("link").textContent = SIGN_IN;
     } catch { /* Not reachable: the next try comes by itself. */ }
   }
 

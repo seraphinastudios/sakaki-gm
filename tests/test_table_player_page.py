@@ -620,6 +620,27 @@ def test_a_lost_answer_repeats_the_same_request(tmp_path):
     assert seen == {"text": "I run", "after": "", "same": True}
 
 
+def test_a_sign_in_that_ran_out_is_named_and_loses_nothing(tmp_path):
+    seen = browse(tmp_path, """
+      const real = window.fetch;
+      const away = {type: "opaqueredirect", status: 0, ok: false};
+      const asked = [];
+      window.fetch = async (address, options) => { asked.push(options.redirect); return away; };
+      write("I run");
+      $("send").click();
+      await later(300);
+      Object.assign(results, {problem: $("problem").textContent, text: $("text").value,
+        link: $("link").textContent, sent: localStorage.getItem("table.1.sent"),
+        manual: asked.length > 1 && asked.every((how) => how === "manual")});
+      window.fetch = real;
+      await later(4000);
+      Object.assign(results, {later: $("link").textContent, loads: server.loads > 1});
+    """)
+    said = "Your sign-in has run out. Reload this page to sign in again. Your text is kept."
+    assert seen == {"problem": said, "text": "I run", "link": said, "sent": None, "manual": True,
+                    "later": "", "loads": True}
+
+
 def test_events_during_the_first_load_are_neither_lost_nor_doubled(tmp_path):
     seen = browse(tmp_path, """
       const tell = (text) => {

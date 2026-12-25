@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import queue
 import re
@@ -61,6 +62,8 @@ class Request:
     query: dict
     path_rest: str = ""
     port: int = 0
+    # Whether it came through the public address.
+    public: bool = False
 
 
 @dataclass
@@ -73,13 +76,15 @@ class _Route:
 class App:
     """The routes, and who may use them."""
 
-    def __init__(self, table: Table, names: list[str], port: int):
+    def __init__(self, table: Table, names: list[str], port: int, public: str = ""):
         self.table = table
         self.port = port
         self.hosts = {f"{name}:{port}".casefold() for name in names}
         if port == 80:  # browsers leave it out
             self.hosts |= {name.casefold() for name in names}
-        self.address = f"http://{names[0]}:{port}"
+        # Behind a tunnel, browsers use https and another name.
+        self.public = urlsplit(public).netloc.casefold()
+        self.address = f"https://{self.public}" if public else f"http://{names[0]}:{port}"
         self._routes: dict[tuple[str, str], _Route] = {}
         for path, page in (("/", "player"), ("/gm", "gm"), ("/join/*", "join"),
                            ("/gm/*", "gm-join")):
@@ -155,6 +160,10 @@ def _set_characters(request: Request) -> dict:
     return {}
 
 
+def _is_this_machine(address: str) -> bool:
+    return ipaddress.ip_address(address.partition("%")[0]).is_loopback
+
+
 def _file(name: str) -> Reply:
     found = re.fullmatch(r"[a-z0-9][a-z0-9_-]*\.(html|js|css|svg)", name)
     path = WEB / name
@@ -171,21 +180,23 @@ def _static(request: Request) -> Reply:
     return _file(request.path_rest)
 
 
-def _cookie(name: str, session: str) -> Reply:
+def _cookie(name: str, session: str, secure: bool) -> Reply:
     # Browsers share cookies between ports, so the name keeps two tables apart.
     value = f"{name}={session}; Path=/; HttpOnly; SameSite=Strict; Max-Age={180 * 86400}"
+    if secure:
+        value += "; Secure"
     return Reply(200, b"{}", "application/json", {"Set-Cookie": value})
 
 
 def _join(request: Request) -> Reply:
     seat, session = request.table.seats.join(str(request.data.get("token", "")))
     request.table.end_seat(seat.id)
-    return _cookie(f"{SEAT_COOKIE}_{request.port}", session)
+    return _cookie(f"{SEAT_COOKIE}_{request.port}", session, request.public)
 
 
 def _gm_join(request: Request) -> Reply:
     session = request.table.seats.gm_join(str(request.data.get("secret", "")))
-    return _cookie(f"{GM_COOKIE}_{request.port}", session)
+    return _cookie(f"{GM_COOKIE}_{request.port}", session, request.public)
 
 
 def _older(request: Request) -> dict:
@@ -280,9 +291,13 @@ class Handler(BaseHTTPRequestHandler):
             raise Refused("This table is for the home network.", 403)
         host = (self.headers.get("Host") or "").casefold()
         # Another website cannot pretend to be this one, whatever its name points to.
-        if host not in self.app.hosts:
+        # The tunnel ends on this machine. Nobody else may use the public name.
+        public = bool(host) and host == self.app.public and _is_this_machine(
+            self.client_address[0])
+        if not public and host not in self.app.hosts:
             raise Refused("Unknown address. Use the link you were given.", 421)
-        if method == "POST" and (self.headers.get("Origin") or "").casefold() != f"http://{host}":
+        page = f"{'https' if public else 'http'}://{host}"
+        if method == "POST" and (self.headers.get("Origin") or "").casefold() != page:
             raise Refused("This request did not come from the table's page.", 403)
         url = urlsplit(self.path)
         query = dict(parse_qsl(url.query))
@@ -294,7 +309,7 @@ class Handler(BaseHTTPRequestHandler):
         seat = self._who(route.who)
         data = self._body(route.max_body) if method == "POST" else {}
         result = route.handler(Request(
-            self.app.table, seat, data, query, rest, self.app.port))
+            self.app.table, seat, data, query, rest, self.app.port, public))
         return result if isinstance(result, Reply) else _json(result or {})
 
     def _cookie(self, name: str) -> str:
@@ -398,11 +413,13 @@ class TableServer(ThreadingHTTPServer):
             super().handle_error(request, client_address)
 
 
-def make_server(table: Table, listen: str, port: int, names: list[str]) -> tuple[TableServer, App]:
+def make_server(
+    table: Table, listen: str, port: int, names: list[str], public: str = "",
+) -> tuple[TableServer, App]:
     """Bind first, so that port 0 (any free one) works in tests."""
     server = TableServer((listen, port), Handler)
     try:
-        app = App(table, names, server.server_address[1])
+        app = App(table, names, server.server_address[1], public)
     except BaseException:
         server.server_close()
         raise

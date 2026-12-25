@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import os
+import re
 import signal
 import socket
 import sqlite3
@@ -35,7 +37,25 @@ def _arguments(argv):
                         help="seconds to wait for a model before asking the next one")
     parser.add_argument("--seat", action="append", default=[], metavar="PLAYER=CHARACTER[,CHARACTER]",
                         help="add a seat, or make a new link for it, and print the link")
+    parser.add_argument("--public-url", default="", metavar="https://NAME",
+                        help="the address of a tunnel that ends on this machine and checks who "
+                             "may come in; links use it")
+    parser.add_argument("--links-file", type=Path, metavar="FILE",
+                        help="write the secret links into this private file instead of showing them")
     return parser, parser.parse_args(argv)
+
+
+def _is_public_url(text: str) -> bool:
+    return bool(re.fullmatch(r"https://[a-z0-9-]+(\.[a-z0-9-]+)+", text))
+
+
+def _write_links(path: Path, text: str) -> None:
+    """Nobody else may read them, not even for a moment."""
+    new = path.with_name(f"{path.name}.new")
+    new.unlink(missing_ok=True)
+    with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
+        file.write(text)
+    new.replace(path)
 
 
 def _models(names: list[str]) -> list[Model]:
@@ -73,6 +93,9 @@ def main(argv=None) -> int:
         parser.error("--listen needs one address of this machine in the home network.")
     if not 0 < args.port < 65536:
         parser.error("--port must be between 1 and 65535.")
+    args.public_url = args.public_url.casefold().removesuffix("/")
+    if args.public_url and not _is_public_url(args.public_url):
+        parser.error("--public-url needs https and a name without a port, such as https://table.example.com.")
     if not args.campaign.exists():
         if not args.demo:
             parser.error(f"{args.campaign} does not exist. Add --demo for a small adventure.")
@@ -96,7 +119,7 @@ def main(argv=None) -> int:
         parser.error(f"{args.campaign} cannot be used as a campaign: {exc}")
     try:
         names = [*args.name, address]
-        server, app = make_server(table, address, args.port, names)
+        server, app = make_server(table, address, args.port, names, args.public_url)
     except OSError as exc:
         table.stop()
         parser.error(f"Cannot listen on {address}:{args.port}: {exc}")
@@ -106,10 +129,17 @@ def main(argv=None) -> int:
         server.server_close()
         table.stop()
         parser.error(str(exc))
-    print(f"Game Master (keep this one to yourself): {app.gm_link}")
-    for player, link in links:
-        print(f"{player} (works once): {link}")
-    sys.stdout.flush()
+    lines = [f"Game Master (keep this one to yourself): {app.gm_link}"]
+    lines += [f"{player} (works once): {link}" for player, link in links]
+    if args.links_file:
+        try:
+            _write_links(args.links_file, "\n".join(lines) + "\n")
+        except OSError as exc:
+            server.server_close()
+            table.stop()
+            parser.error(f"--links-file {args.links_file}: {exc}")
+        lines = [f"The table is open. The links are in {args.links_file}."]
+    print("\n".join(lines), flush=True)
 
     def end(*_args):
         signal.signal(signal.SIGTERM, signal.SIG_IGN)  # once is enough

@@ -22,10 +22,11 @@ async function ask(path, data) {
   };
   let answer;
   try {
-    answer = await fetch(HOME + path, { credentials: "same-origin", ...options });
+    answer = await fetch(HOME + path, { credentials: "same-origin", redirect: "manual", ...options });
   } catch {
     throw new Error("The table did not answer.");
   }
+  if (answer.type === "opaqueredirect") throw new Error("Your sign-in has run out. Reload this page.");
   const body = await answer.json().catch(() => ({}));
   if (!answer.ok) throw new Error(body.error || "That did not work.");
   return body;
