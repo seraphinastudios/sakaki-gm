@@ -37,11 +37,12 @@ Today the story is told first and the dice are rolled afterwards. The new order:
    - the checks it needs: who, what kind, which target and which weapon or skill;
    - at most one reaction by an enemy, such as a counter-attack;
    - facts to reveal, by id, each tied to "always" or to a check and its outcome.
-2. **Dice and damage** (code). The player's action may use only the
-   characters they control. Enemy reactions and saving throws are separate, and
-   code rolls those too, so nobody is hit without dice. Code looks up armor class, bonuses and proficiency itself. The
-   model sets only difficulty numbers, within limits. Code then rolls, works out
-   damage, hit points and who drops, and releases the facts whose condition was met.
+2. **Dice and damage** (code). The player's action may use only the characters
+   they control. Enemy reactions and saving throws are separate, and code rolls
+   those too, so nobody is hit without dice. Code looks up armor class, bonuses
+   and proficiency itself. The model sets only difficulty numbers, within limits.
+   Code then rolls, works out damage, hit points and who drops, and releases the
+   facts whose condition was met.
 3. **Story** (model, plain text). It gets those results as fixed facts, so it
    knows that Snikket fell before it describes the blow. The text streams to the
    pages.
@@ -108,8 +109,9 @@ secrets out of the story:
 
 - Only the referee sees them. The story step gets the facts that code released
   **after** the roll. A failed search for the trapdoor never mentions it.
-- The referee's own words stay on the GM page, behind its "Show secrets" button. Its refusal reason is a choice
-  from a list, and code writes the sentence that the story step gets.
+- The referee's own words stay on the GM page, behind its "Show secrets" button.
+  Its refusal reason is a choice from a list, and code writes the sentence that
+  the story step gets.
 - Players see the die, the bonus and the result. The difficulty number is for
   the GM.
 - Every log line records who may see it. The story step and the recap get only
@@ -182,9 +184,9 @@ that warns first. Pause, undo and retell work without it.
 - Planned limits: 512 to 1536 pixels a side, prompts up to 4,000 characters and
   240 seconds per request. One picture is drawn at a time with two waiting; more
   get "try later". There is no editing of pictures.
-- A picture should take about 3 seconds, or 10 to 30 when the model must load. If
-  neither Sirius nor Lyra can draw, the answer is "not now". The page then keeps the old
-  picture, and the GM can ask again.
+- A picture should take about 3 seconds, or 10 to 30 when the model must load.
+  If neither Sirius nor Lyra can draw, the answer is "not now". The page then
+  keeps the old picture, and the GM can ask again.
 - Drawing on Lyra unloads the chat model there, so pictures are drawn between
   scenes and play never waits for them.
 - Each campaign gets its own `imgdb` library. A campaign table links an object,
