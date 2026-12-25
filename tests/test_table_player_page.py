@@ -119,7 +119,8 @@ class FakeTable:
                      "condition": "badly wounded", "picture": None, "effects": ["prone"]},
                 ],
                 "quests": [{"name": "The missing brother", "text": "Find Perrin before the frost."}],
-                "handouts": [{"title": "Perrin's map", "text": "A river, a mill, and a cross in red ink."}],
+                "handouts": [{"title": "Perrin's map", "picture": self.scene,
+                              "text": "A river, a mill, and a cross in red ink."}],
                 "known": ["The mill dog is called Bristle.", "Nobody has seen the miller for a week."],
                 "seats": [{"name": name, "online": one in online} for one, name in self.seats.items()],
                 "scene_picture": self.scene, "fight": self.fight, "log": self.lines(seat),
@@ -447,6 +448,7 @@ def test_the_real_server_sends_the_same_fields_and_files(tmp_path):
         table.stop()
     fake = FakeTable().state(1)
     assert set(real) == set(fake)
+    assert real["handouts"] == []
     for part in ("mine", "party", "here", "seats", "log"):
         assert set(real[part][0]) == set(fake[part][0]), part
     assert [line["kind"] for line in real["log"]] == ["action", "dice", "story"]

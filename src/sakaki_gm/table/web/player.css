@@ -135,7 +135,8 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar { background: var(--bad); }
 .state.grave { color: var(--bad); }
 .seat { display: flex; justify-content: space-between; gap: 1rem; padding: .35rem 0; }
 .seat .here { color: var(--good); }
-.place-picture { display: block; width: 100%; border-radius: var(--radius); margin-bottom: .9rem; }
+.enlarge { display: block; width: 100%; padding: 0; overflow: hidden; margin-bottom: .9rem; cursor: zoom-in; }
+.enlarge img { display: block; width: 100%; }
 .known li, .items li { padding: .2rem 0; }
 .known li + li { border-top: 1px solid var(--line); padding-top: .45rem; margin-top: .25rem; }
 summary { min-height: 44px; display: flex; align-items: center; cursor: pointer;
@@ -144,10 +145,10 @@ summary::before { content: "+"; width: 1.3rem; color: var(--accent); font-family
 [open] > summary::before { content: "–"; }
 details p { padding: 0 0 .9rem 1.3rem; }
 
-dialog { max-width: min(94vw, 70rem); padding: .75rem; border: 1px solid var(--line);
+dialog { width: min(96vw, 64rem); max-width: none; padding: .6rem; border: 1px solid var(--line);
   border-radius: var(--radius); background: var(--card); color: var(--ink); }
 dialog::backdrop { background: rgb(0 0 0 / .6); }
-dialog img { display: block; max-width: 100%; max-height: 78dvh; margin: 0 auto .6rem; }
+dialog img { display: block; width: 100%; max-height: 78dvh; object-fit: contain; margin: 0 0 .6rem; }
 dialog form { text-align: right; }
 
 /* Room for both */

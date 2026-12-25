@@ -348,17 +348,32 @@ function page() {
       s.quests.length && make("section", "", null, make("h2", "", "Quests"),
         ...s.quests.map((quest) => make("div", "block", null, ...some(make("h3", "", quest.name), words(quest.text))))),
       s.handouts.length && make("section", "", null, make("h2", "", "Handouts"), ...s.handouts.map((one) => {
-        const part = make("details", "", null, make("summary", "", one.title), make("p", "", one.text));
+        const part = make("details", "", null, ...some(make("summary", "", one.title),
+          enlarging(one.picture, one.title), make("p", "", one.text)));
         part.dataset.name = one.title;
         return part;
       })),
       s.known.length && make("section", "", null, make("h2", "", "What you know"), list(s.known, "known"))));
   }
 
-  function scenePhoto() {
-    const image = photo(state.scene_picture, "The scene");
-    if (image) image.className = "place-picture";
-    return image;
+  const scenePhoto = () => enlarging(state.scene_picture, "The scene");
+
+  function enlarge(address, name) {
+    const image = $("picture").querySelector("img");
+    image.src = address;
+    image.alt = name;
+    $("picture").setAttribute("aria-label", name);
+    $("picture").showModal();
+  }
+  function enlarging(address, name) {
+    const image = photo(address);
+    if (!image) return null;
+    const button = make("button", "enlarge", null, image);
+    button.type = "button";
+    button.setAttribute("aria-label", `${name}: show the picture larger`);
+    button.addEventListener("click", () => enlarge(address, name));
+    image.addEventListener("error", () => button.remove());
+    return button;
   }
 
   function drawHead() {
@@ -367,11 +382,8 @@ function page() {
     const address = state.scene_picture;
     const good = typeof address === "string" && address.startsWith("/pictures/");
     $("scene").hidden = !good;
-    if (good) {
-      for (const image of [$("scene").firstElementChild, $("picture").querySelector("img")]) {
-        if (image.getAttribute("src") !== address) image.src = address;
-      }
-    }
+    const small = $("scene").firstElementChild;
+    if (good && small.getAttribute("src") !== address) small.src = address;
     const fight = state.fight;
     $("fight").hidden = !fight;
     if (fight) {
@@ -748,7 +760,7 @@ function page() {
     if (following) $("newest").hidden = true;
   }, { passive: true });
   new ResizeObserver(() => { if (following) toEnd(); }).observe(story);
-  $("scene").addEventListener("click", () => $("picture").showModal());
+  $("scene").addEventListener("click", () => enlarge(state.scene_picture, "The scene"));
   $("act").addEventListener("submit", (event) => { event.preventDefault(); send(); });
   $("who").addEventListener("change", () => { memory.set("who", $("who").value); });
   field.addEventListener("input", () => {
