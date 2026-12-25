@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Game Master · Table</title>
+<link rel="stylesheet" href="/static/theme.css">
+<link rel="stylesheet" href="/static/gm.css">
+<script src="/static/gm.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#story">Go to the story</a>
+<header>
+  <h1>Game Master</h1>
+  <p id="status" role="status">Loading…</p>
+  <button type="button" id="secrets" aria-pressed="false">Show secrets</button>
+</header>
+<p id="notice" role="alert" hidden></p>
+<nav aria-label="Parts of this page">
+  <button type="button" data-view="story">Story</button>
+  <button type="button" data-view="people">People</button>
+  <button type="button" data-view="seats">Players</button>
+  <button type="button" data-view="campaign">Campaign</button>
+  <button type="button" data-view="pictures" hidden>Pictures</button>
+  <button type="button" data-view="referee" hidden>Referee</button>
+</nav>
+<main data-view="story">
+  <section id="story" aria-labelledby="story-title" tabindex="-1">
+    <h2 id="story-title">Story</h2>
+    <div id="controls" class="row" role="group" aria-label="Run the table"></div>
+    <div id="log" role="log" aria-live="off" aria-label="The story so far" tabindex="0"></div>
+    <div id="live" aria-hidden="true"></div>
+    <div id="story-tools" class="row"></div>
+  </section>
+  <section id="people" aria-labelledby="people-title">
+    <h2 id="people-title">People</h2>
+    <div class="row" id="people-tools"></div>
+    <div id="people-list"></div>
+  </section>
+  <section id="seats" aria-labelledby="seats-title">
+    <h2 id="seats-title">Players</h2>
+    <p class="quiet">Each player gets a link of their own. It works once, for one device.</p>
+    <div class="row" id="seat-tools"></div>
+    <div id="seat-list"></div>
+  </section>
+  <section id="campaign" aria-labelledby="campaign-title">
+    <h2 id="campaign-title">Campaign</h2>
+    <div id="campaign-list"></div>
+  </section>
+  <section id="pictures" aria-labelledby="pictures-title">
+    <h2 id="pictures-title">Pictures</h2>
+    <div id="pictures-list"></div>
+  </section>
+  <section id="referee" aria-labelledby="referee-title">
+    <h2 id="referee-title">Referee</h2>
+    <div id="referee-list"></div>
+  </section>
+</main>
+<p id="spoken" class="unseen" aria-live="polite"></p>
+<dialog id="dialog" aria-labelledby="dialog-title">
+  <form id="form" method="dialog" novalidate>
+    <h2 id="dialog-title"></h2>
+    <p id="dialog-text"></p>
+    <div id="fields"></div>
+    <p id="dialog-error" class="bad" role="alert"></p>
+    <div class="row end">
+      <button type="button" id="cancel">Cancel</button>
+      <button type="submit" id="submit" class="main">Save</button>
+    </div>
+  </form>
+</dialog>
+<noscript><p>This page needs JavaScript.</p></noscript>
+</body>
+</html>
