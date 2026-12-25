@@ -819,7 +819,10 @@ def test_whoever_went_away_is_not_met_again(tmp_path):
 @pytest.mark.parametrize("place, home, met", [
     ("old mill", "The old mill", True), ("mill", "The old mill", True),
     ("inside the old mill", "The old mill", True), ("Inside the mill", "The old mill", True),
-    ("The old mill", "In the old mill", True), ("The Rusty Anchor", "The Rusty Anchor inn", True),
+    ("Inside the old mill", "Inside the old mill", True), ("Under the mill", "Under the mill", True),
+    ("Outside the old mill", "Inside the old mill", False), ("Brynn", "The tavern in Brynn", False),
+    ("The village", "The village inn", False), ("The town", "The town shop", False),
+    ("The village", "The abandoned house in the village", False),
     ("The cellar of the mill", "the mill's cellar", True), ("The main hall", "Main hall", True),
     ("The cellar of the mill", "the cellar of the mill", True),
     ("The old mill's cellar", "The old mill", False), ("The cellar", "The old mill", False),
