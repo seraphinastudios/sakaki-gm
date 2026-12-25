@@ -4,15 +4,20 @@ import json
 import sqlite3
 import struct
 import threading
+import time
+import urllib.error
+import urllib.request
 import zlib
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from types import SimpleNamespace
 
 import pytest
-from table_campaign import SECRET, TRAPDOOR, campaign
+from table_campaign import SECRET, TRAPDOOR, Script, campaign
 
 from sakaki_gm.table import pictures, store
+from sakaki_gm.table.host import Table
 from sakaki_gm.table.pictures import NotAPicture, Refused, read_picture
+from sakaki_gm.table.server import make_server
 
 
 def png(width=64, height=48, extra=b"", colour=0):
@@ -80,7 +85,7 @@ class FakeTable:
 
 
 @pytest.fixture
-def gateway(monkeypatch, tmp_path):
+def gateway(monkeypatch, tmp_path, no_picture_key):
     """Answers like the lab's gateway and keeps every request."""
     fake = SimpleNamespace(asked=[], keys=[], status=200, error="no", picture=png())
 
@@ -490,3 +495,56 @@ def test_handouts_have_pictures_once_players_have_them(play):
     assert pictures.for_state(play.table)["handouts"] == {}
     store.set_public_text(play.db, "note", note, "A torn map.")
     assert list(pictures.for_state(play.table)["handouts"]) == [note]
+
+
+# --- through the real server ---------------------------------------------------
+
+
+def test_through_the_real_server(tmp_path, gateway):
+    db, path, _ids = campaign(tmp_path)
+    db.close()
+    table = Table(path, Script([]))
+    server, app = make_server(table, "127.0.0.1", 0, ["127.0.0.1"])
+    threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
+
+    def ask(path, data=None, cookie=""):
+        request = urllib.request.Request(
+            app.address + path, None if data is None else json.dumps(data).encode(),
+            {"Origin": app.address, "Cookie": cookie})
+        try:
+            with urllib.request.urlopen(request, timeout=10) as answer:
+                return answer.status, answer.headers, answer.read()
+        except urllib.error.HTTPError as error:
+            with error:
+                return error.code, error.headers, error.read()
+
+    def join(path, data):
+        return ask(path, data)[1]["Set-Cookie"].split(";")[0]
+
+    try:
+        gm = join("/api/gm/join", {"secret": app.gm_link.rsplit("/", 1)[1]})
+        _, _, made = ask("/api/gm/seats", {"name": "Avery", "characters": []}, gm)
+        player = join("/api/join", {"token": json.loads(made)["link"].rsplit("/", 1)[1]})
+        for _ in range(300):
+            scene = json.loads(ask("/api/state", cookie=player)[2])["scene_picture"]
+            if scene:
+                break
+            time.sleep(0.02)
+        status, headers, body = ask(scene, cookie=player)
+        assert (status, headers["Content-Type"], body) == (200, "image/png", png())
+        assert headers["X-Content-Type-Options"] == "nosniff"
+        assert ask(scene)[0] == 401
+        assert ask("/api/gm/pictures", cookie=player)[0] == 401
+
+        large = base64.b64encode(png(extra=b"x" * 300_000, colour=3)).decode()
+        assert ask("/api/gm/pictures/add", {"object": "scene", "picture": large}, gm)[0] == 200
+        listed = json.loads(ask("/api/gm/pictures?secrets=1", cookie=gm)[2])["pictures"]
+        hidden = next(p["address"] for p in listed if not p["shown"])
+        # The host plays too, so this browser holds both cookies.
+        assert ask(hidden, cookie=f"{player}; {gm}")[0] == 200
+        assert ask("/pictures/" + hidden.rsplit("/", 1)[1], cookie=player)[0] == 404
+        assert ask(hidden, cookie=player)[0] == 401
+    finally:
+        server.shutdown()
+        server.server_close()
+        table.stop()
