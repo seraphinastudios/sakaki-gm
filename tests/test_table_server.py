@@ -120,6 +120,7 @@ def test_two_players_play_a_turn(play):
     assert [line["kind"] for line in state["log"]] == ["action", "dice", "story"]
     assert (state["status"], state["acting"], state["live"]) == ("ready", "", None)
     assert state["mine"][0]["name"] == "Bram" and state["mine"][0]["hp"] == 20
+    assert state["mine"][0]["skills"] == []
     assert state["party"][0]["name"] == "Tess" and "hp" not in state["party"][0]
     assert state["here"] == [{"id": ids.odile, "name": "Odile", "text": "The innkeeper.",
                               "condition": "unhurt", "picture": None, "effects": []}]
@@ -309,3 +310,32 @@ def test_older_lines_and_whispers(play):
     assert [line["text"] for line in older][-1] == "line 10" and len(older) == 11
     assert "Only for Zoey" not in json.dumps(avery.ask("GET", "/api/state")[1])
     assert zoey.ask("GET", "/api/log?before=x")[0] == 400
+
+
+def test_the_demo_starts_with_a_scene_and_only_trained_skills(tmp_path):
+    from sakaki_gm.table.demo import build
+
+    db, tess, _bram = build(tmp_path / "demo.db")
+    scene = store.load_scene(db)
+    assert scene.lines[0]["speaker"] == "GM" and "Perrin" in scene.lines[0]["message"]
+    trained = [s["name"] for s in scene.by_id(tess).skills if s["proficient"]]
+    assert trained == ["Perception", "Stealth"]
+
+
+def test_pictures_reach_the_page(play, monkeypatch):
+    from types import SimpleNamespace
+
+    from sakaki_gm.table import state as page_state
+
+    table, ids, _gm, player = play(Script([]))
+    page, _ = player("Zoey", ids.tess)
+    table.call(lambda engine: store.set_public_text(engine.db, "note", 1, "A torn map."))
+    assert page.ask("GET", "/api/state")[1]["handouts"] == [
+        {"title": "Plot", "text": "A torn map.", "picture": None}]
+    fake = SimpleNamespace(for_state=lambda _table: {
+        "scene": "/pictures/a", "people": {ids.odile: "/pictures/b"},
+        "handouts": {1: "/pictures/c"}})
+    monkeypatch.setattr(page_state, "part", lambda name: fake if name == "pictures" else None)
+    state = page.ask("GET", "/api/state")[1]
+    assert (state["scene_picture"], state["here"][0]["picture"], state["handouts"][0]["picture"]
+            ) == ("/pictures/a", "/pictures/b", "/pictures/c")

@@ -7,6 +7,15 @@ from sakaki_gm.quest_db import save_quest
 from sakaki_gm.skill_db import get_skills, set_character_skills
 from sakaki_gm.table import store
 
+OPENING = (
+    "Rain has followed you along the marsh road all day, and the Wick and Barrel is the first "
+    "lit window since noon. Inside it smells of wet wool and onion soup. Odile Marsh, who keeps "
+    "the inn, sets two bowls in front of you without being asked. Then she stays at your table a "
+    "moment too long, twisting a cloth in her hands.\n\n"
+    "\u201cYou two look like people who walk toward trouble,\u201d she says quietly. \u201cMy "
+    "brother Perrin went to the old mill three nights ago. He has not come back.\u201d"
+)
+
 
 def build(path):
     db = get_db(path)
@@ -34,14 +43,18 @@ def build(path):
                   ac=16, hp_current=20, hp_max=20)
     odile = person("Odile Marsh", "innkeeper", ac=10, hp_current=4, hp_max=4,
                    notes="Her brother Perrin has been missing for three nights. She blames herself.")
-    person("Snikket", "antagonist", ac=13, str=8, dex=14, proficiency_bonus=2, hp_current=12,
+    snikket = person("Snikket", "antagonist", ac=13, str=8, dex=14, proficiency_bonus=2, hp_current=12,
            hp_max=12, notes="Goblin. Guards the stairs inside the old mill, in plain sight.")
     quest = save_quest(db, None, "The missing brother",
                        "Perrin is tied up in the cellar of the old mill.", [tess, bram], "active")
     with db:
         db.execute("INSERT OR REPLACE INTO world (key, value) VALUES ('location', ?)",
                    ("The Wick and Barrel inn",))
+        db.execute(
+            "INSERT INTO log (timestamp, speaker, message, visibility) "
+            "VALUES (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), 'GM', ?, 'table')", (OPENING,))
     store.set_present(db, odile)
+    store.set_home(db, snikket, "The old mill")
     store.set_public_text(db, "character", odile, "Keeps the Wick and Barrel inn.")
     store.set_public_text(db, "quest", quest, "Find Perrin Marsh, last seen near the old mill.")
     store.set_public_text(db, "world", "prompt",

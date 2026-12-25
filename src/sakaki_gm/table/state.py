@@ -57,7 +57,7 @@ def _sheet(person: store.Person) -> dict:
         "abilities": {
             key: data[key] for key in ("str", "dex", "con", "int", "wis", "cha") if key in data
         },
-        "skills": [skill["name"] for skill in person.skills],
+        "skills": [skill["name"] for skill in person.skills if skill["proficient"] or skill["expertise"]],
         "items": items, "spells": _text(data.get("spells")),
         "features": _text(data.get("features")),
         # The sheet's own notes may hold the GM's plans.
@@ -101,7 +101,9 @@ def player_state(table, seat) -> dict:
                 {"name": q["name"], "text": q["public"]} for q in scene.quests if q["public"]
             ],
             "handouts": [
-                {"title": n["title"], "text": n["public"]} for n in scene.notes if n["public"]
+                {"title": n["title"], "text": n["public"],
+                 "picture": images.get("handouts", {}).get(n["id"])}
+                for n in scene.notes if n["public"]
             ],
             "known": scene.known,
             "seats": [{"name": s.name, "online": s.id in online} for s in seats],

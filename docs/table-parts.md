@@ -102,7 +102,7 @@ page's security policy allows no inline scripts or styles.
   "here": [{"id": 3, "name": "Odile Marsh", "text": "Keeps the inn.",
             "condition": "unhurt", "picture": null, "effects": []}],
   "quests": [{"name": "The missing brother", "text": "Find Perrin."}],
-  "handouts": [{"title": "Map", "text": "..."}],
+  "handouts": [{"title": "Map", "text": "...", "picture": null}],
   "known": ["The mill dog is called Bristle."],
   "seats": [{"name": "Avery", "online": true}],
   "scene_picture": null,
@@ -169,6 +169,6 @@ seconds. `undo` and `retell` answer 409 `{"error": ..., "changed": ["notes"]}` w
 ## Hooks between the parts
 
 - `pictures.for_state(table)` returns `{"scene": address or None, "people":
-  {id: address}}` with only what players may see. The server fills in the state.
+  {id: address}, "handouts": {note id: address}}` with only what players may see. The server fills in the state.
 - `combat.for_state(engine)` gets an object of which only `.db` (the copy) may be used,
   and returns `{"fight": ..., "effects": {id: [words]}}`.

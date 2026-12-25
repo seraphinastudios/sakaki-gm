@@ -87,6 +87,12 @@ def ensure_tables(db) -> None:
         name TEXT NOT NULL,
         label TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS table_homes (
+        character_id INTEGER PRIMARY KEY
+            REFERENCES characters(id) ON DELETE CASCADE,
+        place TEXT NOT NULL,
+        hidden INTEGER NOT NULL DEFAULT 0
+    );
     CREATE TABLE IF NOT EXISTS table_turns (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         actor_id INTEGER NOT NULL,
@@ -162,6 +168,9 @@ def add_fact(db, text: str, *, needs_roll: bool = False) -> int:
 
 def set_present(db, character_id: int, *, visible: bool = True) -> None:
     with db:
+        # Whoever is in view keeps their name, also after a rename.
+        for person in load_scene(db).visible:
+            keep_label(db, person.id, person.name)
         put_on_scene(db, character_id, visible)
         person = load_scene(db).by_id(character_id)
         if visible and person is not None:
@@ -178,15 +187,63 @@ def put_on_scene(db, character_id: int, visible: bool) -> None:
     )
 
 
+def set_home(db, character_id: int, place: str, *, hidden: bool = False) -> None:
+    """Say where somebody waits. The party meets them when it arrives there."""
+    with db:
+        db.execute("DELETE FROM table_homes WHERE character_id=?", (character_id,))
+        if place.strip():
+            db.execute(
+                "INSERT INTO table_homes (character_id, place, hidden) VALUES (?, ?, ?)",
+                (character_id, place.strip(), int(hidden)),
+            )
+
+
+def stay_behind(db, place: str) -> None:
+    """The party moves on; the others stay where they are and can be met again."""
+    if place:
+        db.execute(
+            "INSERT OR REPLACE INTO table_homes (character_id, place, hidden) "
+            "SELECT character_id, ?, NOT visible FROM table_scene", (place,),
+        )
+    db.execute("DELETE FROM table_scene")
+
+
+# Parts of a place that are still that place.
+_NEARBY = frozenset(
+    "inside outside in at of to by near entrance door doorway front yard main hall room "
+    "ground floor building".split()
+)
+
+
+def same_area(place: str, home: str) -> bool:
+    """Whether arriving at ``place`` means meeting whoever waits at ``home``."""
+    there, here = (
+        set(re.findall(r"[^\W_]+", text.casefold())) - {"the", "a", "an", "my", "s"}
+        for text in (place, home)
+    )
+    return bool(there and here) and (there <= here or (here <= there and there - here <= _NEARBY))
+
+
 def keep_label(db, character_id: int, label: str) -> None:
     """Remember what the players call someone, so that numbers never move."""
     row = db.execute("SELECT name FROM characters WHERE id=?", (character_id,)).fetchone()
     # Not after a rename: the old label would hide the new name.
-    if row and re.fullmatch(re.escape(row["name"]) + r"( \d+)?", label):
-        db.execute(
-            "INSERT OR REPLACE INTO table_labels (character_id, name, label) VALUES (?, ?, ?)",
-            (character_id, row["name"], label),
-        )
+    if not row or not re.fullmatch(re.escape(row["name"]) + r"( \d+)?", label):
+        return
+    db.execute(
+        "INSERT OR REPLACE INTO table_labels (character_id, name, label) VALUES (?, ?, ?)",
+        (character_id, row["name"], label),
+    )
+    # The GM may have shown somebody else under this name while the turn waited.
+    # The players just read it in the story, so the other one gets a new number.
+    labels = db.execute("SELECT character_id, name, label FROM table_labels").fetchall()
+    taken = {other["label"].casefold() for other in labels}
+    for other in labels:
+        if other["character_id"] != character_id and other["label"].casefold() == label.casefold():
+            db.execute(
+                "UPDATE table_labels SET label=? WHERE character_id=?",
+                (free_name(other["name"], taken), other["character_id"]),
+            )
 
 
 def release_labels(db) -> None:
@@ -309,7 +366,9 @@ class Person:
     public: str = ""
     items: list = field(default_factory=list)
     skills: list = field(default_factory=list)
+    # Where they wait when they are not on the scene, and whether out of sight.
     place: str = ""
+    lurks: bool = False
     # Death saves and the like. Whoever has hit points is neither dying nor dead.
     state: dict = field(default_factory=dict)
     # What they can cast, with the spell's level.
@@ -517,6 +576,7 @@ def load_scene(db) -> Scene:
         for row in db.execute("SELECT * FROM table_state")
     }
     spell_names = catalog(db)
+    homes = {row["character_id"]: row for row in db.execute("SELECT * FROM table_homes")}
     people = []
     for row in db.execute(
         "SELECT id, name, data, campaign_role, object_id FROM characters ORDER BY id"
@@ -530,6 +590,7 @@ def load_scene(db) -> Scene:
         )
         places = character_recorded_places(db, row["object_id"])
         on_scene = present.get(row["id"])
+        home = homes.get(row["id"])
         people.append(Person(
             id=row["id"],
             name=row["name"],
@@ -547,9 +608,10 @@ def load_scene(db) -> Scene:
             public=public_text(db, "character", row["id"]),
             items=get_character_items(db, row["id"]),
             skills=[dict(skill) for skill in get_character_skills(db, row["id"])],
-            place=places[0]["name"] if places else "",
             state=_state_now(states.get(row["id"], {}), hit_points(data)),
             spells=known_spells(db, row["id"], data, spell_names),
+            place=home["place"] if home else places[0]["name"] if places else "",
+            lurks=bool(home and home["hidden"]),
         ))
     _tell_apart(db, people)
     recap = db.execute("SELECT text FROM table_recap WHERE id=1").fetchone()

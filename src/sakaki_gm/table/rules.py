@@ -17,7 +17,7 @@ from sakaki_gm.checks import (
 )
 from sakaki_gm.skill_db import skill_bonus
 from sakaki_gm.table import spells
-from sakaki_gm.table.store import Person, Scene, free_name
+from sakaki_gm.table.store import Person, Scene, free_name, same_area
 
 # The model picks a word; these are the standard 5e difficulty numbers.
 DIFFICULTIES = {"very easy": 5, "easy": 10, "medium": 15, "hard": 20, "very hard": 25}
@@ -874,6 +874,14 @@ def resolve(scene: Scene, actor: Person, verdict: dict, rng: random.Random, then
         if earned(item) and item["character"] not in outcome["appears"]:
             outcome["appears"].append(item["character"])
             outcome["ids"][item["character"]] = scene.by_name(item["character"]).id
+    # Small models forget who waits at a place, so the records decide.
+    for person in scene.people if outcome["move_to"] else []:
+        if person.party or person.lurks or person.name in outcome["appears"]:
+            continue
+        waits_at = scene.location if person.visible else person.place
+        if same_area(outcome["move_to"], waits_at):
+            outcome["appears"].append(person.name)
+            outcome["ids"][person.name] = person.id
 
     reaction = verdict["reaction"]
     if reaction is not None:
