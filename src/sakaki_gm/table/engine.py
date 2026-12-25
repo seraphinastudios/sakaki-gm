@@ -272,7 +272,10 @@ class TurnEngine:
                 )
                 # Whoever does not travel with the party stays behind.
                 store.release_labels(db)
-                db.execute("DELETE FROM table_scene")
+                store.stay_behind(db, scene.location)
+                for person in store.load_scene(db).people:
+                    if person.lurks and store.same_area(outcome["move_to"], person.place):
+                        store.put_on_scene(db, person.id, False)
             for name in outcome["appears"]:
                 store.put_on_scene(db, ids[name], True)
             for name, person_id in ids.items():
@@ -286,6 +289,7 @@ class TurnEngine:
             for name in notes["left"]:
                 person_id = ids.get(name) or scene.by_name(name).id
                 db.execute("DELETE FROM table_scene WHERE character_id=?", (person_id,))
+                db.execute("DELETE FROM table_homes WHERE character_id=?", (person_id,))
             for fact in outcome["facts"]:
                 db.execute(
                     "UPDATE table_facts SET revealed_turn=? WHERE id=?",
