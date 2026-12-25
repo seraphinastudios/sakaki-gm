@@ -20,7 +20,8 @@ nav button[aria-current="true"] { background: var(--card); border-color: var(--l
 main { padding: 0 var(--gap); }
 section { display: none; }
 main[data-view="story"] #story, main[data-view="people"] #people, main[data-view="seats"] #seats,
-main[data-view="campaign"] #campaign, main[data-view="referee"] #referee { display: block; }
+main[data-view="campaign"] #campaign, main[data-view="pictures"] #pictures,
+main[data-view="referee"] #referee { display: block; }
 .row { display: flex; flex-wrap: wrap; gap: .5rem; margin: .6rem 0; }
 .row.end { justify-content: flex-end; }
 .quiet { color: var(--quiet); font-size: .92rem; }

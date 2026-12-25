@@ -137,6 +137,7 @@ def test_secrets_hold_the_number_to_beat_and_the_reason(play):
     last = play.app.get("/api/gm/state", secrets="1")["secret"]["verdict"]
     assert last["verdict"]["ruling"] == "Hard to sneak here."
     assert last["outcome"]["rolls"][0]["target_number"] == 20
+    assert last["dice"][0].startswith("Tess: Stealth")
 
 
 def test_a_waiting_turn_shows_its_action_but_not_its_verdict(play):

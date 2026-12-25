@@ -22,6 +22,7 @@ let state = null, seats = [], options = null, secrets = false, stream = null;
 let view = "story", live = null, retry = 0, loading = false, again = false;
 // Events that arrive while a state is on its way. The state says which it includes.
 let held = [];
+let pictures = null;
 
 // --- talking to the server ---------------------------------------------------------
 
@@ -109,12 +110,16 @@ function listen() {
   on("story", ({ text }) => { ensureLive().story += text; drawLive(); });
   on("withdrawn", () => { if (live) { live.story = ""; drawLive(); } });
   on("told", ({ text }) => { ensureLive().story = text; drawLive(); $("spoken").textContent = text; });
-  on("changed", load);
-  on("picture", load);
+  on("changed", () => { load(); refreshPictures(); });
+  on("picture", () => { load(); refreshPictures(); });
   on("seat", load);
   if (!secrets) return;
   on("gm", (data) => {
-    if (state && state.secret) { state.secret.verdict = data; drawReferee(); }
+    // The dice came just before, as the lines that everybody sees.
+    if (state && state.secret) {
+      state.secret.verdict = { ...data, dice: ensureLive().dice };
+      drawReferee();
+    }
   });
   on("trouble", ({ text }) => {
     if (state && state.secret) { state.secret.trouble = text; drawReferee(); }
@@ -716,10 +721,9 @@ function drawReferee() {
       last.action && words(`Action: ${last.action}`),
       words(verdict.possible ? "Possible." : `Not possible: ${verdict.reason}. ${outcome.refusal}`),
       verdict.ruling && words(`Ruling: ${verdict.ruling}`),
-      outcome.rolls.map((roll) => el("p", { class: "dice" },
-        `${roll.character}: ${roll.label}: ${roll.total} against ${roll.target_number}, `
-        + (roll.success ? "success" : "failure")
-        + (roll.damage ? `, ${roll.damage} damage` : "") + (roll.reaction ? " (strikes back)" : ""))),
+      outcome.rolls.map((roll, at) => el("p", { class: "dice" }, (last.dice[at] || "")
+        + (Number.isInteger(roll.target_number) ? ` (needed ${roll.target_number})` : "")
+        + (roll.reaction ? " (strikes back)" : ""))),
       outcome.facts.length > 0 && words(`Found out: ${texts(outcome.facts)}`),
       open.length > 0 && words(`Missed: ${texts(open)}`),
       outcome.appears.length > 0 && words(`Comes into view: ${outcome.appears.join(", ")}`),
@@ -771,6 +775,21 @@ function setSecrets(on) {
   }
   listen();
   load();
+  refreshPictures();
+}
+
+/* Pictures are a part of their own, which may be missing. */
+const refreshPictures = () => pictures && pictures.refresh();
+async function findPictures() {
+  try {
+    const { mountPictures } = await import("/static/pictures.js");
+    document.head.append(el("link", { rel: "stylesheet", href: "/static/pictures.css" }));
+    pictures = mountPictures($("pictures-list"), { secrets: () => secrets });
+  } catch {
+    return;
+  }
+  document.querySelector('nav [data-view="pictures"]').hidden = false;
+  refreshPictures();
 }
 
 $("secrets").addEventListener("click", async () => {
@@ -793,3 +812,4 @@ window.addEventListener("pagehide", () => { if (stream) stream.close(); });
 show(matchMedia("(min-width: 900px)").matches ? "people" : "story");
 listen();
 load();
+findPictures();

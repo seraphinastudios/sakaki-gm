@@ -255,6 +255,7 @@ def _secret_state(db, scene: store.Scene) -> dict:
         }
 
     turn = db.execute("SELECT * FROM table_turns ORDER BY id DESC LIMIT 1").fetchone()
+    outcome = json.loads(turn["outcome"]) if turn else {}
     marks = ", ".join("?" for _ in _NOT_PLACES)
     return {
         "people": [person(p) for p in scene.people],
@@ -284,7 +285,8 @@ def _secret_state(db, scene: store.Scene) -> dict:
         ],
         "verdict": {
             "turn": turn["id"], "action": turn["action"],
-            "verdict": json.loads(turn["verdict"]), "outcome": json.loads(turn["outcome"]),
+            "verdict": json.loads(turn["verdict"]), "outcome": outcome,
+            "dice": [rules.dice_line(roll) for roll in outcome["rolls"]],
         } if turn else None,
     }
 
