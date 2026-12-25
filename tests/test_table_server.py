@@ -616,3 +616,20 @@ def test_seats_from_the_start_command(play, tmp_path, capsys):
             main([*arguments, "--model", "x"])
         assert stopped.value.code == 2
     assert "Traceback" not in capsys.readouterr().err
+
+
+def test_a_turn_nobody_typed(play):
+    table, ids, _gm, player = play(Script([verdict(), verdict()]))
+    page, _ = player("Zoey", ids.tess)
+    seen = page.events()
+    table.play(lambda engine: engine.take_turn(ids.tess, {ids.tess}, "I wait."))
+    wait_for(lambda: any(kind == "told" for kind, _ in seen))
+    ready(table)
+    assert len(page.ask("GET", "/api/state")[1]["log"]) == 2
+
+    def fails(_engine):
+        raise ValueError("odd")
+
+    table.play(fails)
+    wait_for(lambda: "odd" in table.trouble)
+    ready(table)

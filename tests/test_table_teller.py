@@ -68,7 +68,7 @@ def server():
 
 def teller(settings, **options):
     return Teller(settings, [Model("first"), Model("second", {"reasoning_effort": "none"})],
-                  first_words=0.3, **options)
+                  **{"first_words": 0.3, "busy_waits": (), **options})
 
 
 def hear(talker, messages=({"role": "user", "content": "go"},)):
@@ -94,6 +94,18 @@ def test_silence_or_refusal_moves_to_the_next_model(server, bad):
     assert answer.model == "second" and heard == ["Yes."]
     assert [body["model"] for body in asked] == ["first", "second"]
     assert asked[1]["reasoning_effort"] == "none"
+
+
+def test_a_busy_key_is_tried_again_and_never_named(server):
+    replies, asked, settings = server
+    replies.update(first=[429, 429, ["Yes.", "stop"]], second=[["No.", "stop"]])
+    answer, heard = hear(teller(settings, busy_waits=(0.01, 0.01)))
+    assert answer.model == "first" and heard == ["Yes."] and len(asked) == 3
+    replies.update(first=[429], second=[429])
+    with pytest.raises(NoAnswer) as failed:
+        hear(teller(settings))
+    assert str(failed.value) == (
+        "first: too many calls at once with this key; second: too many calls at once with this key")
 
 
 @pytest.mark.parametrize("end", ["break", "stall"])
