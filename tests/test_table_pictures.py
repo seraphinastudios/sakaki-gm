@@ -196,6 +196,10 @@ def test_colour_profiles_and_previews_are_dropped():
     data = (data[:2] + b"\xff\xe0\0\x16JFIF\0" + bytes(9) + b"secret"
             + b"\xff\xe2\0\x14ICC_PROFILE\0secret" + data[20:])
     assert b"secret" not in read_picture(data).data
+    data = webp()
+    data = data + b"ICCP\x06\0\0\0secret"
+    data = data[:4] + struct.pack("<I", len(data) - 8) + data[8:]
+    assert b"secret" not in read_picture(data).data
 
 
 # --- drawing ------------------------------------------------------------------
@@ -269,6 +273,9 @@ def test_the_gms_own_words_wait_for_approval(play):
     play.step()
     assert "She hides a letter" in play.gateway.asked[0]["prompt"]
     assert pictures.for_state(play.table)["people"] == {}
+    (row,) = play.get()["pictures"]
+    assert row["prompt"] == ""  # their words may hold a secret
+    assert "letter" in play.get(secrets="1")["pictures"][0]["prompt"]
 
 
 def test_a_second_picture_waits_for_approval(play):
@@ -340,6 +347,8 @@ def test_the_plain_list_never_names_somebody_unknown(play):
 def test_a_name_is_not_painted_on_a_portrait(play):
     quiet(play)
     store.set_public_text(play.db, "character", play.ids.odile, "Odile keeps the inn.")
+    with play.db:
+        play.db.execute("UPDATE characters SET name='Odile Marsh' WHERE id=?", (play.ids.odile,))
     play.post(object=f"character:{play.ids.odile}")
     play.step()
     prompt = play.gateway.asked[0]["prompt"]
@@ -360,10 +369,16 @@ def test_a_place_uses_only_a_story_that_was_told_there(play):
     play.post(object="scene")
     play.step()
     assert "The wheel turns slowly." in play.gateway.asked[0]["prompt"]
+    told(play, "Frogs sing in the marsh.")
     play.table.move_to("The marsh")  # by the GM, without a turn
     play.post(object="scene")
     play.step()
-    assert "wheel" not in play.gateway.asked[1]["prompt"]
+    assert "told about it" not in play.gateway.asked[1]["prompt"]
+    play.table.move_to("The old mill")
+    play.post(object="scene")
+    play.step()
+    assert "wheel" in play.gateway.asked[2]["prompt"]
+    assert "Frogs" not in play.gateway.asked[2]["prompt"]
 
 
 def test_nothing_is_drawn_while_a_turn_is_played(play):
@@ -521,6 +536,32 @@ def test_a_picture_drawn_by_hand_ends_the_wait(play):
     assert play.get()["trouble"] == "" and len(play.gateway.asked) == 2
 
 
+@pytest.mark.parametrize("asked", [True, False])
+def test_a_busy_file_while_describing_only_delays(play, monkeypatch, asked):
+    describe = pictures.describe
+
+    def locked(*_args, **_options):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(pictures, "describe", locked)
+    if asked:
+        play.post(object="scene")
+    play.step()
+    assert play.gateway.asked == [] and play.get()["trouble"] == ""
+    monkeypatch.setattr(pictures, "describe", describe)
+    play.step()
+    assert len(play.gateway.asked) == 1 and play.get()["jobs"] == []
+
+
+def test_a_picture_added_by_hand_ends_the_trouble(play):
+    play.gateway.status = 401
+    play.step()
+    assert "refused the key" in play.get()["trouble"]
+    add(play, "scene", png(), show=True)
+    play.step()
+    assert play.get()["trouble"] == ""
+
+
 def test_a_busy_campaign_file_only_delays(play, monkeypatch):
     read = play.table.read
 
@@ -650,6 +691,35 @@ def test_somebody_else_with_the_same_number_does_not_inherit_a_picture(play):
     assert row["renamed"] and not row["shown"]
     play.post("/show", id=row["id"])
     assert list(pictures.for_state(play.table)["people"]) == [play.ids.odile]
+
+
+def test_somebody_new_under_an_old_number_gets_a_first_picture(play):
+    quiet(play)
+    for name in ("Odile", "Mira"):
+        with play.db:
+            play.db.execute("UPDATE characters SET name=? WHERE id=?", (name, play.ids.odile))
+        play.post(object=f"character:{play.ids.odile}")
+        play.step()
+        assert list(pictures.for_state(play.table)["people"]) == [play.ids.odile]
+
+
+def test_the_settings_are_read_once(play, monkeypatch, tmp_path):
+    """A table that outlives its test must not find this machine's key."""
+    quiet(play)
+    monkeypatch.setenv(pictures.KEY_SETTING, str(tmp_path / "another.key"))
+    monkeypatch.setenv(pictures.URL_SETTING, "http://127.0.0.1:9/none")
+    play.post(object="scene")
+    play.step()
+    assert play.gateway.keys == ["Bearer sk-test"]
+
+
+def test_only_places_are_drawn_with_the_world(play):
+    quiet(play)
+    store.set_public_text(play.db, "world", "prompt", "A misty frontier.")
+    for thing in ("scene", f"character:{play.ids.odile}"):
+        play.post(object=thing)
+        play.step()
+    assert ["misty" in a["prompt"] for a in play.gateway.asked] == [True, False]
 
 
 def test_handouts_have_pictures_once_players_have_them(play):
