@@ -8,7 +8,7 @@ with every part it touches.
 
 | Part | Files |
 |---|---|
-| Server, seats, start command | `table/host.py`, `table/server.py`, `table/seats.py`, `table/__main__.py`, `table/web/theme.css` |
+| Server, seats, start command | `table/host.py`, `table/server.py`, `table/state.py`, `table/seats.py`, `table/demo.py`, `table/__main__.py`, `table/web/theme.css`, `gm-join.*` |
 | Players' page | `table/web/player.html`, `player.js`, `player.css`, `join.html` |
 | Game Master page | `table/web/gm.html`, `gm.js`, `gm.css`, `table/gm_actions.py` |
 | Pictures | `table/pictures.py`, `table/web/pictures.js`, `pictures.css` |
@@ -23,14 +23,21 @@ One thread owns the campaign's database and the `TurnEngine`. Everything else go
 through `Table` in `host.py`:
 
 - `table.call(work)` runs `work(engine)` on that thread and returns its result or
-  raises its error. It waits while a turn is being played.
+  raises its error. It waits while a turn is being played, up to minutes.
+- `table.read(work)` runs `work(db)` at once on a copy in memory, also while a turn is
+  being played. Use it for everything that only looks; changes to it are lost. The
+  `for_state` hooks use it.
 - `table.start(work)` does the same without waiting for the result.
 - `table.publish(kind, data, to="all")` sends an event. `to` is `"all"`, `"gm"` or a
   seat's number. Safe from every thread. **Whatever goes to `"all"` is public.**
+- `table.watch(watcher)` calls `watcher(kind, data, to)` for every event. It must
+  return at once.
+- `table.trouble` says why no model answered last time, for the GM only.
 - `table.status` is one of the words below.
 - `table.data_dir` is a folder next to the campaign file, for the parts' own files.
 
-A part adds its addresses with `register(app)`, called once at the start:
+A part adds its addresses with `register(app)`, called once at the start. `app.table`
+is there already, and `route` takes `max_body` (bytes, 64 KB if not given):
 
 ```python
 def register(app):
@@ -48,7 +55,8 @@ for whoever asked.
 
 `gm_actions.py`, `pictures.py` and `combat.py` are optional: the server calls their
 `register` when the file exists. Pages are served from `table/web/` as
-`/static/<name>`, without a build step and without outside fonts or scripts. The
+`/static/<name>` (`.html`, `.js`, `.css` or `.svg`; small letters), without a build
+step and without outside fonts or scripts. The
 page's security policy allows no inline scripts or styles.
 
 ## Status
@@ -67,7 +75,7 @@ page's security policy allows no inline scripts or styles.
 |---|---|
 | `GET /join/<token>` | `join.html`, which has a button and uses nothing up |
 | `POST /api/join` `{token}` | Sets the cookie, uses the link up |
-| `GET /` | `player.html`, or a short page that says to ask for a link |
+| `GET /` | `player.html`, always. `/api/state` answers 401 without a seat; the page then says to ask for a link |
 | `GET /api/state` | Everything the page shows, see below |
 | `GET /api/log?before=ID` | 50 older lines: `{log: [...]}` |
 | `POST /api/act` `{character, text, request}` | 202 `{}`. `request` is a random text; sending it again does nothing |
@@ -80,6 +88,8 @@ page's security policy allows no inline scripts or styles.
   "seat": {"id": 2, "name": "Zoey"},
   "status": "ready",
   "acting": "",
+  "seq": 41,
+  "live": null,
   "location": "The Wick and Barrel inn",
   "exits": ["The old mill"],
   "place_text": "What the players know about this place",
@@ -103,6 +113,10 @@ page's security policy allows no inline scripts or styles.
 
 - `log` holds the last 50 lines, oldest first. `kind` is `action`, `dice`, `story` or
   `whisper` (to this seat only).
+- `live` is the turn that is being played or waits for its story, which is not in the
+  log yet: `{"who", "text", "dice": [lines], "story": "so far"}`.
+- `seq` is the number of the last event this state includes. Open the events first and
+  ignore every event whose `id` is not greater, so that nothing is lost or shown twice.
 - `acting` is the character whose turn is being played, while that lasts.
 - `picture` and `scene_picture` are an address such as `/pictures/ab12…`, or null.
 - `effects` is a list of short words such as `poisoned`.
@@ -111,7 +125,7 @@ page's security policy allows no inline scripts or styles.
 
 ## Events
 
-Each event is `event: <kind>` with JSON in `data:`. After a lost connection the page
+Each event is `id: <number>`, `event: <kind>` and JSON in `data:`. After a lost connection the page
 loads `/api/state` again; nothing is replayed.
 
 | Kind | Data | Meaning |
@@ -147,11 +161,14 @@ The server prints one secret link at the start: `GET /gm/<secret>` shows a butto
 | `GET /api/gm/state?secrets=0` and every other change to the campaign | Game Master page |
 | `/api/gm/pictures...` and `/pictures/*` | Pictures |
 
-`undo` answers 409 `{"error": ..., "changed": ["notes"]}` when edits would be lost.
+`finish` and `retell` return at once; the story follows as events. `/retell` takes
+`lose_edits` as well. A waiting story is told again by itself after 5, 20 and 60
+seconds. `undo` and `retell` answer 409 `{"error": ..., "changed": ["notes"]}` when edits would be lost.
 `retell` undoes the last turn and tells its story again with the same dice.
 
 ## Hooks between the parts
 
 - `pictures.for_state(table)` returns `{"scene": address or None, "people":
   {id: address}}` with only what players may see. The server fills in the state.
-- `combat.for_state(engine)` returns `{"fight": ..., "effects": {id: [words]}}`.
+- `combat.for_state(engine)` gets an object of which only `.db` (the copy) may be used,
+  and returns `{"fight": ..., "effects": {id: [words]}}`.
