@@ -7,6 +7,7 @@ stored before the story is told and applied afterwards.
 from __future__ import annotations
 
 import random
+import re
 
 from sakaki_gm.checks import (
     ability_modifier,
@@ -56,11 +57,13 @@ _CLASSES = {
 
 
 def _class(person: Person) -> tuple[tuple, tuple]:
+    """Weapons of every class on the sheet, and the saving throws of the first."""
     text = str(person.data.get("class") or person.data.get("char_class") or "").casefold()
-    for name, known in _CLASSES.items():
-        if name in text:
-            return known
-    return ("simple",), ()
+    found = sorted((text.index(name), name) for name in _CLASSES if name in text)
+    if not found:
+        return ("simple",), ()
+    weapons = tuple(word for _at, name in found for word in _CLASSES[name][0])
+    return weapons, _CLASSES[found[0][1]][1]
 
 
 def _proficiency(person: Person) -> int:
@@ -71,6 +74,7 @@ def _proficiency(person: Person) -> int:
 
 
 def armor_class(person: Person) -> int:
+    """The number on the sheet. Worn armor is not worked out here."""
     try:
         return int(person.data.get("ac"))
     except (TypeError, ValueError):
@@ -124,10 +128,17 @@ def _attack(rng, attacker: Person, target: Person, weapon_name: str) -> dict:
     }
     if not hit:
         return result
-    parsed = parse_damage_expression(damage) if damage else None
-    if parsed is None:
+    if not damage:
         result["damage"] = max(1, 1 + ability)
         result["damage_type"] = "bludgeoning"
+        return result
+    parsed = parse_damage_expression(damage)
+    if parsed is None:
+        # "1 piercing" for a blowgun; a net has no damage at all.
+        flat = re.match(r"\s*(\d+)\s*(\w*)", str(damage))
+        if flat:
+            result["damage"] = max(0, int(flat[1]) + ability)
+            result["damage_type"] = flat[2]
         return result
     count = parsed["count"] * (2 if critical else 1)
     dice = [rng.randint(1, parsed["sides"]) for _ in range(count)]
@@ -166,6 +177,9 @@ def resolve(scene: Scene, actor: Person, verdict: dict, rng: random.Random) -> d
         "facts": [],
         "appears": [],
         "move_to": "",
+        # Names are for reading. A rename while the turn waits must not matter.
+        "ids": {},
+        "left_behind": [],
     }
     if not verdict["possible"]:
         outcome["refusal"] = _SENTENCES[verdict["reason"]].format(name=actor.name)
@@ -185,22 +199,24 @@ def resolve(scene: Scene, actor: Person, verdict: dict, rng: random.Random) -> d
             "kind": check["kind"],
             "reaction": reaction,
             "target": "",
+            "damage_to": None,
         }
         if check["kind"] == "attack":
             target = scene.by_name(check["target"])
-            if is_down(target) and not reaction:
+            if is_down(target):
                 return None
             entry.update(_attack(rng, person, target, check["weapon"]))
             entry["target"] = target.name
             entry["label"] = f"attack on {target.name} ({entry['weapon']})"
-            if entry["success"]:
-                was_up = not is_down(target)
+            outcome["ids"][target.name] = target.id
+            entry["damage_to"] = target.id if entry["damage"] else None
+            if entry["damage"]:
                 outcome["damage"][str(target.id)] = (
                     outcome["damage"].get(str(target.id), 0) + entry["damage"]
                 )
                 if left[target.id] is not None:
                     left[target.id] -= entry["damage"]
-                entry["target_falls"] = was_up and is_down(target)
+                entry["target_falls"] = is_down(target)
         else:
             entry["label"], result = _test(rng, person, check)
             entry.update(result)
@@ -218,11 +234,21 @@ def resolve(scene: Scene, actor: Person, verdict: dict, rng: random.Random) -> d
     for item in verdict["reveals"]:
         if earned(item) and item["fact"] not in outcome["facts"]:
             outcome["facts"].append(item["fact"])
-    for item in verdict["appears"]:
-        if earned(item) and item["character"] not in outcome["appears"]:
-            outcome["appears"].append(item["character"])
     if verdict["move"] is not None and earned(verdict["move"]):
         outcome["move_to"] = verdict["move"]["place"]
+    for item in verdict["appears"]:
+        # Someone attacked where the party just was does not travel along.
+        if item.get("was_here") and outcome["move_to"]:
+            continue
+        if earned(item) and item["character"] not in outcome["appears"]:
+            outcome["appears"].append(item["character"])
+            outcome["ids"][item["character"]] = scene.by_name(item["character"]).id
+    if outcome["move_to"]:
+        outcome["left_behind"] = [
+            p.id for p in scene.people
+            if not p.party and p.name not in outcome["appears"]
+            and (p.visible or p.name in outcome["ids"])
+        ]
 
     reaction = verdict["reaction"]
     if reaction is not None:

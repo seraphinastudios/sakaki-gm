@@ -23,7 +23,11 @@ MACHINE_HEADER = "x-litellm-model-id"
 
 
 class NoAnswer(RuntimeError):
-    """No model gave a usable answer."""
+    """No model gave a usable answer. The text says why, and is for the GM only."""
+
+
+class WrongKey(NoAnswer):
+    """The server does not know the key, so another model will not help."""
 
 
 class _Cut(Exception):
@@ -73,13 +77,18 @@ class Teller:
             order.insert(0, self._preferred)
         return order
 
-    def _worked(self, index: int, order: list[int]) -> None:
+    def _failed(self, index: int) -> None:
+        if index == self._preferred:
+            self._preferred = 0
+
+    def _worked(self, index: int) -> None:
         if index == 0:
+            # One slow start may be a model being loaded.
             self._slow = self._slow + 1 if self._first_after > SLOW_SECONDS else 0
             if self._slow < 2 or len(self.models) == 1:
                 return
             index = 1
-        elif order[0] != 0:
+        elif index == self._preferred and self._clock() < self._preferred_until:
             return
         self._slow = 0
         self._preferred = index
@@ -110,25 +119,26 @@ class Teller:
                 if not chunk.choices:
                     continue
                 finish = chunk.choices[0].finish_reason or finish
-                text = chunk.choices[0].delta.content
+                text = _clean(chunk.choices[0].delta.content or "")
                 if text:
                     if waiting:
                         waiting = False
                         self._first_after = self._clock() - started
                     yield machine, text
+                elif waiting and self._clock() - started > self.first_words:
+                    # Some models think out loud in a field of its own.
+                    raise _Cut(f"{model.name} took too long to begin")
             if finish is None:
                 raise _Cut(f"{model.name} broke off")
             if finish == "length":
                 yield machine, None
-        except (openai.AuthenticationError, openai.PermissionDeniedError):
-            # Another model will not help against a wrong key.
+        except _Cut:
             raise
-        except openai.OpenAIError as exc:
-            raise _Cut(f"{model.name}: {type(exc).__name__} {str(exc)[:200]}") from exc
+        except openai.AuthenticationError as exc:
+            raise WrongKey("The model server refuses the key.") from exc
         except Exception as exc:
-            if not _is_network_error(exc):
-                raise
-            raise _Cut(f"{model.name}: {type(exc).__name__}") from exc
+            # Also errors of the HTTP library, and pieces that make no sense.
+            raise _Cut(f"{model.name}: {type(exc).__name__} {str(exc)[:200]}") from exc
         finally:
             if stream is not None:
                 stream.close()
@@ -143,9 +153,8 @@ class Teller:
                 "json_schema": {"name": "answer", "strict": True, "schema": schema},
             },
         }
-        order = self._order()
         problems = []
-        for index in order:
+        for index in self._order():
             model = self.models[index]
             asked = messages
             try:
@@ -155,13 +164,13 @@ class Teller:
                         text += piece or ""
                     text = _without_thinking(text)
                     try:
-                        value = read(json.loads(text))
-                    except json.JSONDecodeError:
+                        value = read(_parse(text))
+                    except (json.JSONDecodeError, RecursionError):
                         problem = "The answer was not complete JSON."
                     except InvalidAnswer as exc:
                         problem = str(exc)
                     else:
-                        self._worked(index, order)
+                        self._worked(index)
                         return Answer(value, model.name, machine)
                     problems.append(f"{model.name}: {problem}")
                     asked = [
@@ -171,6 +180,7 @@ class Teller:
                     ]
             except _Cut as exc:
                 problems.append(str(exc))
+            self._failed(index)
         raise NoAnswer("; ".join(problems))
 
     def tell(
@@ -179,9 +189,8 @@ class Teller:
     ) -> Answer:
         """Plain text, passed on as it comes. A broken story is withdrawn."""
         options = {"max_tokens": max_tokens, "temperature": temperature}
-        order = self._order()
         problems = []
-        for index in order:
+        for index in self._order():
             model = self.models[index]
             text, machine, shown, cut = "", "", 0, False
             try:
@@ -191,6 +200,10 @@ class Teller:
                         break
                     text += piece
                     ready = _without_thinking(text, unfinished=True)
+                    if len(ready) < shown:
+                        # What was shown turns out to be thinking.
+                        on_withdrawn()
+                        shown = 0
                     if len(ready) > shown:
                         on_text(ready[shown:])
                         shown = len(ready)
@@ -199,22 +212,26 @@ class Teller:
                     text = _whole_sentences(text)
                 if not text:
                     raise _Cut(f"{model.name} said nothing")
-            except _Cut as exc:
-                problems.append(str(exc))
+            except (_Cut, WrongKey) as exc:
                 if shown:
                     on_withdrawn()
+                if isinstance(exc, WrongKey):
+                    raise
+                problems.append(str(exc))
+                self._failed(index)
                 continue
-            self._worked(index, order)
+            self._worked(index)
             return Answer(text, model.name, machine)
         raise NoAnswer("; ".join(problems))
 
 
-def _is_network_error(exc: Exception) -> bool:
-    """Errors in the middle of a stream come straight from the HTTP library."""
-    return isinstance(exc, OSError) or any(
-        cls.__module__.split(".")[0] in ("httpx", "httpx2", "httpcore", "httpcore2")
-        for cls in type(exc).__mro__
-    )
+def _clean(text: str) -> str:
+    """JSON may hold half a character, which can be neither stored nor sent."""
+    return text.encode("utf-8", "replace").decode("utf-8")
+
+
+def _parse(text: str):
+    return json.loads(_clean(json.dumps(json.loads(text), ensure_ascii=False)))
 
 
 def _without_thinking(text: str, *, unfinished: bool = False) -> str:
@@ -223,7 +240,8 @@ def _without_thinking(text: str, *, unfinished: bool = False) -> str:
     if unfinished and len(start) < 7 and "<think>".startswith(start):
         return ""
     if not start.startswith("<think>"):
-        return text
+        # Some models leave out the opening tag.
+        return text.rpartition("</think>")[2].lstrip() if "</think>" in text else text
     _thoughts, closed, rest = start.partition("</think>")
     return rest.lstrip() if closed else ""
 

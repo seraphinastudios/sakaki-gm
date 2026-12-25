@@ -1,15 +1,15 @@
 """The model client against a real local streaming server."""
+import contextlib
 import json
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-import openai
 import pytest
 
 from sakaki_gm.table.prompts import InvalidAnswer
 from sakaki_gm.table.teller import (
-    Model, NoAnswer, Teller, _whole_sentences, _without_thinking,
+    Model, NoAnswer, Teller, WrongKey, _whole_sentences, _without_thinking,
 )
 
 
@@ -41,13 +41,17 @@ def server():
                 if piece == "stall":
                     time.sleep(1)
                     return
+                if isinstance(piece, bytes):
+                    self.wfile.write(b"data: " + piece + b"\n\n")
+                    continue
                 finish = piece if piece in ("stop", "length") else None
                 chunk = {"id": "1", "object": "chat.completion.chunk", "created": 1, "model": "m",
                          "choices": [{"index": 0, "finish_reason": finish,
                                       "delta": {} if finish else {"content": piece}}]}
                 self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
                 self.wfile.flush()
-            self.wfile.write(b"data: [DONE]\n\n")
+            with contextlib.suppress(OSError):
+                self.wfile.write(b"data: [DONE]\n\n")
 
         def log_message(self, *_args):
             pass
@@ -80,7 +84,7 @@ def test_text_streams_and_names_its_machine(server):
     assert "reasoning_effort" not in asked[0]
 
 
-@pytest.mark.parametrize("bad", ["silent", 503, 429])
+@pytest.mark.parametrize("bad", ["silent", 503, 429, 403])
 def test_silence_or_refusal_moves_to_the_next_model(server, bad):
     replies, asked, settings = server
     replies.update(first=[bad], second=[["Yes.", "stop"]])
@@ -96,6 +100,38 @@ def test_a_story_that_breaks_off_is_withdrawn(server, end):
     replies.update(first=[["Half", end]], second=[["Whole.", "stop"]])
     answer, heard = hear(teller(settings))
     assert heard == ["Half", None, "Whole."] and answer.value == "Whole."
+
+
+@pytest.mark.parametrize("junk", [
+    b'{"choices": [', b'{"choices": [{"index": 0, "delta": null}]}', b'{"error": {"message": "no"}}',
+])
+def test_a_garbled_stream_is_withdrawn(server, junk):
+    replies, _asked, settings = server
+    replies.update(first=[["Half", junk, "stop"]], second=[["Whole.", "stop"]])
+    answer, heard = hear(teller(settings))
+    assert heard == ["Half", None, "Whole."] and answer.value == "Whole."
+
+
+def test_thinking_in_another_field_does_not_count_as_words(server):
+    replies, _asked, settings = server
+    thought = b'{"choices": [{"index": 0, "delta": {"reasoning_content": "hm"}}]}'
+    replies.update(first=[[thought] * 5 + ["Late.", "stop"]], second=[["Yes.", "stop"]])
+    now = [0.0]
+
+    def clock():
+        now[0] += 0.2
+        return now[0]
+
+    assert hear(teller(settings, clock=clock))[0].model == "second"
+
+
+def test_a_dead_second_choice_is_not_asked_first_every_time(server):
+    replies, asked, settings = server
+    replies.update(first=[503, ["A.", "stop"]], second=[["B.", "stop"], 503])
+    talker = teller(settings)
+    for _ in range(4):
+        hear(talker)
+    assert [b["model"] for b in asked] == ["first", "second", "second", "first", "first", "first"]
 
 
 def test_after_a_switch_it_stays_for_a_while(server):
@@ -134,7 +170,7 @@ def test_no_model_left(server):
 def test_a_wrong_key_is_not_hidden_by_the_next_model(server):
     replies, asked, settings = server
     replies.update(first=[401], second=[["Yes.", "stop"]])
-    with pytest.raises(openai.AuthenticationError):
+    with pytest.raises(WrongKey, match="refuses the key"):
         hear(teller(settings))
     assert len(asked) == 1
 
@@ -167,6 +203,21 @@ def test_thinking_is_never_shown(server):
     answer, heard = hear(teller(settings))
     assert answer.value == "Hello." and heard == ["Hello."]
     assert _without_thinking("<think>never closed") == ""
+
+
+def test_thinking_without_an_opening_tag_is_withdrawn(server):
+    replies, _asked, settings = server
+    replies["first"] = [["my plan", "</think>Hello.", "stop"]]
+    answer, heard = hear(teller(settings))
+    assert answer.value == "Hello." and heard == ["my plan", None, "Hello."]
+
+
+@pytest.mark.parametrize("text", ["[" * 100_000, '{"ok": "\\ud800"}'])
+def test_strange_json_is_handled(server, text):
+    replies, _asked, settings = server
+    replies.update(first=[[text, "stop"]], second=[['{"ok": "?"}', "stop"]])
+    answer = teller(settings).ask_json([{"role": "user", "content": "go"}], {}, _read)
+    assert answer.value == "?"
 
 
 def test_an_answer_that_ran_out_of_room_ends_with_a_sentence(server):

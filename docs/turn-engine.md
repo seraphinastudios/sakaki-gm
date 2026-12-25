@@ -16,6 +16,9 @@ desk does not use it.
 4. A short **notes** call suggests an event for the log and who left the scene.
 5. Everything is **saved** in one transaction.
 
+A finished story is kept with the pending turn, so a failed save never leads to a
+second version of it.
+
 If no model can tell the story, `take_turn` raises `StoryWaiting`. The dice are
 kept, and `resume()` tells the story later, also after a restart.
 `drop_pending()` forgets the turn instead.
@@ -28,25 +31,42 @@ kept, and `resume()` tells the story later, also after a restart.
   or is out of view does not.
 - An item the character does carry is never "missing".
 - A fact or a person tied to a check appears only with that result. If the link is
-  unclear, nothing is revealed.
-- Whoever the last two stories named counts as present, because the players see
-  them there.
+  unclear, nothing is revealed. One action reveals at most three facts.
+- The name of a new place may only use words the players have already seen, or
+  the name of an exit.
+- Whoever the last two stories at this place named can be attacked, unless they
+  were left behind or the GM keeps them hidden.
 
-Armor class, bonuses, proficiency, damage and difficulty numbers come from the
-sheet and the 5e tables. A 20 always hits and doubles the dice; a 1 always misses.
+Bonuses, proficiency, damage and difficulty numbers come from the sheet and the 5e
+tables. Armor class is the number on the sheet; worn armor is not worked out. A 20
+always hits and doubles the dice; a 1 always misses.
+
+Two characters with the same name are called "Goblin" and "Goblin 2" at the table.
 
 Not covered yet: initiative, conditions, death saves, healing, spell slots and
 advantage. Someone at 0 hit points cannot act until the GM changes that.
 
 ## Preparing a campaign
 
-Everything already written counts as secret, except the players' own characters
-and the names of places and exits. With `sakaki_gm.table.store`:
+Everything already written counts as secret, except:
+
+- the players' own characters, with their sheets and the names of their items;
+- the names and condition of allies and of everybody in view, and the weapon
+  somebody attacks with;
+- the names of places and exits;
+- the shared log, including what the desk wrote there earlier.
+
+A character belongs to the party when the role holds nothing but words like player,
+protagonist, ally, companion or party member. "Ally of the marsh king" does not.
+
+With `sakaki_gm.table.store`:
 
 - `set_public_text(db, kind, ref, text)` sets what the players know about a
   character, place, quest or note, or about the world (`"world", "prompt"`).
-- `add_fact(db, text)` adds a secret that can be revealed. Without facts, people
-  in the story have no answers to give.
+- `add_fact(db, text, needs_roll=False)` adds a secret that can be revealed.
+  Without facts, people in the story have no answers to give. With `needs_roll`,
+  asking nicely is never enough. The referee reads the oldest open facts first,
+  about 2,000 tokens of them, so keep the list to what matters now.
 - `set_present(db, character_id, visible=True)` puts someone on the scene.
   `visible=False` hides them from everybody but the referee.
 
@@ -56,15 +76,20 @@ There is no screen for this yet; it belongs to the GM page.
 
 A copy of the campaign is kept in `turns/` next to the campaign file before each
 of the last ten turns. `undo()` restores the latest one. If anything was edited
-after the turn, it raises `ChangedSinceTurn` and names the tables;
+during or after the turn, it raises `ChangedSinceTurn` and names the tables;
 `undo(lose_edits=True)` goes ahead. The replaced state is kept in `backups/`.
 
 ## Models
 
 `Teller` takes a list of models. It moves to the next one when a model says
 nothing for 30 seconds, refuses or breaks off, and stays there for five minutes.
-It also moves on after two slow starts in a row, because one slow start is only a
-model being loaded.
+It also moves on after two slow starts in a row, because one slow start may only be
+a model being loaded. A key that the server refuses stops it at once.
+
+The texts of `NoAnswer` and `StoryWaiting` name models and errors. Show them to the
+GM only; the text of `TurnRefused` is fine for players.
+
+`renew_recap()` folds older lines into a short recap. Nothing calls it by itself.
 
 To compare models on a short scene with a throwaway campaign:
 

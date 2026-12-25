@@ -87,7 +87,7 @@ def build(path):
     store.set_public_text(db, "world", "prompt",
                           "Low-magic frontier; a marsh road between small towns. Eerie, warm, a little funny.")
     store.add_fact(db, "Odile says that Perrin always called the mill dog Bristle.")
-    store.add_fact(db, "Under a flour sack in the mill lies a trapdoor to the cellar.")
+    store.add_fact(db, "Under a flour sack in the mill lies a trapdoor to the cellar.", needs_roll=True)
     return db, tess, bram
 
 

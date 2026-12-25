@@ -1,6 +1,6 @@
 # Web table: play in the browser, run by local models (design)
 
-Status: proposal. Nothing here is built yet.
+Status: approved. The [turn engine](turn-engine.md) is built; the server and the pages are not.
 
 ## Goal
 
@@ -102,7 +102,8 @@ Each call gets a fixed budget well under the gateway's 16,384 tokens:
 - the last 20 or so story lines, without the app's own messages;
 - a running recap, renewed by a small model after each scene.
 
-The referee also gets armor class, hit points, hidden creatures and secrets.
+The referee also gets the hit points of the party, how hurt everybody else looks, hidden
+creatures and secrets. Code looks up armor class itself.
 
 ### Secrets
 
@@ -149,7 +150,7 @@ backup is not available. So:
 
 Checked through the gateway on 2026-12-24: a cancelled request frees its slot, a
 response header names the machine that answered, and the 30B and the 14B both
-followed a strict JSON schema. Still to settle in the turn engine's pull request: whether the 8B
+followed a strict JSON schema. Still to settle: whether the 8B
 referees well enough. If it doesn't, the table pauses and says why.
 
 ## Joining and safety

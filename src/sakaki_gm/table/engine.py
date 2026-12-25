@@ -14,7 +14,7 @@ from dataclasses import dataclass
 
 from sakaki_gm.gm import _resolve_location_object, _write_events
 from sakaki_gm.table import prompts, rules, store
-from sakaki_gm.table.teller import NoAnswer, Teller
+from sakaki_gm.table.teller import Answer, NoAnswer, Teller, _clean
 
 MAX_ACTION = 1000
 RECAP_AFTER_LINES = 30
@@ -25,7 +25,11 @@ class TurnRefused(ValueError):
 
 
 class StoryWaiting(RuntimeError):
-    """The dice are rolled and stored, but no model could tell the story."""
+    """The dice are rolled and stored, but no model could tell the story.
+
+    The text names models and server errors. Like that of ``NoAnswer``, it is for
+    the GM page; players only need to know that the table waits.
+    """
 
 
 class ChangedSinceTurn(RuntimeError):
@@ -56,7 +60,11 @@ class TurnEngine:
     ``emit(kind, data)`` receives what the pages show: ``dice`` (public lines),
     ``story`` (a piece of text), ``withdrawn`` (drop the partial story),
     ``told`` (the final text) and ``undone``. ``gm`` carries what only the GM
-    page may show.
+    page may show. ``dice``, ``told`` and ``gm`` name their turn, because a
+    resumed turn sends them again.
+
+    One thread owns the engine and its connection. Other writes, such as the GM
+    page's, go through the same thread.
     """
 
     def __init__(self, db, db_path, teller: Teller, *, recapper: Teller | None = None,
@@ -80,7 +88,7 @@ class TurnEngine:
 
     def take_turn(self, actor_id: int, controls, action: str) -> Turn:
         """Play one action. ``controls`` holds the ids this player may act for."""
-        action = " ".join(str(action or "").split())
+        action = " ".join(_clean(str(action or "")).split())
         if not action:
             raise TurnRefused("Say what your character does.")
         if len(action) > MAX_ACTION:
@@ -98,7 +106,7 @@ class TurnEngine:
             answer = self.teller.ask_json(
                 prompts.referee_messages(scene, actor, mine, action),
                 prompts.referee_schema(scene, mine),
-                lambda raw: prompts.read_verdict(raw, scene, actor, mine),
+                lambda raw: prompts.read_verdict(raw, scene, actor, mine, action),
             )
             verdict = answer.value
             outcome = rules.resolve(scene, actor, verdict, self.rng)
@@ -114,7 +122,7 @@ class TurnEngine:
             return self._finish(row["id"])
 
     def drop_pending(self) -> None:
-        """Forget a turn whose story was never told. Nothing else changed."""
+        """Forget a turn that was not saved. Nothing else changed."""
         with self._one_at_a_time():
             row = self.pending()
             if row is None:
@@ -158,11 +166,24 @@ class TurnEngine:
         scene = store.load_scene(self.db)
         actor = scene.by_id(row["actor_id"])
         if actor is None:
-            raise TurnRefused("The acting character no longer exists.")
+            raise TurnRefused("The acting character no longer exists. Drop this turn.")
         dice = [rules.dice_line(roll) for roll in outcome["rolls"]]
-        self.emit("dice", dice)
+        self.emit("dice", {"turn": turn_id, "lines": dice})
         self.emit("gm", {"turn": turn_id, "verdict": verdict, "outcome": outcome})
 
+        if row["story"]:
+            told = Answer(row["story"], row["model"], row["machine"])
+        else:
+            told = self._tell(row, scene, actor, outcome)
+        story = told.value
+        self.emit("told", {"turn": turn_id, "text": story})
+        notes = self._take_notes(scene, outcome, story)
+        self._save(row, scene, actor, outcome, dice, story, notes, told)
+        return Turn(turn_id, story, dice, outcome, verdict, told.model, told.machine)
+
+    def _tell(self, row, scene, actor, outcome) -> Answer:
+        """Tell the story and keep it, so that nobody hears two versions of it."""
+        self._who_falls_now(scene, outcome)
         place = scene.place
         if outcome["move_to"]:
             place = _resolve_location_object(self.db, outcome["move_to"])
@@ -177,12 +198,28 @@ class TurnEngine:
             )
         except NoAnswer as exc:
             raise StoryWaiting(str(exc)) from exc
-        story = told.value
-        self.emit("told", story)
-        notes = self._take_notes(scene, outcome, story)
-        self._save(row, scene, actor, outcome, dice, story, notes, told)
-        self.snapshots.mark_done(turn_id)
-        return Turn(turn_id, story, dice, outcome, verdict, told.model, told.machine)
+        with self.db:
+            self.db.execute(
+                "UPDATE table_turns SET outcome=?, story=?, model=?, machine=? WHERE id=?",
+                (json.dumps(outcome, ensure_ascii=False), told.value, told.model,
+                 told.machine, row["id"]),
+            )
+        return told
+
+    @staticmethod
+    def _who_falls_now(scene, outcome) -> None:
+        """The GM may have changed hit points while the turn was waiting."""
+        for target_id, amount in outcome["damage"].items():
+            person = scene.by_id(int(target_id))
+            hits = [
+                roll for roll in outcome["rolls"]
+                if roll["damage_to"] == int(target_id)
+            ]
+            if person is None or person.hp is None:
+                continue
+            for hit in hits:
+                hit["target_falls"] = False
+            hits[-1]["target_falls"] = 0 < person.hp <= amount
 
     def _take_notes(self, scene, outcome, story: str) -> dict:
         """Suggestions only. The turn is saved without them when they fail."""
@@ -199,7 +236,12 @@ class TurnEngine:
 
     def _save(self, row, scene, actor, outcome, dice, story, notes, told) -> None:
         db = self.db
+        ids = outcome["ids"]
+        db.commit()
         with db:
+            # From here on nobody else writes, so every earlier edit is noticed.
+            db.execute("BEGIN IMMEDIATE")
+            edited = self.snapshots.edited_meanwhile(row["id"])
             for speaker, message in [
                 (actor.name, row["action"]), *(("Dice", line) for line in dice), ("GM", story),
             ]:
@@ -218,20 +260,16 @@ class TurnEngine:
                 # Whoever does not travel with the party stays behind.
                 db.execute("DELETE FROM table_scene")
             for name in outcome["appears"]:
-                db.execute(
-                    "INSERT OR REPLACE INTO table_scene (character_id, visible) VALUES (?, 1)",
-                    (scene.by_name(name).id,),
-                )
+                store.put_on_scene(db, ids[name], True)
             for roll in outcome["rolls"]:
                 if roll["kind"] == "attack" and not roll["reaction"]:
                     db.execute(
                         "UPDATE table_scene SET attacked=1 WHERE character_id=?",
-                        (scene.by_name(roll["target"]).id,),
+                        (ids[roll["target"]],),
                     )
             for name in notes["left"]:
-                db.execute(
-                    "DELETE FROM table_scene WHERE character_id=?", (scene.by_name(name).id,)
-                )
+                person_id = ids.get(name) or scene.by_name(name).id
+                db.execute("DELETE FROM table_scene WHERE character_id=?", (person_id,))
             for fact in outcome["facts"]:
                 db.execute(
                     "UPDATE table_facts SET revealed_turn=? WHERE id=?",
@@ -243,16 +281,18 @@ class TurnEngine:
                 "UPDATE table_turns SET status='done', story=?, model=?, machine=? WHERE id=?",
                 (story, told.model, told.machine, row["id"]),
             )
+            after = self.snapshots.fingerprint()
+        self.snapshots.mark_done(row["id"], edited, after)
 
     def _hurt(self, person_id: int, amount: int) -> None:
         """Subtract from what is there now; the GM may have changed it meanwhile."""
         row = self.db.execute("SELECT data FROM characters WHERE id=?", (person_id,)).fetchone()
-        data = json.loads(row["data"]) if row else {}
-        key = "hp_current" if "hp_current" in data else "hp"
-        try:
-            data[key] = max(0, int(data[key]) - amount)
-        except (KeyError, TypeError, ValueError):
+        data = store.read_sheet(row["data"]) if row else {}
+        current = store.hit_points(data)
+        if current is None:
             return
+        only_hp = "hp" in data and "hp_current" not in data
+        data["hp" if only_hp else "hp_current"] = max(0, current - amount)
         self.db.execute(
             "UPDATE characters SET data=? WHERE id=?",
             (json.dumps(data, ensure_ascii=False), person_id),
@@ -277,7 +317,11 @@ class TurnEngine:
             return turn_id
 
     def renew_recap(self, *, force: bool = False) -> bool:
-        """Fold older public lines into the recap. Safe to skip or repeat."""
+        """Fold public lines into the recap, the oldest first. Safe to skip.
+
+        Nothing calls this by itself. A long log takes several calls: repeat it
+        while it returns True.
+        """
         if self.recapper is None:
             return False
         with self._one_at_a_time():
@@ -286,6 +330,7 @@ class TurnEngine:
             lines = store.public_lines(self.db, after=through)
             if not lines or (len(lines) < RECAP_AFTER_LINES and not force):
                 return False
+            lines = prompts.recap_batch(lines)
             try:
                 told = self.recapper.tell(
                     prompts.recap_messages(text, lines), max_tokens=400, temperature=0.2

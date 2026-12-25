@@ -69,8 +69,8 @@ def campaign(tmp_path):
 def verdict(**changes):
     fights = any(c["kind"] == "attack" for c in changes.get("checks", []))
     return {
-        "ruling": "", "involves": ["attack"] if fights else [], "possible": True, "reason": "none", "checks": [], "reveals": [],
-        "appears": [], "missing": "none",
+        "ruling": "", "involves": ["attack"] if fights else [], "possible": True,
+        "reason": "none", "checks": [], "reveals": [], "appears": [], "missing": "none",
         "move": {"place": "", "when": "always", "check": "none"},
         "reaction": {"character": "none", "weapon": "unarmed", "target": "none"}, **changes,
     }

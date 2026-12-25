@@ -1,3 +1,5 @@
+import random
+
 import pytest
 from table_campaign import Dice, attack, campaign, check, verdict
 
@@ -135,3 +137,117 @@ def test_a_bystander_strikes_back_only_when_attacked(tmp_path):
 def test_a_carried_item_is_not_missing(tmp_path):
     with pytest.raises(prompts.InvalidAnswer, match="does carry: Dagger"):
         play(tmp_path, verdict(possible=False, reason="missing item", missing="a dagger"))
+
+
+def test_odd_answers_of_any_shape_are_refused_not_crashed(tmp_path):
+    db, _path, ids = campaign(tmp_path)
+    store.add_fact(db, "A secret.")
+    store.set_present(db, ids.snikket)
+    scene = store.load_scene(db)
+    tess = scene.by_name("Tess")
+    condition = {"when": "always", "check": "none"}
+    good = verdict(
+        checks=[attack(), check(id="c2")],
+        reveals=[{"fact": "F1", **condition}],
+        appears=[{"character": "Snikket", **condition}],
+        move={"place": "The cellar", **condition},
+        reaction={"character": "Snikket", "weapon": "unarmed", "target": "Tess"},
+    )
+
+    def spoiled(value):
+        """The answer again and again, each time with one odd value in it."""
+        for odd in (None, True, 5, 1.5, "x", [], [1], [[]], {}, {"a": []}):
+            yield odd
+        if isinstance(value, dict):
+            for key in value:
+                for odd in spoiled(value[key]):
+                    yield {**value, key: odd}
+        if isinstance(value, list):
+            for index in range(len(value)):
+                for odd in spoiled(value[index]):
+                    yield [*value[:index], odd, *value[index + 1:]]
+
+    refused = 0
+    for base in (good, {**good, "possible": False, "reason": "missing item", "missing": "rope"}):
+        assert prompts.read_verdict(base, scene, tess, {"Tess"}, "I go to the cellar.")
+        for raw in spoiled(base):
+            try:
+                result = prompts.read_verdict(raw, scene, tess, {"Tess"}, "I go to the cellar.")
+            except prompts.InvalidAnswer:
+                refused += 1
+            else:
+                rules.resolve(scene, tess, result, random.Random(1))
+    assert refused > 50
+
+
+def test_only_a_few_facts_at_once_and_hard_ones_need_a_roll(tmp_path):
+    db, _path, _ids = campaign(tmp_path)
+    for number in range(20):
+        store.add_fact(db, f"Secret {number}.", needs_roll=number == 0)
+    scene = store.load_scene(db)
+    reveals = [{"fact": f"F{n}", "when": "always", "check": "none"} for n in range(1, 21)]
+    result = prompts.read_verdict(verdict(reveals=reveals), scene, scene.by_name("Tess"), {"Tess"})
+    assert [r["fact"] for r in result["reveals"]] == ["F2", "F3", "F4"]
+
+
+@pytest.mark.parametrize("missing, carried", [
+    ("a dagger", True), ("Dagger", True), ("dagger of fireballs", False), ("rope", False),
+])
+def test_what_counts_as_missing(tmp_path, missing, carried):
+    raw = verdict(possible=False, reason="missing item", missing=missing)
+    if carried:
+        with pytest.raises(prompts.InvalidAnswer, match="does carry"):
+            play(tmp_path, raw)
+    else:
+        assert play(tmp_path, raw)[0]["refusal"]
+
+
+@pytest.mark.parametrize("damage, dealt", [("1 piercing", 4), ("special", 0)])
+def test_weapons_without_dice(tmp_path, damage, dealt):
+    db, _path, ids = campaign(tmp_path)
+    store.set_present(db, ids.snikket)
+    scene = store.load_scene(db)
+    tess = scene.by_name("Tess")
+    tess.weapons["Dagger"]["damage"] = damage
+    result = prompts.read_verdict(verdict(checks=[attack()]), scene, tess, {"Tess"})
+    outcome = rules.resolve(scene, tess, result, Dice(15))
+    assert sum(outcome["damage"].values()) == dealt
+    assert ("does no harm" in " ".join(prompts.what_happened(outcome, []))) is (dealt == 0)
+
+
+def test_two_classes_know_the_weapons_of_both(tmp_path):
+    db, _path, _ids = campaign(tmp_path)
+    bram = store.load_scene(db).by_name("Bram")
+    bram.data["class"] = "Fighter 1 / Bard 4"
+    assert rules.knows_weapon(bram, "Halberd", {"category": "martial melee"})
+    assert rules._class(bram)[1] == ("str", "con")
+
+
+def test_unreadable_hit_points_mean_unhurt_not_immortal():
+    assert store.hit_points({"hp_current": None, "hp_max": 5}) == 5
+    assert store.hit_points({"hp": "7"}) == 7
+    assert store.hit_points({}) is None
+
+
+def test_nobody_strikes_someone_who_is_already_down(tmp_path):
+    db, _path, ids = campaign(tmp_path)
+    store.set_present(db, ids.snikket)
+    scene = store.load_scene(db)
+    scene.by_name("Bram").data["hp_current"] = 0
+    raw = verdict(reaction={"character": "Snikket", "weapon": "unarmed", "target": "Bram"})
+    assert prompts.read_verdict(raw, scene, scene.by_name("Tess"), {"Tess"})["reaction"] is None
+
+
+def test_fleeing_leaves_the_attacked_behind(tmp_path):
+    db, _path, ids = campaign(tmp_path)
+    scene = store.load_scene(db)
+    scene.told_here = [("Snikket watches you.", [])]
+    move = {"place": "The old mill", "when": "always", "check": "none"}
+    tess = scene.by_name("Tess")
+    result = prompts.read_verdict(
+        verdict(checks=[attack()], move=move), scene, tess, {"Tess"}, "I stab him and run to the old mill.",
+    )
+    outcome = rules.resolve(scene, tess, result, Dice(2))
+    assert outcome["appears"] == [] and ids.snikket in outcome["left_behind"]
+    lines = prompts.what_happened(outcome, [])
+    assert "attacks" in lines[0] and "goes to" in lines[1]
