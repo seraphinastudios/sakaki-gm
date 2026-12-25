@@ -108,15 +108,19 @@ class TurnEngine:
             mine = {p.name for p in scene.people if p.party and p.id in set(controls)}
             if actor is None or actor.name not in mine:
                 raise TurnRefused("That is not your character.")
+            if actor.dead:
+                raise TurnRefused(f"{actor.name} is dead.")
             if actor.down:
-                raise TurnRefused(f"{actor.name} is down and cannot act.")
-            answer = self.teller.ask_json(
-                prompts.referee_messages(scene, actor, mine, action),
-                prompts.referee_schema(scene, mine),
-                lambda raw: prompts.read_verdict(raw, scene, actor, mine, action),
-            )
-            verdict = answer.value
-            outcome = rules.resolve(scene, actor, verdict, self.rng)
+                # Nothing to judge: only the next death save counts.
+                verdict = prompts.no_verdict(f"{actor.name} is down.")
+                outcome = rules.lie_still(scene, actor, self.rng)
+            else:
+                verdict = self.teller.ask_json(
+                    prompts.referee_messages(scene, actor, mine, action),
+                    prompts.referee_schema(scene, mine),
+                    lambda raw: prompts.read_verdict(raw, scene, actor, mine, action),
+                ).value
+                outcome = rules.resolve(scene, actor, verdict, self.rng)
             turn_id = self._store_pending(actor_id, action, verdict, outcome)
             return self._finish(turn_id)
 
@@ -191,7 +195,8 @@ class TurnEngine:
 
     def _tell(self, row, scene, actor, outcome) -> Answer:
         """Tell the story and keep it, so that nobody hears two versions of it."""
-        self._who_falls_now(scene, outcome)
+        # The GM may have changed hit points while the turn was waiting.
+        rules.replay(scene, outcome)
         place = scene.place
         if outcome["move_to"]:
             place = _resolve_location_object(self.db, outcome["move_to"])
@@ -218,21 +223,6 @@ class TurnEngine:
             self.emit("withdrawn", None)
             raise StoryWaiting(f"The campaign file is busy: {exc}") from exc
         return told
-
-    @staticmethod
-    def _who_falls_now(scene, outcome) -> None:
-        """The GM may have changed hit points while the turn was waiting."""
-        for target_id, amount in outcome["damage"].items():
-            person = scene.by_id(int(target_id))
-            hits = [
-                roll for roll in outcome["rolls"]
-                if roll["damage_to"] == int(target_id)
-            ]
-            if person is None or person.hp is None:
-                continue
-            for hit in hits:
-                hit["target_falls"] = False
-            hits[-1]["target_falls"] = person.hp <= amount
 
     def _take_notes(self, scene, outcome, story: str) -> dict:
         """Suggestions only. The turn is saved without them when they fail."""
@@ -263,8 +253,15 @@ class TurnEngine:
                     "VALUES (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), ?, ?, 'table')",
                     (speaker, message),
                 )
-            for person_id, amount in outcome["damage"].items():
-                self._hurt(int(person_id), amount)
+            # Counted from what is there now; the GM may have changed it meanwhile.
+            tally = rules.replay(store.load_scene(db), outcome)
+            for person_id in tally.touched:
+                person = tally.people[person_id]
+                if tally.hp[person_id] != person.hp:
+                    store.put_hit_points(db, person_id, tally.hp[person_id], tally.hp_max(person))
+                store.put_state(db, person_id, tally.state[person_id])
+            for person_id, item in tally.used:
+                store.use_up(db, person_id, item)
             if outcome["move_to"]:
                 db.execute(
                     "INSERT OR REPLACE INTO world (key, value) VALUES ('location', ?)",
@@ -278,7 +275,7 @@ class TurnEngine:
             for name, person_id in ids.items():
                 store.keep_label(db, person_id, name)
             for roll in outcome["rolls"]:
-                if roll["kind"] == "attack" and not roll["reaction"]:
+                if roll["kind"] in ("attack", "burst", "resist") and not roll["reaction"]:
                     db.execute(
                         "UPDATE table_scene SET attacked=1 WHERE character_id=?",
                         (ids[roll["target"]],),
@@ -299,20 +296,6 @@ class TurnEngine:
             )
             after = self.snapshots.fingerprint()
         self.snapshots.mark_done(row["id"], edited, after)
-
-    def _hurt(self, person_id: int, amount: int) -> None:
-        """Subtract from what is there now; the GM may have changed it meanwhile."""
-        row = self.db.execute("SELECT data FROM characters WHERE id=?", (person_id,)).fetchone()
-        data = store.read_sheet(row["data"]) if row else {}
-        current = store.hit_points(data)
-        if current is None:
-            return
-        only_hp = "hp" in data and "hp_current" not in data
-        data["hp" if only_hp else "hp_current"] = max(0, current - amount)
-        self.db.execute(
-            "UPDATE characters SET data=? WHERE id=?",
-            (json.dumps(data, ensure_ascii=False), person_id),
-        )
 
     # -- afterwards --
 

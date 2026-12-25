@@ -6,6 +6,7 @@ stored before the story is told and applied afterwards.
 
 from __future__ import annotations
 
+import copy
 import random
 import re
 
@@ -15,6 +16,7 @@ from sakaki_gm.checks import (
     resolve_attack_ability_mod,
 )
 from sakaki_gm.skill_db import skill_bonus
+from sakaki_gm.table import spells
 from sakaki_gm.table.store import Person, Scene, free_name
 
 # The model picks a word; these are the standard 5e difficulty numbers.
@@ -29,7 +31,14 @@ REFUSALS = {
 
 # Set by code, never offered to the model.
 NOBODY_THERE = "nobody there"
-_SENTENCES = {**REFUSALS, NOBODY_THERE: "{name} finds nobody like that within reach."}
+UNKNOWN_SPELL, NO_SLOT, NO_REST = "unknown spell", "no slot", "no rest"
+_SENTENCES = {
+    **REFUSALS,
+    NOBODY_THERE: "{name} finds nobody like that within reach.",
+    UNKNOWN_SPELL: "{name} does not know that spell.",
+    NO_SLOT: "{name} is too drained to cast that before a rest.",
+    NO_REST: "Nobody can rest with enemies so close.",
+}
 
 UNARMED = "unarmed"
 
@@ -98,6 +107,25 @@ def _d20(rng: random.Random, bonus: int) -> dict:
     return {"d20": value, "bonus": bonus, "total": value + bonus}
 
 
+def _saving_throw(person: Person, ability: str) -> int:
+    """The bonus on a saving throw."""
+    bonus = ability_modifier(person.data.get(ability)) or 0
+    return bonus + (_proficiency(person) if ability in _class(person)[1] else 0)
+
+
+def _swing(rng, bonus: int, target: Person) -> dict:
+    """The roll to hit, with a weapon or a spell."""
+    roll = _d20(rng, bonus)
+    critical = roll["d20"] == 20
+    number = armor_class(target)
+    return {
+        **roll,
+        "target_number": number,
+        "critical": critical,
+        "success": critical or (roll["d20"] != 1 and roll["total"] >= number),
+    }
+
+
 def _attack(rng, attacker: Person, target: Person, weapon_name: str) -> dict:
     weapon = attacker.weapons.get(weapon_name)
     if weapon is None:
@@ -113,20 +141,10 @@ def _attack(rng, attacker: Person, target: Person, weapon_name: str) -> dict:
         ability = resolve_attack_ability_mod(attacker.data, weapon)[1] or 0
         proficient = knows_weapon(attacker, weapon_name, weapon)
         damage = weapon.get("damage")
-    roll = _d20(rng, ability + (_proficiency(attacker) if proficient else 0))
-    critical = roll["d20"] == 20
-    target_number = armor_class(target)
-    hit = critical or (roll["d20"] != 1 and roll["total"] >= target_number)
-    result = {
-        **roll,
-        "target_number": target_number,
-        "success": hit,
-        "critical": critical,
-        "weapon": weapon_name,
-        "damage": 0,
-        "damage_type": "",
-    }
-    if not hit:
+    roll = _swing(rng, ability + (_proficiency(attacker) if proficient else 0), target)
+    critical = roll["critical"]
+    result = {**roll, "weapon": weapon_name, "damage": 0, "damage_type": ""}
+    if not roll["success"]:
         return result
     if not damage:
         result["damage"] = max(1, 1 + ability)
@@ -158,71 +176,476 @@ def _test(rng, person: Person, check: dict) -> tuple[str, dict]:
         )
         label = skill["name"]
     else:
-        bonus = ability_modifier(person.data.get(ability))
         label = f"{ability.upper()} {'saving throw' if kind == 'save' else 'check'}"
-        if kind == "save" and bonus is not None and ability in _class(person)[1]:
-            bonus += _proficiency(person)
+        bonus = _saving_throw(person, ability) if kind == "save" else ability_modifier(
+            person.data.get(ability))
     roll = _d20(rng, bonus or 0)
     number = DIFFICULTIES[check["difficulty"]]
     return label, {**roll, "target_number": number, "success": roll["total"] >= number}
 
 
+# What the story and the dice line need to know about a change.
+FALLS, DIES, HURT_WHILE_DOWN, ALREADY_DOWN = "falls", "dies", "hurt while down", "already down"
+WAKES, STABLE = "wakes", "stable"
+
+# Somebody without numbers on the sheet can still be fought.
+PLAIN_HP = 9
+
+
+class Tally:
+    """Hit points and states while a turn is worked out.
+
+    A turn stores what happens to people as small changes, in order. They are
+    applied once to roll the dice, and again to whatever the campaign holds when
+    the story is told and saved, because the GM may have edited it meanwhile.
+    """
+
+    def __init__(self, people: list[Person]):
+        self.people = {p.id: p for p in people}
+        self.hp = {
+            p.id: PLAIN_HP if p.hp is None and not p.party else p.hp for p in people
+        }
+        self.state = {p.id: copy.deepcopy(p.state) for p in people}
+        self.touched: set[int] = set()
+        self.used: list[tuple[int, str]] = []
+        self._fell: set[int] = set()
+
+    def hp_max(self, person: Person) -> int | None:
+        if person.hp_max is None and not person.party:
+            return PLAIN_HP
+        return person.hp_max
+
+    def down(self, person: Person) -> bool:
+        hp = self.hp[person.id]
+        return hp is not None and hp <= 0
+
+    def dead(self, person: Person) -> bool:
+        return self.down(person) and (
+            not person.party or bool(self.state[person.id].get("dead"))
+        )
+
+    def dying(self, person: Person) -> bool:
+        return (
+            self.down(person) and not self.dead(person)
+            and not self.state[person.id].get("stable")
+        )
+
+    def saves(self, person: Person) -> list[int]:
+        """Death saves so far: successes and failures."""
+        saves = self.state[person.id].get("saves")
+        return list(saves) if saves else [0, 0]
+
+    def health(self, person: Person) -> str:
+        """How somebody looks, for the story."""
+        if person.party and self.down(person):
+            return (
+                "dead" if self.dead(person)
+                else "unconscious, stable" if self.state[person.id].get("stable")
+                else "unconscious, dying"
+            )
+        return condition(self.hp[person.id], self.hp_max(person))
+
+    def apply(self, change: dict) -> str:
+        """Make one change and say in a word what came of it."""
+        person = self.people.get(change["who"])
+        if person is None:
+            return ""
+        self.touched.add(person.id)
+        return {
+            "damage": self._damage, "heal": self._heal, "death save": self._death_save,
+            "use up": self._use_up, "raise": self._raise, "slot": self._slot,
+            "focus": self._focus, "lose focus": self._lose_focus,
+            "condition": self._condition, "cure": self._cure, "rest": self._rest,
+        }[change["do"]](person, change)
+
+    def _use_up(self, person: Person, change: dict) -> str:
+        self.used.append((person.id, change["item"]))
+        return ""
+
+    def _fail(self, person: Person, count: int) -> bool:
+        """Failed death saves. True when that was the last one."""
+        state = self.state[person.id]
+        good, bad = self.saves(person)
+        state.pop("stable", None)
+        state["saves"] = [good, min(3, bad + count)]
+        if bad + count >= 3:
+            state["dead"] = True
+        return bool(state.get("dead"))
+
+    def _damage(self, person: Person, change: dict) -> str:
+        hp, amount = self.hp[person.id], change["amount"]
+        if hp is None or amount <= 0:
+            return ""
+        if hp <= 0 and (person.party or person.id in self._fell):
+            if self.dead(person):
+                return ALREADY_DOWN
+            return DIES if self._fail(person, 2 if change.get("critical") else 1) else HURT_WHILE_DOWN
+        self.hp[person.id] = max(0, hp - amount)
+        if hp > amount:
+            return ""
+        self._fell.add(person.id)
+        self._lose_focus(person)
+        if not person.party:
+            return FALLS
+        # A blow that would have felled an unhurt character kills at once.
+        state = self.state[person.id]
+        state.pop("stable", None)
+        state["saves"] = [0, 0]
+        if self.hp_max(person) and amount - hp >= self.hp_max(person):
+            state["dead"] = True
+            return DIES
+        return FALLS
+
+    def _heal(self, person: Person, change: dict) -> str:
+        hp = self.hp[person.id]
+        if hp is None or self.dead(person) or change["amount"] <= 0:
+            return ""
+        was_down = hp <= 0
+        most = self.hp_max(person)
+        healed = max(0, hp) + change["amount"]
+        self.hp[person.id] = healed if most is None else max(hp, min(healed, most))
+        if was_down:
+            self._fell.discard(person.id)
+            for key in ("saves", "stable"):
+                self.state[person.id].pop(key, None)
+        return WAKES if was_down else ""
+
+    def _death_save(self, person: Person, change: dict) -> str:
+        if not self.dying(person):
+            return ""
+        d20 = change["d20"]
+        if d20 == 20:
+            return self._heal(person, {"amount": 1})
+        if d20 < 10:
+            return DIES if self._fail(person, 2 if d20 == 1 else 1) else ""
+        good, bad = self.saves(person)
+        self.state[person.id]["saves"] = [good + 1, bad]
+        if good + 1 < 3:
+            return ""
+        self.state[person.id].pop("saves")
+        self.state[person.id]["stable"] = True
+        return STABLE
+
+
+    def _raise(self, person: Person, _change: dict) -> str:
+        """Only the party's dead come back."""
+        if not person.party or not self.dead(person):
+            return ""
+        self.state[person.id].pop("dead")
+        return self._heal(person, {"amount": 1})
+
+    def _slot(self, person: Person, change: dict) -> str:
+        used = self.state[person.id].setdefault("slots", {})
+        key = str(change["level"])
+        used[key] = used.get(key, 0) + 1
+        return ""
+
+    def conditions(self, person: Person) -> list[dict]:
+        return self.state[person.id].get("conditions") or []
+
+    def _keep(self, person: Person, keep) -> None:
+        self.touched.add(person.id)
+        self.state[person.id]["conditions"] = [c for c in self.conditions(person) if keep(c)]
+
+    def _focus(self, person: Person, change: dict) -> str:
+        """Nobody concentrates on two spells at once."""
+        self._lose_focus(person)
+        self.state[person.id]["focus"] = change["spell"]
+        return ""
+
+    def _lose_focus(self, person: Person, _change: dict | None = None) -> str:
+        spell = self.state[person.id].pop("focus", None)
+        if spell:
+            for other in self.people.values():
+                if any(c.get("by") == person.id and c.get("focus") for c in self.conditions(other)):
+                    self._keep(other, lambda c: c.get("by") != person.id or not c.get("focus"))
+        return ""
+
+    def _condition(self, person: Person, change: dict) -> str:
+        """The same condition twice is one condition, the newer one."""
+        if self.down(person):
+            return ""
+        self._cure(person, {"names": [change["name"]]})
+        self.state[person.id]["conditions"] = [
+            *self.conditions(person),
+            {key: value for key, value in change.items() if key not in ("who", "do")},
+        ]
+        return change["name"]
+
+    def _cure(self, person: Person, change: dict) -> str:
+        before = len(self.conditions(person))
+        self._keep(person, lambda c: c["name"] not in change["names"])
+        return "cured" if len(self.conditions(person)) < before else ""
+
+    def _rest(self, person: Person, change: dict) -> str:
+        if self.down(person) and not self.state[person.id].get("stable"):
+            return ""
+        state = self.state[person.id]
+        most = self.hp_max(person)
+        used, regained = state.get("dice", 0), change.get("dice", 0)
+        if change["long"]:
+            if most is not None and self.hp[person.id] is not None:
+                self.hp[person.id] = max(most, self.hp[person.id])
+            regained = -max(1, spells.level_of(person.data) // 2)
+            for key in ("saves", "stable", "conditions"):
+                state.pop(key, None)
+            self._lose_focus(person)
+        else:
+            self._heal(person, {"amount": max(1 if self.down(person) else 0, change["amount"])})
+        state["dice"] = max(0, used + regained)
+        if change["long"] or spells.rests_quickly(person.data):
+            state.pop("slots", None)
+        return ""
+
+
+def replay(scene: Scene, outcome: dict) -> Tally:
+    """Where everybody stands after a stored turn, counted from ``scene``.
+
+    Also brings up to date what each roll says about who falls and wakes.
+    """
+    tally = Tally(scene.people)
+    for entry in outcome["rolls"]:
+        _settle(tally, entry)
+    return tally
+
+
+def _settle(tally: Tally, entry: dict) -> None:
+    """The first change of a roll is the one the story tells."""
+    ends = [tally.apply(change) for change in entry["changes"]]
+    entry["end"] = ends[0] if ends else ""
+    entry["target_falls"] = entry["end"] == FALLS
+
+
+class Run:
+    """One turn while it is rolled: the outcome so far and everybody's state."""
+
+    def __init__(self, scene: Scene, rng: random.Random):
+        self.scene = scene
+        self.rng = rng
+        self.tally = Tally(scene.people)
+        self.outcome = {
+            "possible": True,
+            "refusal": "",
+            "rolls": [],
+            "damage": {},
+            "facts": [],
+            "appears": [],
+            "move_to": "",
+            # Names are for reading. A rename while the turn waits must not matter.
+            "ids": {},
+        }
+
+    def add(self, person: Person, kind: str, *, target: Person | None = None,
+            changes=(), **more) -> dict:
+        """Put one roll or event into the outcome, and make its changes."""
+        entry = {
+            "character": person.name, "kind": kind, "reaction": False,
+            "target": target.name if target else "", "damage_to": None,
+            "success": True, "damage": 0, **more, "changes": list(changes),
+        }
+        entry["label"] = _label(entry)
+        for somebody in (person, target):
+            if somebody is not None and (somebody is target or not somebody.party):
+                self.outcome["ids"][somebody.name] = somebody.id
+        _settle(self.tally, entry)
+        self.outcome["rolls"].append(entry)
+        if entry["damage_to"] is not None:
+            total = self.outcome["damage"]
+            key = str(entry["damage_to"])
+            total[key] = total.get(key, 0) + entry["damage"]
+        return entry
+
+    def strike(self, attacker: Person, target: Person, weapon: str, *,
+               reaction: bool = False) -> dict | None:
+        """One attack, unless there is nobody left to make or take it."""
+        if self.tally.down(attacker) or self.tally.dead(target):
+            return None
+        result = _attack(self.rng, attacker, target, weapon)
+        return self.harm(attacker, "attack", target, reaction=reaction, **result)
+
+    @staticmethod
+    def _harm(target: Person, amount: int, critical: bool = False) -> list[dict]:
+        if not amount:
+            return []
+        return [{"who": target.id, "do": "damage", "amount": amount, "critical": critical}]
+
+    def cast(self, spell: dict) -> None:
+        """A spell with everything it does. The slot is gone, whatever comes of it."""
+        caster = self.scene.by_name(spell["caster"])
+        name, slot, level = spell["name"], spell["slot"], spell["level"]
+        facts = spells.facts(name, level)
+        changes = [{"who": caster.id, "do": "slot", "level": slot}] if slot else []
+        if facts["keeps"]:
+            changes.append({"who": caster.id, "do": "focus", "spell": name})
+        self.add(caster, "cast", name=name, slot=slot, changes=changes)
+        targets = [self.scene.by_name(target) for target in spell["targets"]]
+        dice, shots = spells.dice_for(name, slot, spells.level_of(caster.data), level)
+        modifier = spells.casting_modifier(caster.data)
+        adds = modifier if facts["adds"] else 0
+        dc = 8 + _proficiency(caster) + modifier
+
+        def given(target: Person) -> list[dict]:
+            if not facts["gives"]:
+                return []
+            return [{
+                "who": target.id, "do": "condition", "name": facts["gives"], "by": caster.id,
+                "spell": name, "focus": facts["keeps"], "rounds": facts["rounds"],
+                **({"save": facts["how"], "dc": dc} if facts["again"] else {}),
+            }]
+
+        if facts["how"] in ("attack", "auto"):
+            for shot in range(shots):
+                standing = [t for t in targets if not self.tally.dead(t)]
+                if not standing:
+                    break
+                target = standing[shot % len(standing)]
+                roll = {"success": True, "critical": False}
+                if facts["how"] == "attack":
+                    roll = _swing(self.rng, _proficiency(caster) + modifier, target)
+                damage = max(0, roll_dice(self.rng, dice, twice=roll["critical"]) + adds) if (
+                    roll["success"]) else 0
+                self.harm(
+                    caster, "attack" if facts["how"] == "attack" else "burst", target, damage,
+                    facts["kind"], given(target) if roll["success"] else [], weapon=name, **roll,
+                )
+        elif facts["how"] in spells.HARMFUL:
+            # One roll for the damage, and a saving throw for each target.
+            damage = max(0, roll_dice(self.rng, dice) + adds) if dice else 0
+            for target in targets:
+                if self.tally.dead(target):
+                    continue
+                roll = _d20(self.rng, _saving_throw(target, facts["how"]))
+                saved = roll["total"] >= dc
+                self.harm(
+                    caster, "resist", target,
+                    damage if not saved else damage // 2 if facts["half"] else 0, facts["kind"],
+                    [] if saved else given(target),
+                    name=name, ability=facts["how"], target_number=dc, **roll, success=saved,
+                )
+        elif facts["how"] == "heal":
+            for target in targets:
+                amount = max(1, roll_dice(self.rng, dice) + adds)
+                self.add(caster, "heal", target=target, name=name, amount=amount,
+                         changes=[{"who": target.id, "do": "heal", "amount": amount}])
+        elif facts["how"] == "raise":
+            for target in targets:
+                self.add(caster, "raise", target=target, name=name,
+                         changes=[{"who": target.id, "do": "raise"}])
+        elif facts["how"] == "bless":
+            for target in targets:
+                cures = [{"who": target.id, "do": "cure", "names": list(facts["cures"])}]
+                self.add(caster, "effect", target=target, name=name, gives=facts["gives"],
+                         changes=given(target) or cures)
+
+    def harm(self, person: Person, kind: str, target: Person, damage: int, damage_type: str,
+             also: list[dict] = (), **more) -> dict:
+        """Damage with whatever else it does, and the test to keep concentrating."""
+        changes = self._harm(target, damage, more.get("critical", False))
+        entry = self.add(
+            person, kind, target=target, damage=damage, damage_type=damage_type,
+            damage_to=target.id if damage else None, changes=[*changes, *also], **more,
+        )
+        self._hold_focus(target, damage)
+        return entry
+
+    def _hold_focus(self, person: Person, damage: int) -> None:
+        spell = self.tally.state[person.id].get("focus")
+        if not damage or not spell or self.tally.down(person):
+            return
+        roll = _d20(self.rng, _saving_throw(person, "con"))
+        kept = roll["total"] >= max(10, damage // 2)
+        self.add(person, "focus", name=spell, **roll, success=kept,
+                 changes=[] if kept else [{"who": person.id, "do": "lose focus"}])
+
+    def rest(self, long: bool) -> None:
+        """The whole party rests. Whoever is dying lives or dies first."""
+        for person in self.scene.people:
+            if not person.party:
+                continue
+            while self.tally.dying(person):
+                self.death_save(person)
+            if self.tally.dead(person):
+                continue
+            count = amount = 0
+            if not long:
+                count, amount = self._hit_dice(person)
+            self.add(person, "rest", name="long rest" if long else "short rest", amount=amount,
+                     dice=count, changes=[{"who": person.id, "do": "rest", "long": long,
+                                           "dice": count, "amount": amount}])
+
+    def _hit_dice(self, person: Person) -> tuple[int, int]:
+        """Spend hit dice while most of a die would not be wasted."""
+        hp, most = self.tally.hp[person.id], self.tally.hp_max(person)
+        if hp is None or most is None:
+            return 0, 0
+        die = spells.hit_die(person.data)
+        bonus = ability_modifier(person.data.get("con")) or 0
+        left = spells.level_of(person.data) - self.tally.state[person.id].get("dice", 0)
+        count = amount = 0
+        while count < left and most - hp - amount > die // 2:
+            amount += max(1, self.rng.randint(1, die) + bonus)
+            count += 1
+        return count, amount
+
+    def test(self, person: Person, check: dict) -> dict | None:
+        if self.tally.down(person):
+            return None
+        name, result = _test(self.rng, person, check)
+        return self.add(person, check["kind"], name=name, **result)
+
+    def drink(self, potion: dict) -> None:
+        """A potion of healing is gone, also when it comes too late."""
+        holder = self.scene.by_name(potion["holder"])
+        drinker = self.scene.by_name(potion["drinker"])
+        amount = roll_dice(self.rng, potion["dice"])
+        self.add(holder, "heal", target=drinker, name=potion["name"], amount=amount, changes=[
+            {"who": drinker.id, "do": "heal", "amount": amount},
+            {"who": holder.id, "do": "use up", "item": potion["item"]},
+        ])
+
+    def death_save(self, person: Person) -> None:
+        d20 = self.rng.randint(1, 20)
+        self.add(person, "death save", target=person, d20=d20, success=d20 >= 10,
+                 changes=[{"who": person.id, "do": "death save", "d20": d20}])
+
+    def time_passes(self, *, but: Person | None = None) -> None:
+        """Outside a fight, everybody who is dying makes a save each turn."""
+        for person in self.scene.people:
+            if person.party and person is not but and self.tally.dying(person):
+                self.death_save(person)
+
+
+def roll_dice(rng: random.Random, dice: str, *, twice: bool = False) -> int:
+    """``2d4+2``, or ``2d8+4d6``. A critical hit rolls the dice ``twice``."""
+    total = 0
+    times = 2 if twice else 1
+    for count, sides, flat in re.findall(r"(\d+)d(\d+)|(\d+)", dice):
+        total += int(flat) if flat else sum(rng.randint(1, int(sides)) for _ in range(int(count) * times))
+    return total
+
+
 def resolve(scene: Scene, actor: Person, verdict: dict, rng: random.Random) -> dict:
     """Roll everything the referee asked for, the player's action first."""
-    outcome = {
-        "possible": verdict["possible"],
-        "refusal": "",
-        "rolls": [],
-        "damage": {},
-        "facts": [],
-        "appears": [],
-        "move_to": "",
-        # Names are for reading. A rename while the turn waits must not matter.
-        "ids": {},
-    }
+    run = Run(scene, rng)
+    outcome = run.outcome
     if not verdict["possible"]:
+        outcome["possible"] = False
         outcome["refusal"] = _SENTENCES[verdict["reason"]].format(name=actor.name)
         return outcome
 
-    left = {p.id: p.hp for p in scene.people}
-
-    def is_down(person: Person) -> bool:
-        return left[person.id] is not None and left[person.id] <= 0
-
-    def roll(check: dict, reaction: bool) -> bool | None:
+    def roll(check: dict) -> bool | None:
         person = scene.by_name(check["character"])
-        if is_down(person):
-            return None
-        entry = {
-            "character": person.name,
-            "kind": check["kind"],
-            "reaction": reaction,
-            "target": "",
-            "damage_to": None,
-        }
         if check["kind"] == "attack":
-            target = scene.by_name(check["target"])
-            if is_down(target):
-                return None
-            entry.update(_attack(rng, person, target, check["weapon"]))
-            entry["target"] = target.name
-            entry["label"] = f"attack on {target.name} ({entry['weapon']})"
-            outcome["ids"][target.name] = target.id
-            entry["damage_to"] = target.id if entry["damage"] else None
-            if entry["damage"]:
-                outcome["damage"][str(target.id)] = (
-                    outcome["damage"].get(str(target.id), 0) + entry["damage"]
-                )
-                if left[target.id] is not None:
-                    left[target.id] -= entry["damage"]
-                entry["target_falls"] = is_down(target)
+            entry = run.strike(person, scene.by_name(check["target"]), check["weapon"])
         else:
-            entry["label"], result = _test(rng, person, check)
-            entry.update(result)
-        outcome["rolls"].append(entry)
-        return entry["success"]
+            entry = run.test(person, check)
+        return entry and entry["success"]
 
-    results = {check["id"]: roll(check, False) for check in verdict["checks"]}
+    if verdict.get("potion"):
+        run.drink(verdict["potion"])
+    if verdict.get("spell"):
+        run.cast(verdict["spell"])
+    results = {check["id"]: roll(check) for check in verdict["checks"]}
 
     def earned(item: dict) -> bool:
         if item["when"] == "always":
@@ -252,10 +675,40 @@ def resolve(scene: Scene, actor: Person, verdict: dict, rng: random.Random) -> d
         )
         left_behind = outcome["move_to"] and person.name not in outcome["appears"]
         in_view = person.visible or person.name in outcome["appears"]
-        if provoked and in_view and not left_behind:
-            roll(reaction, True)
+        target = scene.by_name(reaction["target"])
+        if provoked and in_view and not left_behind and not run.tally.down(target):
+            run.strike(person, target, reaction["weapon"], reaction=True)
+    if verdict.get("rest"):
+        run.rest(verdict["rest"] == "long")
+    else:
+        run.time_passes()
     _name_newcomers(scene, outcome)
     return outcome
+
+
+def lie_still(scene: Scene, actor: Person, rng: random.Random) -> dict:
+    """The turn of somebody at 0 hit points: a death save, or waking up in time."""
+    run = Run(scene, rng)
+    if run.tally.dying(actor):
+        run.death_save(actor)
+    else:
+        run.add(actor, "wake", target=actor,
+                changes=[{"who": actor.id, "do": "heal", "amount": 1}])
+    run.time_passes(but=actor)
+    return run.outcome
+
+
+def _label(entry: dict) -> str:
+    kind = entry["kind"]
+    if kind == "attack":
+        return f"attack on {entry['target']} ({entry['weapon']})"
+    if kind == "resist":
+        return f"{entry['name']} against {entry['target']}"
+    if kind == "burst":
+        return f"{entry['weapon']} on {entry['target']}"
+    if kind == "focus":
+        return f"concentrates on {entry['name']}"
+    return {"death save": "death saving throw", "wake": "comes to"}.get(kind, entry.get("name", ""))
 
 
 def _name_newcomers(scene: Scene, outcome: dict) -> None:
@@ -269,23 +722,49 @@ def _name_newcomers(scene: Scene, outcome: dict) -> None:
     outcome["appears"] = [names[name] for name in outcome["appears"]]
     for entry in outcome["rolls"]:
         entry["character"] = names.get(entry["character"], entry["character"])
-        if entry["kind"] == "attack":
-            entry["target"] = names[entry["target"]]
-            entry["label"] = f"attack on {entry['target']} ({entry['weapon']})"
+        entry["target"] = names.get(entry["target"], entry["target"])
+        entry["label"] = _label(entry)
 
 
 def dice_line(roll: dict) -> str:
     """What the players see: die, bonus and result, never the number to beat."""
+    who = roll["character"]
+    if roll["kind"] == "heal":
+        to = "" if roll["target"] == who else f" for {roll['target']}"
+        return f"{who}: {roll['label']}{to} — {roll['amount']} hit points back"
+    damage = f"{roll['damage']} {roll.get('damage_type', '')} damage".replace("  ", " ")
+    if roll["kind"] == "cast":
+        return f"{who}: casts {roll['name']}" + (f" (level {roll['slot']} slot)" if roll["slot"] else "")
+    if roll["kind"] in ("effect", "raise"):
+        return f"{who}: {roll['name']} on {roll['target']}"
+    if roll["kind"] == "burst":
+        return f"{who}: {roll['label']} — {damage}"
+    if roll["kind"] == "rest":
+        back = f" — {roll['dice']} hit dice, {roll['amount']} hit points back" if roll["dice"] else ""
+        return f"{who}: {roll['name']}{back}"
+    if roll["kind"] == "resist":
+        return (
+            f"{roll['target']}: {roll['ability'].upper()} saving throw against {roll['name']} — "
+            f"d20 {roll['d20']} {roll['bonus']:+d} = {roll['total']} — "
+            f"{'success' if roll['success'] else 'failure'}"
+            + (f", {damage}" if roll["damage"] else "")
+        )
+    if roll["kind"] == "wake":
+        return f"{who}: comes to with 1 hit point"
+    if roll["kind"] == "death save":
+        how = "success" if roll["success"] else "failure"
+        if roll["d20"] in (1, 20):
+            how = "two failures" if roll["d20"] == 1 else "back up with 1 hit point"
+        return f"{who}: {roll['label']} — d20 {roll['d20']} — {how}"
     text = (
-        f"{roll['character']}: {roll['label']} — "
+        f"{who}: {roll['label']} — "
         f"d20 {roll['d20']} {roll['bonus']:+d} = {roll['total']}"
     )
     if roll["kind"] != "attack":
         return f"{text} — {'success' if roll['success'] else 'failure'}"
     if not roll["success"]:
         return f"{text} — miss"
-    damage = f"{roll['damage']} {roll['damage_type']}".strip()
-    return f"{text} — {'critical hit' if roll['critical'] else 'hit'}, {damage} damage"
+    return f"{text} — {'critical hit' if roll['critical'] else 'hit'}, {damage}"
 
 
 def condition(hp: int | None, hp_max: int | None) -> str:
