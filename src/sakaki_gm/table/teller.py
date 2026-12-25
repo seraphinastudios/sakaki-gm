@@ -149,6 +149,11 @@ class Teller:
             raise
         except openai.AuthenticationError as exc:
             raise WrongKey("The model server refuses the key.") from exc
+        except openai.APIStatusError as exc:
+            # The server's own words may name the key.
+            raise _Cut(f"{model.name}: the model server answered {exc.status_code}") from exc
+        except openai.APIError as exc:
+            raise _Cut(f"{model.name}: {type(exc).__name__}") from exc
         except Exception as exc:
             # Also errors of the HTTP library, and pieces that make no sense.
             raise _Cut(f"{model.name}: {type(exc).__name__} {str(exc)[:200]}") from exc

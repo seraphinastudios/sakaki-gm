@@ -197,13 +197,33 @@ _NEARBY = frozenset(
 )
 
 
+# Parts of a place from which nobody is seen on arrival.
+_APART = frozenset(
+    "attic attics basement basements cave caves cell cells cellar cellars chamber chambers "
+    "crypt crypts dungeon dungeons garret kitchen loft lofts passage roof shed stable stables "
+    "storeroom tomb tower towers tunnel tunnels vault vaults well upstairs downstairs".split()
+)
+_JOINS = r"\b(?:of|in|at|under|underneath|below|beneath|behind|above|over|near|beside|by|within)\b"
+
+
+def _words(text: str) -> list[str]:
+    return [w for w in re.findall(r"[^\W_]+", text.casefold())
+            if w not in ("the", "a", "an", "my", "s")]
+
+
 def same_area(place: str, home: str) -> bool:
     """Whether arriving at ``place`` means meeting whoever waits at ``home``."""
-    there, here = (
-        set(re.findall(r"[^\W_]+", text.casefold())) - {"the", "a", "an", "my", "s"}
-        for text in (place, home)
-    )
-    return bool(there and here) and (there <= here or (here <= there and there - here <= _NEARBY))
+    there, here = set(_words(place)), set(_words(home))
+    if not there or not here:
+        return False
+    if there <= here:
+        # "The cellar of the old mill" and "The mill cellar" are more than the mill.
+        thing = _words(re.split(_JOINS, home.casefold())[0])
+        if not thing or there == here:
+            return True
+        elsewhere = there.isdisjoint(thing) and not _NEARBY.issuperset(thing)
+        return not elsewhere and (thing[-1] not in _APART or thing[-1] in there)
+    return here <= there and there - here <= _NEARBY
 
 
 def keep_label(db, character_id: int, label: str) -> None:
