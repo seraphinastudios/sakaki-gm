@@ -873,9 +873,12 @@ def test_the_gm_buttons(tmp_path):
     combat.register(SimpleNamespace(
         route=lambda method, path, handler, who: routes.update({(method, path, who): handler})))
     table_ = SimpleNamespace(play=lambda work: work(game), call=lambda work: work(game),
+                             read=lambda work: work(db),
                              publish=lambda *event: published.append(event))
     request = SimpleNamespace(table=table_)
     assert routes[("POST", "/api/gm/fight/skip", "gm")](request) == {}
     assert order(db)[0] == "Tess*"
     assert routes[("POST", "/api/gm/fight/end", "gm")](request) == {}
     assert order(db) is None and published == [("changed", {})]
+    with pytest.raises(engine.TurnRefused, match="no fight"):
+        routes[("POST", "/api/gm/fight/skip", "gm")](request)

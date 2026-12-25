@@ -15,14 +15,11 @@ from dataclasses import dataclass
 
 from sakaki_gm.gm import _resolve_location_object, _write_events
 from sakaki_gm.table import combat, prompts, rules, spells, store
+from sakaki_gm.table.rules import TurnRefused
 from sakaki_gm.table.teller import Answer, NoAnswer, Teller, _clean
 
 MAX_ACTION = 1000
 RECAP_AFTER_LINES = 30
-
-
-class TurnRefused(ValueError):
-    """The turn cannot start; the text can be shown to the player."""
 
 
 class StoryWaiting(RuntimeError):

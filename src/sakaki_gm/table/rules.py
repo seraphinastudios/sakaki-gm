@@ -44,6 +44,10 @@ _SENTENCES = {
 
 UNARMED = "unarmed"
 
+
+class TurnRefused(ValueError):
+    """The turn cannot start; the text can be shown to the player."""
+
 # Which weapons a class handles, and its saving throws.
 _ALL = ("simple", "martial")
 _CLASSES = {
