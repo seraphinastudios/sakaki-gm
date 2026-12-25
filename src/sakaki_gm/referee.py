@@ -485,6 +485,8 @@ def consult_main(argv: list[str] | None = None) -> int:
         request_settings,
         resolve_ask_model,
     )
+    from sakaki_gm.local_net import NotLocalError
+    from sakaki_gm.model_net import ModelNotAllowedError
     from sakaki_gm.seat_db import get_seat_by_role
 
     parser = argparse.ArgumentParser(
@@ -522,12 +524,16 @@ def consult_main(argv: list[str] | None = None) -> int:
                 assist_mode="manager",
             )
 
-        consult = consult_referee(
-            db,
-            args.action,
-            complete_fn=complete_fn,
-            seat_id=seat_id,
-        )
+        try:
+            consult = consult_referee(
+                db,
+                args.action,
+                complete_fn=complete_fn,
+                seat_id=seat_id,
+            )
+        except (ModelNotAllowedError, NotLocalError) as exc:
+            print(f"consult-referee: {exc}", file=sys.stderr)
+            return 1
         json.dump(consult.as_dict(), sys.stdout, ensure_ascii=False)
         sys.stdout.write("\n")
         return 0

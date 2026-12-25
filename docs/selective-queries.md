@@ -2,7 +2,7 @@
 
 Status: implemented for Ask GM scene packs. Sakaki stays the campaign retriever. Ask GM calls a model that only generates. Do not add a vector index, Haystack, or LanceDB inside this app. Do not send the same notes to a remote RAG.
 
-Repo: `/home/emperorbma/sakaki-gm`. Campaign data is one SQLite bottle per campaign. The live local preset is OpenAI-compatible at `http://127.0.0.1:11434/v1`, model `llama3.1:8b`, context 8192. One completion per Ask GM turn.
+Repo: `/home/emperorbma/sakaki-gm`. Campaign data is one SQLite bottle per campaign. The live local preset is OpenAI-compatible at `http://127.0.0.1:11434/v1`, model `llama3.1:8b`, context 8192. An Ask GM turn takes two completions: the check, then the story.
 
 ## The turn
 
@@ -25,15 +25,15 @@ Stable geography stays in the world prompt once. Do not resend the gazetteer, th
 `llm.rag_mode` is `context` or `tools`. `resolve_ask_gm_mode` in `src/sakaki_gm/llm_config.py` chooses.
 
 - Context mode is the local path. The app runs the selective reads, attaches one pack, and makes one JSON call. A local OpenAI-compatible model stays here unless that model is labeled for both `tool_use` and `structured_json`.
-- Tools mode is for Grok, and for an offline model labeled for both. The first prompt leaves notes and the item catalog out. The model may call `search_documents`, `search_objects`, `inspect_object`, and `inspect_location` (`CAMPAIGN_TOOLS` in `rag_tools.py`), up to the scratch round limit. The reply is still one JSON object.
+- Tools mode is for Grok and OpenAI, and for an offline model labeled for both. The first prompt leaves notes and the item catalog out. The model may call `search_documents`, `search_objects`, `inspect_object`, and `inspect_location` (`CAMPAIGN_TOOLS` in `rag_tools.py`), up to the scratch round limit. The reply is still one JSON object.
 
 Both modes search the local SQLite file. Neither is a switch that skips Sakaki and lets a remote index search instead.
 
 ## What the code does now
 
-Ask GM (`ui/main_window.py`, `ask_gm`) calls `build_messages(..., include_reference_material=False)`, then `complete()` in `src/sakaki_gm/llm_client.py`.
+Ask GM (`ui/main_window.py`, `ask_gm`) makes two `complete()` calls (`src/sakaki_gm/llm_client.py`): `build_check_messages` asks whether a check is needed, and `build_story_messages` tells the story afterwards. See `docs/dice-before-story.md`. The lookups below serve the GM seat's check call only; a player's check call and every story call skip them.
 
-With that flag false, `build_messages` builds a **scene pack**: acting character short state (hp/ac + gear that matters), resolved place plus routes, and the last few log lines. It does not dump every character sheet, quest list, notes, or the item catalog. Full notes/catalog search stays on the lookup tools (tools mode) or on a gated lore attach (context mode).
+The GM seat's check call uses a **scene pack**: acting character short state (hp/ac + gear that matters), resolved place plus routes, and the last few log lines. It does not dump every character sheet, quest list, notes, or the item catalog. Full notes/catalog search stays on the lookup tools (tools mode) or on a gated lore attach (context mode).
 
 Context mode calls `out_of_scene_lore_query` first. Only when the action names a character, object, note title, or quest outside the scene pack does it run `retrieve_campaign_context` and append `CAMPAIGN REFERENCE CONTEXT`. Otherwise it skips the lore pack.
 

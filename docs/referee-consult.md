@@ -34,6 +34,8 @@ python -m sakaki_gm consult-referee \
   --seat gm
 ```
 
+The command uses the default model from Settings and obeys **Models allowed** there. A model that the choice does not allow is refused before anything is sent: the command prints the reason to stderr and exits with 1.
+
 `--seat` is `gm` (default) or `player`. The acting character is that seat's bound character, or the character the GM seat currently controls.
 
 The command prints one JSON object:

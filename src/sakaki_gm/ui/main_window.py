@@ -56,6 +56,7 @@ from sakaki_gm.llm_config import (
     is_online_model,
     list_model_choices,
     load_config,
+    model_access,
     request_settings,
     resolve_ask_model,
     save_config,
@@ -1206,18 +1207,21 @@ class MainWindow:
             "Consulting Referee…"
             + (f" ({model_name})" if model_name else "")
         )
+        online_note = " (online model)" if is_online_model(entry) else ""
         self.log_panel.add_entry(
             "System",
-            "Consulting the Referee for a suggestion…",
+            f"Consulting the Referee{online_note} for a suggestion…",
             visibility="gm",
         )
+
+        db_path = self.db_path
 
         def complete_fn(system, user, *, lookup, scratch):
             return complete(
                 settings,
                 system,
                 user,
-                tool_db_path=self.db_path,
+                tool_db_path=db_path,
                 scratch=scratch,
                 assist_mode=assist,
                 lookup=False,
@@ -1225,13 +1229,18 @@ class MainWindow:
 
         def work():
             try:
-                consult = consult_referee(
-                    self.db,
-                    action,
-                    complete_fn=complete_fn,
-                    seat_id=seat_id,
-                    assist_mode=assist,
-                )
+                # SQLite refuses the desk's connection in another thread.
+                db = get_db(db_path)
+                try:
+                    consult = consult_referee(
+                        db,
+                        action,
+                        complete_fn=complete_fn,
+                        seat_id=seat_id,
+                        assist_mode=assist,
+                    )
+                finally:
+                    db.close()
             except Exception as exc:
                 self.root.after(0, lambda err=exc: self._ask_failed(err))
                 return
@@ -1534,7 +1543,11 @@ class MainWindow:
     def _ask_tell_story(self, settled, *, scratch=None):
         action = getattr(self, "_pending_ask_action", "") or ""
         seat_id = getattr(self, "_pending_ask_seat_id", None)
-        settings = getattr(self, "_pending_ask_settings", None) or {}
+        # The dice dialogs may have stood open while the choice changed.
+        settings = {
+            **(getattr(self, "_pending_ask_settings", None) or {}),
+            "model_access": model_access(load_config(self.config_path)),
+        }
         assist = getattr(self, "_pending_ask_assist", None) or "manager"
         tool_db_path = getattr(self, "_pending_ask_tool_db", self.db_path)
         story_system, story_user = build_story_messages(
@@ -1551,6 +1564,7 @@ class MainWindow:
             "System",
             "Telling the story from public text"
             + (" and the settled roll" if settled else "")
+            + (" with an online model" if is_online_model(settings) else "")
             + (f" ({model_name})" if model_name else "")
             + "…",
         )
