@@ -10,6 +10,8 @@ from table_campaign import SECRET, TRAPDOOR, Dice, Script, attack, campaign, che
 from test_table_server import act, ready
 from test_table_server import play as served  # noqa: F401 - a fixture
 
+from sakaki_gm.db import get_db
+from sakaki_gm.object_graph_db import create_object, create_object_link
 from sakaki_gm.table import gm_actions, store
 from sakaki_gm.table.engine import ChangedSinceTurn, TurnEngine
 from sakaki_gm.table.gm_actions import CLASSES, PRESETS, class_sheet
@@ -291,7 +293,7 @@ def test_a_place_cannot_take_a_name_that_something_else_has(play):
 
 
 def test_editing_the_story_changes_the_log_and_undo_warns(play):
-    turn = a_turn(play, 15, 2)
+    turn = a_turn(play, checks=[])
     with pytest.raises(Refused):
         play.app.post("/api/gm/story", turn=turn.id + 1, text="Other.")
     play.app.post("/api/gm/story", turn=turn.id, text="Tess strikes true.")
@@ -377,6 +379,60 @@ def test_sent_away_is_away_for_good(play):
     post("/api/gm/scene", character=ids.odile, where="away")
     post("/api/gm/location", place="The inn's main hall")
     assert not store.load_scene(play.db).by_id(ids.odile).here
+
+
+def record(db, person_id, place):
+    """Say where somebody is, as the desk does."""
+    row = db.execute("SELECT object_id FROM characters WHERE id=?", (person_id,)).fetchone()
+    create_object_link(db, "located_at", row["object_id"], create_object(db, place, place, "location"))
+
+
+def test_sent_away_also_from_the_place_the_desk_recorded(play):
+    post, ids = play.app.post, play.ids
+    record(play.db, ids.odile, "The inn")
+    assert store.load_scene(play.db).by_id(ids.odile).place == "The inn"
+    post("/api/gm/scene", character=ids.odile, where="away")
+
+    def stays_away(db):
+        odile = store.load_scene(db).by_id(ids.odile)
+        assert not odile.here and odile.place == ""
+
+    stays_away(play.db)
+    # Editing something else brings nobody back.
+    post("/api/gm/people/edit", id=ids.odile, name="Odile", text="Gone.", place="", lurks=False)
+    post("/api/gm/location", place="The mill")
+    post("/api/gm/location", place="The inn")
+    stays_away(play.db)
+    # After a restart as well.
+    path = play.db.execute("PRAGMA database_list").fetchone()["file"]
+    again = get_db(path)
+    store.ensure_tables(again)
+    stays_away(again)
+    again.close()
+    # Until the Game Master says otherwise.
+    post("/api/gm/people/edit", id=ids.odile, name="Odile", place="The inn")
+    post("/api/gm/location", place="The mill")
+    post("/api/gm/location", place="The inn")
+    assert store.load_scene(play.db).by_id(ids.odile).visible
+
+
+def test_somebody_brought_back_can_be_met_again(play):
+    post, ids = play.app.post, play.ids
+    record(play.db, ids.odile, "The inn")
+    post("/api/gm/scene", character=ids.odile, where="away")
+    post("/api/gm/scene", character=ids.odile, where="visible")
+    post("/api/gm/location", place="The mill")
+    assert not store.load_scene(play.db).by_id(ids.odile).here
+    post("/api/gm/location", place="The inn")
+    assert store.load_scene(play.db).by_id(ids.odile).visible
+
+
+def test_a_recorded_place_still_counts_for_everybody_else(play):
+    record(play.db, play.ids.snikket, "The mill")
+    play.app.post("/api/gm/people/edit", id=play.ids.snikket, name="Snikket", text="Small.",
+                  place="The mill", lurks=False)
+    play.app.post("/api/gm/location", place="The mill")
+    assert store.load_scene(play.db).by_id(play.ids.snikket).visible
 
 
 def test_moving_to_the_same_place_changes_nobody(play):

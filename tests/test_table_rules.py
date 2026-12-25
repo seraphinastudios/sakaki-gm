@@ -91,7 +91,7 @@ def test_one_player_may_play_two_characters(tmp_path):
 
 
 @pytest.mark.parametrize("raw, words", [
-    (verdict(checks=[attack(target="none")]), "visible target"),
+    (verdict(checks=[attack(target="Tess")]), "visible target"),
     (verdict(checks=[attack(weapon="Longsword")]), "carries: Dagger"),
     (verdict(checks=[check(skill="none")]), "name of a skill"),
     (verdict(checks=[check(difficulty="none")]), "difficulty"),

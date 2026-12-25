@@ -48,7 +48,9 @@ in the order the players meet them, and keep that name until the party moves on.
 
 `store.set_home` says where somebody waits, openly or hidden. Whoever waits openly at
 a place comes into view when the party arrives, whatever the referee says. Whoever is
-left behind waits where they were, unless the story says that they went away.
+left behind waits where they were, unless the story says that they went away. Whoever
+went away, or was sent away by the GM, waits nowhere, even if the desk recorded a place
+for them. They stay away until the GM or the story brings them back.
 
 ## Falling and getting up
 
@@ -107,6 +109,11 @@ better off is only shaken for a round.
   turn; everybody else follows by initiative. Newcomers join at the end of the round.
 - Only the character whose turn it is can act. Others are refused before any model is
   asked. An action that is refused costs no turn.
+- A plain "I attack" goes to the only enemy in view. With several, or when the referee
+  aims a blow or spell at somebody who is already down, `take_turn` raises `TurnRefused`:
+  it says so and who still stands, without a story and without using up the turn. It
+  never names anybody out of view. When the action holds something else, such as a
+  potion, that still happens, and a line among the dice says whose blow did not.
 - After a player's action, `combat.py` plays on until the next player who can act:
   enemies and allies without a player strike with their hardest weapon at whoever just
   hurt them, or at anybody standing. The dying make their saves, the stunned lose

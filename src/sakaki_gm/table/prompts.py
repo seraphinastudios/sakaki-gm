@@ -657,6 +657,8 @@ def no_verdict(ruling: str) -> dict:
         "ruling": ruling, "possible": True, "reason": "none", "checks": [], "reaction": None,
         "reveals": [], "appears": [], "move": None, "potion": None,
         "spell": None, "rest": "", "yields": False,
+        # Blows and spells that hit nobody, see ``_dropped``.
+        "dropped": [],
     }
 
 
@@ -726,8 +728,19 @@ def read_verdict(
     if trouble:
         return {**no_verdict(verdict["ruling"]), "possible": False, "reason": trouble}
 
+    spell = verdict["spell"]
+    if spell and not spell["targets"] and spells.harms(spell["name"]) and not _CORPSE.search(action):
+        listed = raw["spell"].get("targets") if isinstance(raw.get("spell"), dict) else None
+        fallen = next((
+            p for p in scene.visible
+            if p.down and not p.party and isinstance(listed, list) and p.name in listed
+        ), None)
+        if fallen:
+            verdict["dropped"].append(_dropped(scene, spell["caster"], fallen, spell["name"]))
+            verdict["spell"] = None  # and its slot is kept
+
     checks = _entries(raw, "checks")
-    if verdict["spell"]:
+    if spell:
         # The spell's own rolls are the code's business.
         checks = [c for c in checks if c.get("kind") == "skill" and c.get("skill") != "Arcana"]
     if len(checks) > MAX_CHECKS:
@@ -740,6 +753,13 @@ def read_verdict(
     for check in checks:
         if check.get("kind") == "attack" or check.get("inflicts", "none") != "none":
             check["target"] = _standing(scene, check.get("target"), action)
+    enemies = _anybody(scene, actor, action)
+    if enemies:
+        # With several, a blow at nobody is left out here and explained below.
+        for check in checks:
+            if check.get("kind") == "attack" and scene.by_name(check["target"]) is None:
+                check["target"] = enemies[0] if len(enemies) == 1 else None
+        checks = [c for c in checks if c.get("kind") != "attack" or c["target"]]
     attacks = [c for c in checks if c.get("kind") == "attack"]
     if attacks and "attack" not in involves:
         raise InvalidAnswer(
@@ -750,21 +770,22 @@ def read_verdict(
     appearing = _entries(raw, "appears")
     arriving = {item.get("character") for item in appearing if item.get("when") == "always"}
     for check in checks:
-        checked = _read_check(check, scene, arriving)
-        if checked is None:
-            verdict.update(possible=False, reason=NOBODY_THERE, checks=[])
-            return verdict
-        if any(checked["id"] == other["id"] for other in verdict["checks"]):
+        checked = _read_check(check, scene, arriving, action)
+        if checked and any(checked["id"] == other["id"] for other in verdict["checks"]):
             raise InvalidAnswer("Every check needs its own id.")
-        if checked["character"] not in controls:
+        if check["character"] not in controls:
             # Whatever the referee thinks, nobody acts for someone else.
             verdict.update(
                 possible=False, reason="not their character", checks=[],
             )
             return verdict
-        if checked["character"] not in acting:
+        if check["character"] not in acting:
             return {**no_verdict(verdict["ruling"]), "possible": False, "reason": NOT_THEIR_TURN}
-        verdict["checks"].append(checked)
+        if checked:
+            verdict["checks"].append(checked)
+        else:
+            verdict["dropped"].append(
+                _dropped(scene, check["character"], scene.by_name(check["target"])))
 
     aimed = [
         check["target"] for check in verdict["checks"]
@@ -772,6 +793,8 @@ def read_verdict(
     ]
     if verdict["spell"]:
         aimed += verdict["spell"]["targets"]
+    if len(enemies) > 1 and not (aimed or verdict["spell"] or verdict["dropped"]):
+        verdict["dropped"].append(_dropped(scene, actor.name))
     for target in map(scene.by_name, dict.fromkeys(aimed)):
         if not target.visible and target.name not in arriving:
             verdict["appears"].append({
@@ -815,13 +838,18 @@ def read_verdict(
                 "when": move["when"], "check": move.get("check"),
             }
 
-    if scene.fight and ("travel" not in involves or aimed):
+    if scene.fight and ("travel" not in involves or aimed or verdict["dropped"]):
         verdict["move"] = None  # running up to somebody is not leaving
 
+    if verdict["dropped"]:
+        others = ("checks", "spell", "potion", "rest", "yields", "move")
+        told = verdict["reveals"] and set(map(str, involves)) - {"attack"}
+        if not told and not any(verdict[key] for key in others):
+            return {**verdict, "possible": False, "reason": NOBODY_THERE}
     # A model that skips a step leaves the story to make it up, so insist.
-    if "attack" in involves and not aimed and not verdict["spell"] and not wrestling:
+    elif "attack" in involves and not aimed and not verdict["spell"] and not wrestling:
         raise InvalidAnswer('The action is an attack, so "checks" needs one of kind "attack".')
-    if "travel" in involves and not (place and clear(move)):
+    elif "travel" in involves and not (place and clear(move)):
         raise InvalidAnswer('The action is travel, so "move" needs the place they go to, '
                             'and "when" they get there.')
 
@@ -970,13 +998,53 @@ _THROW = re.compile(
     r"\b(?:throw|hurl|toss|fling)\b(?! (?:my|him|her|them)self\b).*\bat\b", re.IGNORECASE)
 
 
+_CORPSE = re.compile(r"\b(?:dead|corpse|body)\b", re.IGNORECASE)
+_ANYBODY = frozenset(
+    "i we now again and at nearest closest enemy enemies foe foes monster monsters".split())
+
+
+def _anybody(scene: Scene, actor: Person, action: str) -> list[str]:
+    """The enemies in view when the whole action is "I attack" and names nothing else.
+
+    Empty for every other action: then the referee has to know what is meant.
+    """
+    blow, _, weapon = action.casefold().partition(" with ")
+    words = _words(blow)
+    weapons = {word for name in actor.weapons for word in _words(name)}
+    if (
+        not any(map(_BLOW.fullmatch, words))
+        or not all(w in _ANYBODY or _BLOW.fullmatch(w) for w in words)
+        or not weapons.issuperset(_words(weapon))
+    ):
+        return []
+    return [p.name for p in scene.visible if p.hostile and not p.down]
+
+
+def _dropped(scene: Scene, who: str, target: Person | None = None, what: str = "blow") -> dict:
+    """An attack that hits nobody. ``refusal`` is for the player when nothing else happens,
+    ``text`` for everybody when something does. Both name only people in view."""
+    others = [p for p in scene.visible if not p.party and not p.down]
+    enemies = [p.name for p in others if p.hostile]
+    standing = f" Still standing: {', '.join(enemies)}." if enemies else (
+        f" In view: {', '.join(p.name for p in others)}." if others else "")
+    if target and target.visible and target.down:
+        why = f"{target.name} is already down."
+        return {"character": who, "refusal": why + standing,
+                "text": f"{who}'s {what} at {target.name} does not happen: {why}"}
+    why = "there is nobody like that within reach."
+    return {
+        "character": who, "text": f"{who}'s {what} does not happen: {why}",
+        "refusal": f"Nobody was hit: {'say who you attack.' if others else why}{standing}",
+    }
+
+
 def _standing(scene: Scene, name: str | None, action: str) -> str | None:
     """The goblin who still stands, when the referee names the dead one."""
     person = scene.by_name(name)
-    if person is None or person.party or not person.down or re.search(
-        r"\b(?:dead|corpse|body)\b", action, re.IGNORECASE
-    ):
+    if person is None or person.party or not person.down or _CORPSE.search(action):
         return name
+    if person.name != person.sheet_name and person.name.casefold() in action.casefold():
+        return name  # the player means "Goblin 2" and no other goblin
     return next((
         p.name for p in scene.visible
         if p.hostile and not p.down and p.sheet_name.casefold() == person.sheet_name.casefold()
@@ -1002,8 +1070,8 @@ def _no_blow(check: dict, person: Person, action: str) -> dict:
     }
 
 
-def _read_check(check: dict, scene: Scene, arriving: set) -> dict | None:
-    """One checked check, or None for an attack on someone who is not in view."""
+def _read_check(check: dict, scene: Scene, arriving: set, action: str) -> dict | None:
+    """One checked check, or None for an attack on someone who is down or not in view."""
     person = scene.by_name(check.get("character"))
     if person is None or not person.party:
         raise InvalidAnswer("Checks are for the party. Use reaction for an enemy.")
@@ -1032,7 +1100,7 @@ def _read_check(check: dict, scene: Scene, arriving: set) -> dict | None:
                 + (", ".join(p.name for p in scene.visible if p is not person) or "nobody is here")
                 + "."
             )
-        if scene.fight and target.down and not target.party:
+        if target.down and not target.party and (scene.fight or not _CORPSE.search(action)):
             return None  # a slip that must not cost the turn
         if result["weapon"] != UNARMED and result["weapon"] not in person.weapons:
             raise InvalidAnswer(
@@ -1206,6 +1274,7 @@ _EVENTS = {
     "yield": lambda roll: f"{roll['character']} surrenders.",
     "initiative": lambda roll: "A fight breaks out.",
     "fight over": lambda roll: "The fight is over.",
+    "no target": lambda roll: roll["name"],
     "held": lambda roll: f"{roll['character']} is held fast and cannot leave.",
     "over": lambda roll: (
         f"{roll['character']} gets back up." if roll["name"] == "prone"

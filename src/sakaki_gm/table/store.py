@@ -188,14 +188,21 @@ def put_on_scene(db, character_id: int, visible: bool) -> None:
 
 
 def set_home(db, character_id: int, place: str, *, hidden: bool = False) -> None:
-    """Say where somebody waits. The party meets them when it arrives there."""
+    """Say where somebody waits. The party meets them when it arrives there.
+
+    An empty place means nowhere: they went away, whatever place the desk recorded.
+    """
     with db:
-        db.execute("DELETE FROM table_homes WHERE character_id=?", (character_id,))
-        if place.strip():
-            db.execute(
-                "INSERT INTO table_homes (character_id, place, hidden) VALUES (?, ?, ?)",
-                (character_id, place.strip(), int(hidden)),
-            )
+        put_home(db, character_id, place, hidden=hidden)
+
+
+def put_home(db, character_id: int, place: str, *, hidden: bool = False) -> None:
+    """Part of a larger transaction. Someone who was deleted is skipped."""
+    db.execute(
+        "INSERT OR REPLACE INTO table_homes (character_id, place, hidden) "
+        "SELECT id, ?, ? FROM characters WHERE id=?",
+        (place.strip(), int(hidden), character_id),
+    )
 
 
 def stay_behind(db, place: str) -> None:
