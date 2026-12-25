@@ -18,6 +18,7 @@ from sakaki_gm.table.rules import (
     NO_REST,
     NO_SLOT,
     NOBODY_THERE,
+    NOT_THEIR_TURN,
     REFUSALS,
     UNARMED,
     UNKNOWN_SPELL,
@@ -160,9 +161,9 @@ edge: "advantage" or "disadvantage" only when something in the story clearly hel
 hinders the character, such as a hidden attacker or thick smoke. Otherwise "none".
 inflicts: for a skill check that does something to its target: shoving or tripping
 someone is Athletics and "prone", grabbing is Athletics and "grappled", threatening is
-Intimidation and "frightened". These are not kind "attack". Otherwise "none".
+Intimidation and "frightened", talking an enemy into giving up is "surrender". These are not kind "attack". Otherwise "none".
 reaction: an immediate attack by someone marked "enemy" who is on the scene and has a
-reason to strike now. Friends, bystanders and talk get none: set character to "none".
+reason to strike now. During a "fight" always "none": enemies have their own turns. Friends, bystanders and talk get none: set character to "none".
 reveals: secrets the table learns from this action, by id. Use "always" when
 someone would simply say or see it. Use "success" with a check's id when it takes a
 roll. A secret marked "needs a roll" is never "always". Reveal nothing the action
@@ -218,6 +219,7 @@ def referee_messages(scene: Scene, actor: Person, controls: set[str], action: st
         "location": scene.location,
         "place_gm_notes": _cut((scene.place or {}).get("description"), 800),
         "exits": _limited(scene.exits, 200),
+        **({"fight": f"round {scene.fight['round']}"} if scene.fight else {}),
         # Without the actor's sheet nobody can judge the action.
         "party": party[:1] + _limited(party[1:], 1800),
         "others": _limited(others, 1600),
@@ -493,12 +495,17 @@ def _read_rest(involves: list, action: str) -> str:
     return ""
 
 
+_YIELDING = re.compile(
+    r"\b(?:i|we) (?:\w+ )?(?:surrender|yield|give (?:up|in|myself up|ourselves up)|"
+    r"(?:lay down|drop|throw down) (?:my|our) (?:weapons?|arms))\b", re.IGNORECASE)
+
+
 def no_verdict(ruling: str) -> dict:
     """The verdict of a turn that needs no referee."""
     return {
         "ruling": ruling, "possible": True, "reason": "none", "checks": [], "reaction": None,
         "reveals": [], "appears": [], "move": None, "potion": None,
-        "spell": None, "rest": "",
+        "spell": None, "rest": "", "yields": False,
     }
 
 
@@ -545,12 +552,15 @@ def read_verdict(
             _really_missing(_texts(raw).get("missing", ""), actor)
         return verdict
     verdict["reason"] = "none"
-    verdict["potion"] = _read_potion(raw, scene, actor, controls, action)
+    # In a fight everybody uses their own turn.
+    acting = {actor.name} if scene.fight else controls
+    verdict["potion"] = _read_potion(raw, scene, actor, acting, action)
+    verdict["yields"] = bool(scene.fight and _YIELDING.search(action))
 
     involves = raw.get("involves") or []
     if not isinstance(involves, list):
         raise InvalidAnswer('"involves" must be a list.')
-    verdict["spell"], trouble = _read_spell(raw, scene, actor, controls, action, involves)
+    verdict["spell"], trouble = _read_spell(raw, scene, actor, acting, action, involves)
     verdict["rest"] = "" if verdict["spell"] else _read_rest(involves, action)
     if verdict["rest"] and "travel" not in involves and any(
         p.hostile and not p.down for p in scene.visible
@@ -587,6 +597,8 @@ def read_verdict(
                 possible=False, reason="not their character", checks=[],
             )
             return verdict
+        if checked["character"] not in acting:
+            return {**no_verdict(verdict["ruling"]), "possible": False, "reason": NOT_THEIR_TURN}
         verdict["checks"].append(checked)
 
     aimed = [
@@ -637,6 +649,9 @@ def read_verdict(
                 "place": safe, "wanted": _cut(place, 200),
                 "when": move["when"], "check": move.get("check"),
             }
+
+    if scene.fight and ("travel" not in involves or aimed):
+        verdict["move"] = None  # running up to somebody is not leaving
 
     # A model that skips a step leaves the story to make it up, so insist.
     if "attack" in involves and not aimed and not verdict["spell"]:
@@ -835,6 +850,7 @@ STORYTELLER = """You are the Game Master of a D&D table. Tell what happens now, 
 words of plain prose, in the second person for the acting character.
 WHAT HAPPENED is settled. Tell exactly that: a success succeeds, a failure fails, a
 miss does no harm. Do not add attacks, injuries, deaths, treasure or numbers.
+In a fight, tell every blow in the given order, briefly, and leave the next move open.
 Somebody unconscious neither acts nor speaks, whatever they tried.
 If a search finds nothing in WHAT HAPPENED, nothing is found.
 What the party already knows stays true.
@@ -934,6 +950,8 @@ def _resisted(roll: dict) -> str:
 
 def _gets(roll: dict) -> str:
     """The condition that comes with it."""
+    if any(c["do"] == "surrender" for c in roll["changes"]):
+        return " and surrenders"
     names = [c["name"] for c in roll["changes"] if c["do"] == "condition"]
     return f" and is {names[0]}" if names else ""
 
@@ -957,6 +975,9 @@ _EVENTS = {
     "focus": lambda roll: "" if roll["success"] else (
         f"{roll['character']} loses hold of {roll['name']}, and the spell ends."),
     "rest": _rested,
+    "yield": lambda roll: f"{roll['character']} surrenders.",
+    "initiative": lambda roll: "A fight breaks out.",
+    "fight over": lambda roll: "The fight is over.",
     "held": lambda roll: f"{roll['character']} is held fast and cannot leave.",
     "over": lambda roll: (
         f"{roll['character']} gets back up." if roll["name"] == "prone"
@@ -1007,6 +1028,8 @@ def what_happened(outcome: dict, facts: list[str]) -> list[str]:
         lines.append("The action simply happens. Nothing else changes.")
     if not outcome["damage"] and not any(r["kind"] in _EVENTS for r in outcome["rolls"]):
         lines.append("Nobody is hit or hurt.")
+    if outcome.get("next"):
+        lines.append(f"Next to act: {outcome['next']}.")
     return lines
 
 
@@ -1025,7 +1048,7 @@ def story_messages(
         return (
             f"SCENE\n{background}\n\n{recap}"
             f"STORY SO FAR\n{_story_so_far(lines)}\n\n"
-            f"ACTION BY {actor.name}\n{action}\n\n"
+            f"ACTION BY {actor.name}\n{action or '(hesitates and does nothing)'}\n\n"
             f"WHAT HAPPENED\n{happened}"
         )
 

@@ -1,11 +1,15 @@
 import json
 import random
+from types import SimpleNamespace
 
 import pytest
-from table_campaign import Dice, Script, attack, campaign, change, check, data, table, verdict
+from table_campaign import (  # noqa: F401 - no_fight is a fixture
+    Dice, Script, attack, campaign, change, check, data, no_fight, table, verdict,
+)
 
+from sakaki_gm.character_db import create_character
 from sakaki_gm.item_db import create_item, get_character_items, set_character_items
-from sakaki_gm.table import engine, prompts, rules, spells, store
+from sakaki_gm.table import combat, engine, prompts, rules, spells, store
 from sakaki_gm.table.teller import NoAnswer
 
 
@@ -218,7 +222,7 @@ def test_healing_uses_a_slot_and_wakes(tmp_path):
     assert person(db, ids.tess).state == {}
 
 
-def test_a_spell_without_a_slot_is_refused_and_a_cantrip_is_free(tmp_path):
+def test_a_spell_without_a_slot_is_refused_and_a_cantrip_is_free(tmp_path, no_fight):
     script = Script([spell("Cure Wounds", "Tess"), spell("Sacred Flame", "Snikket")])
     game, db, ids, _seen = table(tmp_path, script, 4, 10)
     caster(db, ids.tess, "Cure Wounds, Sacred Flame", level=1)
@@ -286,7 +290,7 @@ def test_targets_come_from_the_referee_then_the_action_then_the_scene(tmp_path):
     assert targets(verdict(), "I cast cure wounds.") == ["Tess"]
 
 
-def test_an_area_rolls_damage_once_and_half_after_a_save(tmp_path):
+def test_an_area_rolls_damage_once_and_half_after_a_save(tmp_path, no_fight):
     script = Script([spell("Burning Hands", "Snikket", "Odile")])
     game, db, ids, _seen = table(tmp_path, script, 1, 1, 1, 20, 1)
     caster(db, ids.tess, "Burning Hands")
@@ -549,3 +553,276 @@ def test_the_spell_check_of_odd_answers_never_crashes(tmp_path):
             for action in ("I act.", "I cast fireball.", "I drink my potion.", "We sleep."):
                 result = prompts.read_verdict(raw, scene, tess, {"Tess"}, action)
                 rules.resolve(scene, tess, result, random.Random(1))
+
+
+# --- fights ---------------------------------------------------------------------
+
+
+def brawl(tmp_path, verdicts, *dice, goblins=1, hp=30, **script):
+    """Tess and Bram against Snikket, and more of his kind."""
+    game, db, ids, seen = table(tmp_path, Script(verdicts, **script), *dice)
+    change(db, ids.snikket, hp_current=hp, hp_max=30)
+    store.set_present(db, ids.snikket)
+    for _ in range(goblins - 1):
+        other = create_character(db, "Goblin", {"ac": 10, "dex": 10, "hp_current": 5, "hp_max": 5}, "monster")
+        store.set_present(db, other)
+    return game, db, ids, seen
+
+
+def order(db):
+    fight = combat.for_state(SimpleNamespace(db=db))["fight"]
+    return fight and [entry["name"] + ("*" if entry["now"] else "") for entry in fight["order"]]
+
+
+def test_the_first_blow_starts_a_fight_and_enemies_act_before_the_next_player(tmp_path):
+    script = [verdict(checks=[attack()],
+                      reaction={"character": "Snikket", "weapon": "unarmed", "target": "Tess"})]
+    # Tess misses; Bram 5, Snikket 15+2; he strikes back at one of the two and misses.
+    game, db, ids, _seen = brawl(tmp_path, script, 2, 5, 15, 1, 2)
+    turn = game.take_turn(ids.tess, {ids.tess}, "I stab Snikket.")
+    assert turn.dice[1] == "Initiative: Tess strikes first, then Snikket 17, Bram 5"
+    assert turn.dice[2].startswith("Snikket: attack on Tess") and len(turn.dice) == 3
+    assert order(db) == ["Tess", "Snikket", "Bram*"]
+    told = game.teller.told[0]
+    assert "A fight breaks out" in told and "Next to act: Bram." in told
+
+
+def test_acting_out_of_turn_is_refused_before_any_model_is_asked(tmp_path):
+    game, db, ids, _seen = brawl(tmp_path, [verdict(checks=[attack()])], 2, 15, 5)
+    game.take_turn(ids.tess, {ids.tess}, "I stab Snikket.")
+    assert order(db) == ["Tess", "Bram*", "Snikket"]
+    with pytest.raises(engine.TurnRefused, match="It is Bram's turn. Tess has to wait."):
+        game.take_turn(ids.tess, {ids.tess, ids.bram}, "I stab him again.")
+    assert len(game.teller.referee) == 1
+
+
+def test_a_round_goes_round(tmp_path):
+    script = [verdict(checks=[attack()]), verdict(checks=[attack("Bram", "Longsword")])]
+    game, db, ids, _seen = brawl(tmp_path, script, 2, 15, 5, 2, 2, 3)
+    game.take_turn(ids.tess, {ids.tess}, "I stab Snikket.")
+    turn = game.take_turn(ids.bram, {ids.bram}, "I swing at Snikket.")
+    # He picks one of two, and strikes back at nobody in particular since both missed.
+    assert [r["character"] for r in turn.outcome["rolls"]] == ["Bram", "Snikket"]
+    assert store.load_scene(db).fight["round"] == 2 and order(db)[0] == "Tess*"
+
+
+def test_a_refused_action_costs_no_turn(tmp_path):
+    script = [verdict(checks=[attack()]), verdict(possible=False, reason="beyond ability")]
+    game, db, ids, _seen = brawl(tmp_path, script, 2, 15, 5)
+    game.take_turn(ids.tess, {ids.tess}, "I stab Snikket.")
+    game.take_turn(ids.bram, {ids.bram}, "I fly away.")
+    assert order(db) == ["Tess", "Bram*", "Snikket"]
+
+
+def test_an_enemy_can_start_it(tmp_path):
+    reaction = {"character": "Snikket", "weapon": "unarmed", "target": "Tess"}
+    game, db, ids, _seen = brawl(tmp_path, [verdict(reaction=reaction)], 2, 5, 9)
+    turn = game.take_turn(ids.tess, {ids.tess}, "I walk past him.")
+    assert turn.dice[1] == "Initiative: Snikket strikes first, then Bram 9, Tess 8"
+    assert order(db) == ["Snikket", "Bram*", "Tess"]
+
+
+def test_the_last_enemy_ends_the_fight(tmp_path):
+    script = [verdict(checks=[attack()]), verdict(checks=[attack("Bram", "Longsword")])]
+    game, db, ids, _seen = brawl(tmp_path, script, 2, 15, 5, 19, 4, hp=3)
+    game.take_turn(ids.tess, {ids.tess}, "I stab Snikket.")
+    turn = game.take_turn(ids.bram, {ids.bram}, "I swing at Snikket.")
+    assert turn.dice[-1] == "The fight is over"
+    assert order(db) is None and db.execute("SELECT * FROM table_fight").fetchone() is None
+
+
+def test_one_blow_that_ends_it_needs_no_fight(tmp_path):
+    game, db, ids, _seen = brawl(tmp_path, [verdict(checks=[attack()])], 15, 4, hp=3)
+    assert len(game.take_turn(ids.tess, {ids.tess}, "I stab Snikket.").dice) == 1
+
+
+def test_the_fallen_make_death_saves_and_nobody_waits_for_them(tmp_path):
+    script = [verdict(checks=[attack()]), verdict()]
+    # Tess misses, Bram 15, Snikket 7. Bram looks; Snikket fells Tess; she saves; Bram again.
+    game, db, ids, _seen = brawl(tmp_path, script, 2, 15, 5, 1, 19, 4, 12)
+    change(db, ids.tess, hp_current=2)
+    game.take_turn(ids.tess, {ids.tess}, "I stab Snikket.")
+    turn = game.take_turn(ids.bram, {ids.bram}, "I look around.")
+    assert [r["kind"] for r in turn.outcome["rolls"]] == ["attack", "death save"]
+    assert order(db) == ["Tess", "Bram*", "Snikket"]
+    state = combat.for_state(SimpleNamespace(db=db))
+    assert state["effects"] == {ids.tess: ["dying"]}
+
+
+def test_when_the_whole_party_falls_the_fight_ends_and_they_can_go_on(tmp_path):
+    game, db, ids, _seen = brawl(tmp_path, [verdict(checks=[attack()])], 2, 5, 19, 19, 4, 11)
+    change(db, ids.tess, hp_current=2)
+    change(db, ids.bram, hp_current=0)
+    with db:
+        store.put_state(db, ids.bram, {"stable": True})
+    turn = game.take_turn(ids.tess, {ids.tess}, "I stab Snikket.")
+    assert turn.dice[-1] == "The fight is over" and order(db) is None
+    turn = game.take_turn(ids.tess, {ids.tess}, "I hold on.")
+    assert "death saving throw" in turn.dice[0]
+
+
+def test_a_stunned_player_loses_the_turn(tmp_path):
+    game, db, ids, _seen = brawl(tmp_path, [verdict(checks=[attack()])], 2, 15, 5, 1, 2)
+    afflicted(db, ids.bram, "stunned", rounds=1)
+    turn = game.take_turn(ids.tess, {ids.tess}, "I stab Snikket.")
+    assert "Bram: no longer stunned" in turn.dice
+    assert order(db) == ["Tess*", "Bram", "Snikket"]
+
+
+def test_when_every_player_is_stunned_somebody_can_still_ask(tmp_path):
+    game, db, ids, _seen = brawl(tmp_path, [verdict(checks=[attack()])], *[2] * 60)
+    game.take_turn(ids.tess, {ids.tess}, "I stab Snikket.")
+    for who in (ids.tess, ids.bram):
+        afflicted(db, who, "stunned", rounds=5)
+    assert combat.current(store.load_scene(db)) is None
+    turn = game.take_turn(ids.tess, {ids.tess}, "I wait.")
+    assert store.load_scene(db).fight["round"] > 2 and len(turn.dice) < 20
+
+
+def test_the_gm_passes_over_somebody_who_is_away(tmp_path):
+    game, db, ids, _seen = brawl(tmp_path, [verdict(checks=[attack()])], 2, 15, 5, 1, 2)
+    game.take_turn(ids.tess, {ids.tess}, "I stab Snikket.")
+    turn = game.skip_turn()
+    assert [r["character"] for r in turn.outcome["rolls"]] == ["Snikket"]
+    assert order(db)[0] == "Tess*" and "hesitates" in game.teller.told[1]
+    turn = game.skip_turn()
+    assert turn.story == "Tess waits." and order(db)[1] == "Bram*"
+    assert len(game.teller.told) == 2
+    game.undo(), game.undo()
+    assert order(db)[1] == "Bram*"
+
+
+def test_the_gm_calls_it_off(tmp_path):
+    game, db, ids, _seen = brawl(tmp_path, [verdict(checks=[attack()])], 2, 15, 5)
+    with pytest.raises(engine.TurnRefused, match="no fight"):
+        game.skip_turn()
+    game.take_turn(ids.tess, {ids.tess}, "I stab Snikket.")
+    game.end_fight()
+    assert order(db) is None
+    with pytest.raises(engine.ChangedSinceTurn):
+        game.undo()
+
+
+def test_hidden_people_never_show_in_the_order_and_never_act(tmp_path):
+    game, db, ids, seen = brawl(tmp_path, [verdict(checks=[attack()]), verdict()], 2, 15, 5, 1, 2)
+    lurker = create_character(db, "Grimjaw", {"dex": 20}, "monster")
+    store.set_present(db, lurker, visible=False)
+    game.take_turn(ids.tess, {ids.tess}, "I stab Snikket.")
+    game.take_turn(ids.bram, {ids.bram}, "I look around.")
+    assert "Grimjaw" not in json.dumps([e for e in seen if e[0] != "gm"]) + str(order(db))
+    # And whoever the GM hides in the middle of a fight is gone from it.
+    store.set_present(db, lurker)
+    store.set_present(db, ids.snikket, visible=False)
+    assert "Snikket" not in str(order(db))
+
+
+def test_a_newcomer_joins_at_the_end_of_the_round(tmp_path):
+    script = [verdict(checks=[attack()]),
+              verdict(appears=[{"character": "Goblin", "when": "always", "check": "none"}])]
+    game, db, ids, _seen = brawl(tmp_path, script, 2, 15, 5, 1, 2, 1, 2)
+    goblin = create_character(db, "Goblin", {}, "monster")
+    game.take_turn(ids.tess, {ids.tess}, "I stab Snikket.")
+    turn = game.take_turn(ids.bram, {ids.bram}, "I look around.")
+    assert [r["character"] for r in turn.outcome["rolls"]] == ["Snikket", "Goblin"]
+    assert order(db) == ["Tess*", "Bram", "Snikket", "Goblin"]
+    assert goblin in store.load_scene(db).fight["order"]
+
+
+def test_running_away_costs_a_blow_and_ends_it(tmp_path):
+    go = verdict(move={"place": "The old mill", "when": "always", "check": "none"}, involves=["travel"])
+    game, db, ids, _seen = brawl(tmp_path, [verdict(checks=[attack()]), go], 2, 15, 5, 1, 2)
+    game.take_turn(ids.tess, {ids.tess}, "I stab Snikket.")
+    turn = game.take_turn(ids.bram, {ids.bram}, "We run to the old mill.")
+    assert [r["kind"] for r in turn.outcome["rolls"]] == ["attack", "fight over"]
+    assert store.load_scene(db).location == "The old mill" and order(db) is None
+
+
+def test_running_up_to_somebody_is_not_leaving(tmp_path):
+    game, db, ids, _seen = brawl(tmp_path, [verdict(checks=[attack()])], 2, 15, 5)
+    game.take_turn(ids.tess, {ids.tess}, "I stab Snikket.")
+    raw = verdict(move={"place": "The old mill", "when": "always", "check": "none"})
+    scene = store.load_scene(db)
+    result = prompts.read_verdict(raw, scene, scene.by_name("Bram"), {"Bram"}, "I run at him.")
+    assert result["move"] is None
+
+
+@pytest.mark.parametrize("hp, ends", [(10, True), (30, False)])
+def test_a_beaten_enemy_can_be_talked_into_giving_up(tmp_path, hp, ends):
+    talk = check(character="Bram", skill="Intimidation", inflicts="surrender", target="Snikket")
+    dice = [2, 15, 5, 20] + ([] if ends else [1, 2, 3])
+    game, db, ids, _seen = brawl(tmp_path, [verdict(checks=[attack()]), verdict(checks=[talk])],
+                                 *dice, hp=hp)
+    game.take_turn(ids.tess, {ids.tess}, "I stab Snikket.")
+    game.take_turn(ids.bram, {ids.bram}, "Give up, Snikket!")
+    assert (order(db) is None) is ends
+    assert ("Snikket surrenders" in game.teller.told[1]) is ends
+    if ends:
+        assert not person(db, ids.snikket).hostile
+        assert combat.for_state(SimpleNamespace(db=db))["effects"][ids.snikket] == ["surrendered"]
+
+
+def test_the_party_can_give_up(tmp_path):
+    game, db, ids, _seen = brawl(tmp_path, [verdict(checks=[attack()]), verdict()], 2, 15, 5, 2)
+    game.take_turn(ids.tess, {ids.tess}, "I stab Snikket.")
+    turn = game.take_turn(ids.bram, {ids.bram}, "I surrender!")
+    # Snikket only goes for Tess now, so nothing decides between the two.
+    assert turn.outcome["rolls"][1]["target"] == "Tess"
+    assert person(db, ids.bram).state == {"surrendered": True}
+
+
+def test_a_player_acts_only_for_the_one_whose_turn_it_is(tmp_path):
+    script = [verdict(checks=[attack()]), verdict(checks=[attack()])]
+    game, db, ids, _seen = brawl(tmp_path, script, 2, 15, 5)
+    game.take_turn(ids.tess, {ids.tess, ids.bram}, "I stab Snikket.")
+    turn = game.take_turn(ids.bram, {ids.tess, ids.bram}, "Tess stabs again.")
+    assert "Bram's turn" in turn.outcome["refusal"] and order(db)[1] == "Bram*"
+
+
+def test_an_ally_fights_without_a_player(tmp_path):
+    game, db, ids, _seen = brawl(tmp_path, [verdict(checks=[attack()])], 2, 1, 20, 5, 19, 2)
+    wren = create_character(db, "Wren", {"str": 14, "hp_current": 9, "hp_max": 9, "ac": 12}, "ally")
+    turn = game.take_turn(ids.tess, {ids.tess}, "I stab Snikket.")
+    # Bram 1, Snikket 7, Wren 20: the ally strikes, then Snikket answers whoever hurt him.
+    strikes = [(r["character"], r["target"]) for r in turn.outcome["rolls"] if r["kind"] == "attack"]
+    assert strikes == [("Tess", "Snikket"), ("Wren", "Snikket"), ("Snikket", "Wren")]
+    game.end_fight()
+    with db:
+        store.put_fight(db, {"round": 1, "order": [ids.bram, wren, ids.snikket], "now": ids.bram})
+    with pytest.raises(engine.TurnRefused, match="without being told"):
+        game.take_turn(wren, {wren}, "I strike.")
+
+
+def test_a_waiting_fight_is_told_with_the_same_dice(tmp_path):
+    game, db, ids, _seen = brawl(tmp_path, [verdict(checks=[attack()])], 2, 5, 15, 1, 2,
+                                 stories=[NoAnswer("busy"), "Told."])
+    with pytest.raises(engine.StoryWaiting):
+        game.take_turn(ids.tess, {ids.tess}, "I stab Snikket.")
+    assert order(db) is None
+    game.resume()
+    assert order(db) == ["Tess", "Snikket", "Bram*"]
+    game.undo()
+    assert order(db) is None
+
+
+def test_nobody_leaves_a_fight_because_the_notes_say_so(tmp_path):
+    game, db, ids, _seen = brawl(tmp_path, [verdict(checks=[attack()])], 2, 15, 5,
+                                 notes={"event": "", "left": ["Snikket", "Odile"]})
+    game.take_turn(ids.tess, {ids.tess}, "I stab Snikket.")
+    assert person(db, ids.snikket).here and not person(db, ids.odile).here
+
+
+def test_no_number_to_beat_in_a_whole_fight(tmp_path):
+    game, db, ids, seen = brawl(tmp_path, [verdict(checks=[attack()])] * 30, goblins=3)
+    game.rng = random.Random(5)
+    change(db, ids.snikket, ac=23)
+    for _ in range(25):
+        now = combat.current(store.load_scene(db)) or person(db, ids.tess)
+        weapon = "Dagger" if now.name == "Tess" else "Longsword"
+        foe = next((p.name for p in store.load_scene(db).visible if p.hostile and not p.down), None)
+        if foe is None or now.down:
+            break
+        game.teller.verdicts = [verdict(checks=[attack(now.name, weapon, foe)])]
+        game.take_turn(now.id, {now.id}, f"I strike {foe}.")
+        lines = json.dumps([e for e in seen if e[0] != "gm"])
+        assert "23" not in lines.replace("= 23", "") and "target_number" not in lines
+    assert db.execute("SELECT COUNT(*) FROM table_turns").fetchone()[0] > 3

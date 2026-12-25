@@ -3,12 +3,14 @@ import json
 import random
 from types import SimpleNamespace
 
+import pytest
+
 from sakaki_gm.character_db import create_character
 from sakaki_gm.db import get_db
 from sakaki_gm.item_db import create_item, set_character_items
 from sakaki_gm.quest_db import save_quest
 from sakaki_gm.skill_db import get_skills, set_character_skills
-from sakaki_gm.table import store
+from sakaki_gm.table import combat, store
 from sakaki_gm.table.engine import TurnEngine
 from sakaki_gm.table.teller import Answer, NoAnswer
 
@@ -135,3 +137,9 @@ def table(tmp_path, script, *dice, **options):
         emit=lambda kind, value: seen.append((kind, value)), **options,
     )
     return game, db, ids, seen
+
+
+@pytest.fixture
+def no_fight(monkeypatch):
+    """For tests about something else: a blow does not start a fight."""
+    monkeypatch.setattr(combat, "carry_on", lambda _run, _actor: False)

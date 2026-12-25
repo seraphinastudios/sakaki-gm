@@ -104,6 +104,10 @@ def ensure_tables(db) -> None:
             REFERENCES characters(id) ON DELETE CASCADE,
         data TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS table_fight (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        data TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS table_whispers (
         log_id INTEGER PRIMARY KEY REFERENCES log(id) ON DELETE CASCADE,
         seat_id INTEGER NOT NULL
@@ -212,6 +216,13 @@ def put_state(db, character_id: int, state: dict) -> None:
             "INSERT INTO table_state (character_id, data) SELECT id, ? FROM characters WHERE id=?",
             (json.dumps(state, ensure_ascii=False), character_id),
         )
+
+
+def put_fight(db, fight: dict | None) -> None:
+    """Round, order and whose turn it is, or None after the fight."""
+    db.execute("DELETE FROM table_fight")
+    if fight:
+        db.execute("INSERT INTO table_fight (id, data) VALUES (1, ?)", (json.dumps(fight),))
 
 
 def set_condition(db, character_id: int, name: str, on: bool = True) -> None:
@@ -351,6 +362,8 @@ class Scene:
     told_here: list[str]
     # Every spell there is a name for, with its level.
     spell_names: dict[str, int] = field(default_factory=dict)
+    # Round, the ids in order, and the id of whose turn it is.
+    fight: dict | None = None
 
     def by_name(self, name: str) -> Person | None:
         return next((p for p in self.people if p.name == name), None)
@@ -426,6 +439,18 @@ def _state_now(state: dict, hp: int | None) -> dict:
     if hp is None or hp > 0:
         return {key: value for key, value in state.items() if key not in ("saves", "stable", "dead")}
     return state
+
+
+def _fight_now(db, people: list[Person]) -> dict | None:
+    """The fight, unless one side is gone. The GM may have changed that by hand."""
+    row = db.execute("SELECT data FROM table_fight").fetchone()
+    standing = [p for p in people if not p.down and not p.state.get("surrendered")]
+    if (
+        row is None or not any(p.party for p in standing)
+        or not any(p.hostile and p.visible for p in standing)
+    ):
+        return None
+    return read_sheet(row["data"]) or None
 
 
 def _told_here(db) -> list[str]:
@@ -515,7 +540,7 @@ def load_scene(db) -> Scene:
             here=party or on_scene is not None,
             visible=party or bool(on_scene and on_scene["visible"]),
             player=party and bool(role & PLAYERISH_ROLE_TOKENS),
-            hostile=not party and (
+            hostile=not party and not states.get(row["id"], {}).get("surrendered") and (
                 role_has_any(row["campaign_role"], HOSTILE_ROLE_TOKENS)
                 or bool(on_scene and on_scene["attacked"])
             ),
@@ -561,6 +586,7 @@ def load_scene(db) -> Scene:
         lines=public_lines(db, limit=STORY_LINES),
         told_here=_told_here(db),
         spell_names=spell_names,
+        fight=_fight_now(db, people),
     )
 
 

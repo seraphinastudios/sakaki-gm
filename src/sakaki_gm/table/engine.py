@@ -14,7 +14,7 @@ import threading
 from dataclasses import dataclass
 
 from sakaki_gm.gm import _resolve_location_object, _write_events
-from sakaki_gm.table import prompts, rules, store
+from sakaki_gm.table import combat, prompts, rules, spells, store
 from sakaki_gm.table.teller import Answer, NoAnswer, Teller, _clean
 
 MAX_ACTION = 1000
@@ -55,6 +55,13 @@ class Turn:
     verdict: dict
     model: str
     machine: str
+
+
+def _strikes(verdict: dict) -> bool:
+    spell = verdict["spell"]
+    return bool(spell and spell["targets"] and spells.harms(spell["name"])) or any(
+        check["kind"] == "attack" or check["inflicts"] != "none" for check in verdict["checks"]
+    )
 
 
 class TurnEngine:
@@ -106,19 +113,54 @@ class TurnEngine:
                 raise TurnRefused("That is not your character.")
             if actor.dead:
                 raise TurnRefused(f"{actor.name} is dead.")
-            if actor.down or rules.Tally(scene.people).helpless(actor):
+            if scene.fight:
+                now = combat.current(scene)
+                if not actor.player:
+                    raise TurnRefused(f"In a fight {actor.name} acts without being told.")
+                if now not in (None, actor):
+                    raise TurnRefused(f"It is {now.name}'s turn. {actor.name} has to wait.")
+            if rules.Tally(scene.people).helpless(actor):
                 # Nothing to judge: only the next death save counts, or time.
                 verdict = prompts.no_verdict(f"{actor.name} cannot act.")
-                outcome = rules.lie_still(scene, actor, self.rng)
+                outcome = (
+                    combat.pass_turn(scene, self.rng, actor) if scene.fight
+                    else rules.lie_still(scene, actor, self.rng)
+                )
             else:
                 verdict = self.teller.ask_json(
                     prompts.referee_messages(scene, actor, mine, action),
                     prompts.referee_schema(scene, mine),
                     lambda raw: prompts.read_verdict(raw, scene, actor, mine, action),
                 ).value
-                outcome = rules.resolve(scene, actor, verdict, self.rng)
+                if scene.fight or _strikes(verdict):
+                    # Enemies have turns of their own in a fight.
+                    verdict["reaction"] = None
+                outcome = rules.resolve(scene, actor, verdict, self.rng, combat.carry_on)
             turn_id = self._store_pending(actor_id, action, verdict, outcome)
             return self._finish(turn_id)
+
+    def skip_turn(self) -> Turn:
+        """The GM passes over whoever's turn it is, for example somebody who is away."""
+        with self._one_at_a_time():
+            if self.pending():
+                raise TurnRefused("The last turn still waits for its story.")
+            scene = store.load_scene(self.db)
+            if scene.fight is None:
+                raise TurnRefused("There is no fight.")
+            person = combat.current(scene) or next(p for p in scene.people if p.party)
+            verdict = prompts.no_verdict(f"The Game Master passed over {person.name}.")
+            outcome = combat.pass_turn(scene, self.rng, person)
+            # When nothing happens before the next player, no model is needed.
+            story = "" if outcome["rolls"] else f"{person.name} waits."
+            return self._finish(self._store_pending(person.id, "", verdict, outcome, story))
+
+    def end_fight(self) -> None:
+        """The GM calls the fight off. Enemies stay where they are."""
+        with self._one_at_a_time():
+            if self.pending():
+                raise TurnRefused("Finish or drop the waiting turn first.")
+            with self.db:
+                store.put_fight(self.db, None)
 
     def resume(self) -> Turn:
         """Tell the story of a stored turn, with the dice it already has."""
@@ -153,17 +195,17 @@ class TurnEngine:
 
         return _Release()
 
-    def _store_pending(self, actor_id, action, verdict, outcome) -> int:
+    def _store_pending(self, actor_id, action, verdict, outcome, story="") -> int:
         self.db.commit()
         row = self.db.execute("SELECT seq FROM sqlite_sequence WHERE name='table_turns'").fetchone()
         turn_id = (row["seq"] if row else 0) + 1
         self.snapshots.take(turn_id)
         with self.db:
             self.db.execute(
-                "INSERT INTO table_turns (id, actor_id, action, status, verdict, outcome) "
-                "VALUES (?, ?, ?, 'pending', ?, ?)",
+                "INSERT INTO table_turns (id, actor_id, action, status, verdict, outcome, story) "
+                "VALUES (?, ?, ?, 'pending', ?, ?, ?)",
                 (turn_id, actor_id, action, json.dumps(verdict, ensure_ascii=False),
-                 json.dumps(outcome, ensure_ascii=False)),
+                 json.dumps(outcome, ensure_ascii=False), story),
             )
         return turn_id
 
@@ -225,6 +267,10 @@ class TurnEngine:
         names = outcome["appears"] + [
             p.name for p in scene.visible if not p.party and not outcome["move_to"]
         ]
+        if outcome.get("fight"):
+            # Nobody slips out of a fight because a small model says so.
+            fighting = {p.name for p in scene.people if p.id in outcome["fight"]["order"]}
+            names = [name for name in names if name not in fighting]
         try:
             return self.teller.ask_json(
                 prompts.notes_messages(story), prompts.notes_schema(names),
@@ -242,7 +288,7 @@ class TurnEngine:
             db.execute("BEGIN IMMEDIATE")
             edited = self.snapshots.edited_meanwhile(row["id"])
             for speaker, message in [
-                (actor.name, row["action"]), *(("Dice", line) for line in dice), ("GM", story),
+                *([(actor.name, row["action"])] if row["action"] else []), *(("Dice", line) for line in dice), ("GM", story),
             ]:
                 db.execute(
                     "INSERT INTO log (timestamp, speaker, message, visibility) "
@@ -287,6 +333,10 @@ class TurnEngine:
                 )
             if notes["event"]:
                 _write_events(db, notes["event"])
+            if "fight" in outcome:
+                store.put_fight(db, outcome["fight"])
+            if store.load_scene(db).fight is None:
+                store.put_fight(db, None)
             db.execute(
                 "UPDATE table_turns SET status='done', story=?, model=?, machine=? WHERE id=?",
                 (story, told.model, told.machine, row["id"]),

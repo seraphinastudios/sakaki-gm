@@ -32,11 +32,13 @@ REFUSALS = {
 # Set by code, never offered to the model.
 NOBODY_THERE = "nobody there"
 UNKNOWN_SPELL, NO_SLOT, NO_REST = "unknown spell", "no slot", "no rest"
+NOT_THEIR_TURN = "not their turn"
 _SENTENCES = {
     **REFUSALS,
     NOBODY_THERE: "{name} finds nobody like that within reach.",
     UNKNOWN_SPELL: "{name} does not know that spell.",
     NO_SLOT: "{name} is too drained to cast that before a rest.",
+    NOT_THEIR_TURN: "It is {name}'s turn, and only {name} can act now.",
     NO_REST: "Nobody can rest with enemies so close.",
 }
 
@@ -190,6 +192,7 @@ _INFLICTS = {
     "restrained": _STRUGGLES | {"Sleight of Hand"},
     "blinded": _STRUGGLES | {"Sleight of Hand"},
     "frightened": frozenset({"Intimidation", "Performance", "CHA check"}),
+    "surrender": frozenset({"Intimidation", "Persuasion", "CHA check"}),
 }
 INFLICTS = tuple(_INFLICTS)
 
@@ -285,7 +288,7 @@ class Tally:
             "use up": self._use_up, "raise": self._raise, "slot": self._slot,
             "focus": self._focus, "lose focus": self._lose_focus,
             "condition": self._condition, "cure": self._cure, "rest": self._rest,
-            "tick": self._tick,
+            "tick": self._tick, "surrender": self._surrender, "provoke": self._provoke,
         }[change["do"]](person, change)
 
     def _use_up(self, person: Person, change: dict) -> str:
@@ -387,7 +390,20 @@ class Tally:
     def effects(self, person: Person) -> list[str]:
         """What everybody can see is the matter with somebody."""
         words = [c["name"] for c in self.conditions(person)]
+        if self.surrendered(person):
+            words.append("surrendered")
         return words + (["concentrating"] if self.state[person.id].get("focus") else [])
+
+    def surrendered(self, person: Person) -> bool:
+        return bool(self.state[person.id].get("surrendered"))
+
+    def _surrender(self, person: Person, _change: dict) -> str:
+        self.state[person.id]["surrendered"] = True
+        return "surrenders"
+
+    def _provoke(self, person: Person, _change: dict) -> str:
+        self.state[person.id].pop("surrendered", None)
+        return ""
 
     def _tick(self, person: Person, change: dict) -> str:
         """A round less. Whoever sees it reach 0 says so and ends it."""
@@ -628,6 +644,9 @@ class Run:
              also: list[dict] = (), **more) -> dict:
         """Damage with whatever else it does, and the test to keep concentrating."""
         changes = self._harm(target, damage, more.get("critical", False))
+        # Neither side's word counts any longer.
+        also = [*also, *({"who": p.id, "do": "provoke"} for p in (person, target)
+                         if self.tally.surrendered(p))]
         entry = self.add(
             person, kind, target=target, damage=damage, damage_type=damage_type,
             damage_to=target.id if damage else None, changes=[*changes, *also], **more,
@@ -695,12 +714,20 @@ class Run:
             target = self.scene.by_name(check["target"])
             if result["success"] and not self.tally.down(target):
                 changes.append(self._inflict(person, target, check["inflicts"]))
+                if self.tally.surrendered(target) and check["inflicts"] != "surrender":
+                    changes.append({"who": target.id, "do": "provoke"})
         entry = self.add(person, kind, name=name, target=target, **result, changes=changes)
         entry["inflicts"] = check["inflicts"] if target else ""
         return entry
 
-    @staticmethod
-    def _inflict(person: Person, target: Person, name: str) -> dict:
+    def _inflict(self, person: Person, target: Person, name: str) -> dict:
+        if name == "surrender":
+            most = self.tally.hp_max(target)
+            if most and self.tally.hp[target.id] * 2 <= most:
+                return {"who": target.id, "do": "surrender"}
+            # Still too sure of themselves, but shaken.
+            return {"who": target.id, "do": "condition", "name": "frightened",
+                    "by": person.id, "rounds": 1}
         ability = {"frightened": "cha"}.get(name, "str")
         number = 8 + _proficiency(person) + max(
             ability_modifier(person.data.get(ability)) or 0,
@@ -797,14 +824,19 @@ def roll_dice(rng: random.Random, dice: str, *, twice: bool = False) -> int:
     return total
 
 
-def resolve(scene: Scene, actor: Person, verdict: dict, rng: random.Random) -> dict:
-    """Roll everything the referee asked for, the player's action first."""
+def resolve(scene: Scene, actor: Person, verdict: dict, rng: random.Random, then=None) -> dict:
+    """Roll everything the referee asked for, the player's action first.
+
+    ``then(run, actor)`` plays on in a fight. It says whether there was one.
+    """
     run = Run(scene, rng)
     outcome = run.outcome
     if not verdict["possible"]:
         outcome["possible"] = False
         outcome["refusal"] = _SENTENCES[verdict["reason"]].format(name=actor.name)
         return outcome
+    if verdict.get("yields"):
+        run.add(actor, "yield", target=actor, changes=[{"who": actor.id, "do": "surrender"}])
 
     def roll(check: dict) -> bool | None:
         person = scene.by_name(check["character"])
@@ -855,7 +887,9 @@ def resolve(scene: Scene, actor: Person, verdict: dict, rng: random.Random) -> d
         target = scene.by_name(reaction["target"])
         if provoked and in_view and not left_behind and not run.tally.down(target):
             run.strike(person, target, reaction["weapon"], reaction=True)
-    if verdict.get("rest"):
+    if then is not None and then(run, actor):
+        pass  # a fight keeps its own time
+    elif verdict.get("rest"):
         run.rest(verdict["rest"] == "long")
     else:
         run.time_passes()
@@ -894,7 +928,8 @@ def _label(entry: dict) -> str:
         return f"no longer {entry['name']}"
     if kind == "focus":
         return f"concentrates on {entry['name']}"
-    return {"death save": "death saving throw", "wake": "comes to",
+    return {"death save": "death saving throw", "wake": "comes to", "yield": "surrenders",
+            "initiative": "strikes first", "fight over": "The fight is over",
             "held": "is held fast and cannot leave"}.get(kind, entry.get("name", ""))
 
 
@@ -911,6 +946,8 @@ def _name_newcomers(scene: Scene, outcome: dict) -> None:
         entry["character"] = names.get(entry["character"], entry["character"])
         entry["target"] = names.get(entry["target"], entry["target"])
         entry["label"] = _label(entry)
+        if entry["kind"] == "initiative":
+            entry["totals"] = {names.get(n, n): total for n, total in entry["totals"].items()}
 
 
 def _shown(roll: dict) -> str:
@@ -955,7 +992,12 @@ def dice_line(roll: dict) -> str:
         if roll["d20"] in (1, 20):
             how = "two failures" if roll["d20"] == 1 else "back up with 1 hit point"
         return f"{who}: {roll['label']} — d20 {roll['d20']} — {how}"
-    if roll["kind"] in ("over", "held"):
+    if roll["kind"] == "fight over":
+        return roll["label"]
+    if roll["kind"] == "initiative":
+        others = ", ".join(f"{name} {total}" for name, total in roll["totals"].items())
+        return f"Initiative: {who} {roll['label']}, then {others}"
+    if roll["kind"] in ("over", "held", "yield"):
         return f"{who}: {roll['label']}"
     on = f" on {roll['target']}" if roll["kind"] != "attack" and roll["target"] else ""
     text = f"{who}: {roll['label']}{on} — {_shown(roll)}"
