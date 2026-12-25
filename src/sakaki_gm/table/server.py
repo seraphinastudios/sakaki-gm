@@ -8,7 +8,6 @@ import re
 import sys
 import traceback
 from dataclasses import dataclass, field
-from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
@@ -18,6 +17,7 @@ from sakaki_gm.table.engine import MAX_ACTION, ChangedSinceTurn, TurnRefused
 from sakaki_gm.table.host import Busy, Table
 from sakaki_gm.table.seats import Seat, SeatError
 from sakaki_gm.table.state import log_lines, part, player_state
+from sakaki_gm.table.teller import _parse
 
 WEB = Path(__file__).with_name("web")
 BODY = 64 * 1024
@@ -60,6 +60,7 @@ class Request:
     data: dict
     query: dict
     path_rest: str = ""
+    port: int = 0
 
 
 @dataclass
@@ -74,7 +75,10 @@ class App:
 
     def __init__(self, table: Table, names: list[str], port: int):
         self.table = table
+        self.port = port
         self.hosts = {f"{name}:{port}".casefold() for name in names}
+        if port == 80:  # browsers leave it out
+            self.hosts |= {name.casefold() for name in names}
         self.address = f"http://{names[0]}:{port}"
         self._routes: dict[tuple[str, str], _Route] = {}
         for path, page in (("/", "player"), ("/gm", "gm"), ("/join/*", "join"),
@@ -155,6 +159,7 @@ def _static(request: Request) -> Reply:
 
 
 def _cookie(name: str, session: str) -> Reply:
+    # Browsers share cookies between ports, so the name keeps two tables apart.
     value = f"{name}={session}; Path=/; HttpOnly; SameSite=Strict; Max-Age={180 * 86400}"
     return Reply(200, b"{}", "application/json", {"Set-Cookie": value})
 
@@ -162,11 +167,12 @@ def _cookie(name: str, session: str) -> Reply:
 def _join(request: Request) -> Reply:
     seat, session = request.table.seats.join(str(request.data.get("token", "")))
     request.table.end_seat(seat.id)
-    return _cookie(SEAT_COOKIE, session)
+    return _cookie(f"{SEAT_COOKIE}_{request.port}", session)
 
 
 def _gm_join(request: Request) -> Reply:
-    return _cookie(GM_COOKIE, request.table.seats.gm_join(str(request.data.get("secret", ""))))
+    session = request.table.seats.gm_join(str(request.data.get("secret", "")))
+    return _cookie(f"{GM_COOKIE}_{request.port}", session)
 
 
 def _older(request: Request) -> dict:
@@ -274,15 +280,18 @@ class Handler(BaseHTTPRequestHandler):
             raise Refused("Not found.", 404)
         seat = self._who(route.who)
         data = self._body(route.max_body) if method == "POST" else {}
-        result = route.handler(Request(self.app.table, seat, data, query, rest))
+        result = route.handler(Request(
+            self.app.table, seat, data, query, rest, self.app.port))
         return result if isinstance(result, Reply) else _json(result or {})
 
     def _cookie(self, name: str) -> str:
-        try:
-            found = SimpleCookie(self.headers.get("Cookie") or "").get(name)
-        except CookieError:
-            return ""
-        return found.value if found else ""
+        """Read by hand: other programs on this machine may set odd cookies."""
+        name = f"{name}_{self.app.port}"
+        for part_ in (self.headers.get("Cookie") or "").split(";"):
+            found, _, value = part_.partition("=")
+            if found.strip() == name:
+                return value.strip()
+        return ""
 
     def _who(self, who: str) -> Seat | None:
         seats = self.app.table.seats
@@ -305,7 +314,7 @@ class Handler(BaseHTTPRequestHandler):
         if length > limit:
             raise Refused("That is too long.", 413)
         try:
-            data = json.loads(self.rfile.read(length) or b"{}")
+            data = _parse(self.rfile.read(length) or b"{}")
         except (ValueError, RecursionError):
             raise Refused("Unreadable request.") from None
         if not isinstance(data, dict):

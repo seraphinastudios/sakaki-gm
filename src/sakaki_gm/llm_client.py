@@ -1,4 +1,4 @@
-# llm_client.py — OpenAI-compatible chat for local model servers
+# llm_client.py — OpenAI-compatible chat for local model servers and Grok
 import json
 import re
 import sqlite3
@@ -15,7 +15,7 @@ from sakaki_gm.llm_config import (
     resolve_api_key,
     resolve_ask_gm_mode,
 )
-from sakaki_gm.local_net import local_openai_client, open_local
+from sakaki_gm.model_net import model_openai_client, model_opener
 from sakaki_gm.rag_tools import (
     CAMPAIGN_TOOLS,
     LOCATION_INFERENCE,
@@ -294,12 +294,12 @@ def list_models(settings: dict, *, opener=None) -> list[str]:
     base_url = str(settings.get("base_url") or "").strip().rstrip("/")
     if not base_url:
         raise RuntimeError("Set a base URL in Settings.")
+    open_url = opener or model_opener(settings)
     key = resolve_api_key(settings)
     url = base_url + "/models"
     request = urllib.request.Request(url)
     if key:
         request.add_header("Authorization", "Bearer " + key)
-    open_url = opener or open_local
     try:
         with open_url(request, timeout=20) as response:
             body = response.read().decode("utf-8", errors="replace")
@@ -331,12 +331,12 @@ def test_connection(settings: dict, *, opener=None) -> str:
     base_url = str(settings.get("base_url") or "").strip().rstrip("/")
     if not base_url:
         raise RuntimeError("Set a base URL in Settings.")
+    open_url = opener or model_opener(settings)
     key = resolve_api_key(settings)
     url = base_url + "/models"
     request = urllib.request.Request(url)
     if key:
         request.add_header("Authorization", f"Bearer {key}")
-    open_url = opener or open_local
     try:
         with open_url(request, timeout=20) as response:
             status = getattr(response, "status", 200)
@@ -355,7 +355,7 @@ def test_connection(settings: dict, *, opener=None) -> str:
 
 
 def _openai_create(settings: dict):
-    client = local_openai_client(settings)
+    client = model_openai_client(settings)
 
     def create(**kwargs):
         return client.chat.completions.create(**kwargs)
