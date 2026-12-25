@@ -34,8 +34,8 @@ through `Table` in `host.py`:
   seat's number. Safe from every thread. **Whatever goes to `"all"` is public.**
 - `table.watch(watcher)` calls `watcher(kind, data, to)` for every event. It must
   return at once.
-- `table.at_stop(work)` calls `work()` when the table stops, while the campaign is still
-  open. End threads of your own there, and return soon.
+- `table.at_stop(work)` calls `work()` once when the table stops. Tell threads of your own
+  to end there and return at once. Do not use `table.call`: it waits for the running turn.
 - `table.trouble` says why no model answered last time, for the GM only.
 - `table.status` is one of the words below.
 - `table.data_dir` is a folder next to the campaign file, for the parts' own files.

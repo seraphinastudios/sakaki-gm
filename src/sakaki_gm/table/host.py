@@ -7,6 +7,7 @@ import queue
 import sqlite3
 import sys
 import threading
+import time
 import traceback
 from collections import deque
 from concurrent.futures import Future
@@ -25,6 +26,7 @@ SECRET_KINDS = frozenset({"gm", "trouble"})
 RETRY_AFTER = (5, 20, 60)
 REQUESTS_KEPT = 200
 LOOK_AGAIN = 5
+READ_SECONDS = 10
 
 
 class Busy(RuntimeError):
@@ -137,10 +139,17 @@ class Table:
         """
         copy = sqlite3.connect(":memory:")
         copy.row_factory = sqlite3.Row
+        until = time.monotonic() + READ_SECONDS
+
+        def give_up(status, _remaining, _total):
+            if status in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) and time.monotonic() > until:
+                raise sqlite3.OperationalError("database is locked")
+
         try:
-            file = sqlite3.connect(self.campaign.as_uri() + "?mode=ro", uri=True, timeout=10)
+            file = sqlite3.connect(self.campaign.as_uri() + "?mode=ro", uri=True, timeout=1)
             try:
-                file.backup(copy)
+                # Without this it would wait for a locked file forever.
+                file.backup(copy, progress=give_up)
             finally:
                 file.close()
             return work(copy)
@@ -148,11 +157,12 @@ class Table:
             copy.close()
 
     def at_stop(self, work) -> None:
-        """Call ``work()`` when the table stops, while the campaign is still open."""
+        """Call ``work()`` once when the table stops. It must not use ``call``."""
         self._at_stop.append(work)
 
     def stop(self) -> None:
-        for work in self._at_stop:
+        works, self._at_stop = self._at_stop, []
+        for work in works:
             try:
                 work()
             except Exception:  # noqa: BLE001 - the others still have to end
@@ -351,13 +361,24 @@ class Table:
         def run(engine):
             try:
                 work(engine)
-                # Numbers of people who are undone are given out again.
-                self.seats.keep_characters(
-                    {row["id"] for row in engine.db.execute("SELECT id FROM characters")})
-            finally:
+                self._forget_undone_people(engine)
+            except BaseException:
                 self._after_turn(engine)
+                if self._waiting:
+                    self._try_again_later()
+                raise
+            self._after_turn(engine)
 
         self.call(run)
+
+    def _forget_undone_people(self, engine) -> None:
+        """Their numbers are given out again, and must not reach the old player."""
+        try:
+            self.seats.keep_characters(
+                {row["id"] for row in engine.db.execute("SELECT id FROM characters")})
+        except (OSError, sqlite3.Error):
+            # The change itself is done. The seats can be set by hand.
+            traceback.print_exc()
 
     def _look_for_waiting_turn(self, engine) -> None:
         row = engine.pending()
@@ -383,11 +404,13 @@ class Table:
     def _play(self, engine, turn, seat_id: int | None = None) -> None:
         """Play a turn and say what happened to everybody it concerns."""
         refused = ""
+        # Whether telling a stored turn again can help.
+        again = True
         self.trouble = ""
         try:
             turn()
         except TurnRefused as exc:
-            refused = str(exc)
+            refused, again = str(exc), False
         except StoryWaiting as exc:
             self.trouble = str(exc)
         except NoAnswer as exc:
@@ -405,9 +428,9 @@ class Table:
             self.publish("trouble", {"text": self.trouble}, to="gm")
         if refused and seat_id is not None and not self._waiting:
             self.publish("refused", {"text": refused}, to=seat_id)
-        if self._waiting and not refused:
+        if self._waiting and again:
             self._try_again_later()
-        elif not refused:
+        elif not self._waiting and not refused:
             self._renew_recap(engine)
 
     def _after_turn(self, engine) -> None:
@@ -429,7 +452,11 @@ class Table:
         with self._lock:
             if self._phase:
                 return  # a turn is being played and will look itself
+            # Looking can take a while, and nobody may begin a turn meanwhile.
+            self._phase = "telling"
         self._after_turn(engine)
+        if self._waiting:
+            self._try_again_later()
 
     def _renew_recap(self, engine) -> None:
         """The model works on a thread of its own, so that nobody waits for it."""

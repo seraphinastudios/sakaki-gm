@@ -696,6 +696,95 @@ def test_parts_end_with_the_table(tmp_path):
     _db, path, _ids = campaign(tmp_path)
     table, seen = Table(path, Script([])), []
     table.at_stop(lambda: 1 / 0)
-    table.at_stop(lambda: seen.append(table.call(lambda engine: engine.pending())))
+    table.at_stop(lambda: seen.append("ended"))
     table.stop()
-    assert seen == [None]
+    table.stop()
+    assert seen == ["ended"]
+
+
+def test_a_change_that_fails_leaves_no_turn_behind(play, monkeypatch):
+    table, ids, _gm, player = play(
+        Script([verdict()], [NoAnswer("off"), "Told.", "Told again."]), retry_after=(0.3,) * 9)
+    page, _ = player("Zoey", ids.tess)
+    act(page, ids.tess)
+    wait_for(lambda: table.status == "waiting")
+    hurry(table)
+    other = locked(table.campaign, "IMMEDIATE")
+    with pytest.raises(sqlite3.OperationalError):
+        table.drop()
+    other.rollback()
+    ready(table)
+
+    def full(_existing):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(table.seats, "keep_characters", full)
+    table.retell()
+    ready(table)
+    assert table.read(store.load_scene).lines[-1]["message"] == "Told again."
+
+
+def locked(path, how):
+    other = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+    other.execute(f"BEGIN {how}")
+    return other
+
+
+def hurry(table):
+    table.call(lambda engine: engine.db.execute("PRAGMA busy_timeout=100").fetchall())
+
+
+@pytest.mark.parametrize("how", ["IMMEDIATE", "EXCLUSIVE"])
+def test_a_told_story_is_saved_when_the_lock_ends(play, monkeypatch, how):
+    monkeypatch.setattr(host, "LOOK_AGAIN", 0.2)
+
+    class Locked(Script):
+        """Another program takes the file while the story is told."""
+
+        def tell(self, *args, **options):
+            if not self.told:
+                self.other = locked(self.path, how)
+            return super().tell(*args, **options)
+
+    script = Locked([verdict()], ["Once.", "Twice."])
+    table, ids, gm, player = play(script, retry_after=(0.2,) * 20)
+    script.path = table.campaign
+    hurry(table)
+    page, _ = player("Zoey", ids.tess)
+    act(page, ids.tess)
+    wait_for(lambda: table.trouble)
+    time.sleep(0.3)
+    script.other.rollback()
+    wait_for(lambda: table.status == "ready" and table.read(store.load_scene).lines)
+    assert len(script.referee) == 1
+
+
+def test_nobody_begins_while_the_table_looks_again(play, monkeypatch):
+    table, ids, _gm, player = play(Script([verdict()]))
+    page, _ = player("Zoey", ids.tess)
+    looking, go = threading.Event(), threading.Event()
+    look = table._look_for_waiting_turn
+
+    def slow(engine):
+        looking.set()
+        go.wait(5)
+        look(engine)
+
+    monkeypatch.setattr(table, "_look_for_waiting_turn", slow)
+    table.start(table._look_again)
+    assert looking.wait(5)
+    assert act(page, ids.tess)[0] == 409
+    go.set()
+    ready(table)
+    assert act(page, ids.tess, request="r2")[0] == 202
+    ready(table)
+
+
+def test_looking_at_a_locked_file_ends(play, monkeypatch):
+    table, _ids, _gm, _player = play(Script([]))
+    monkeypatch.setattr(host, "READ_SECONDS", 0.3)
+    other = locked(table.campaign, "EXCLUSIVE")
+    with pytest.raises(sqlite3.OperationalError, match="locked"):
+        table.read(store.load_scene)
+    other.rollback()
+    assert table.read(store.load_scene).people

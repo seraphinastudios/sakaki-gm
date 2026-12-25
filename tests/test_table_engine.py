@@ -791,6 +791,20 @@ def test_whoever_waits_somewhere_is_met_there(tmp_path):
     assert scene.by_id(ids.snikket).place == "the old mill" and scene.by_id(lurker).lurks
 
 
+def test_whoever_is_hidden_stays_hidden_on_a_short_walk(tmp_path):
+    script = Script([go("The old mill"), go("Inside the old mill")])
+    game, db, ids, _seen = table(tmp_path, script)
+    store.set_home(db, ids.snikket, "The old mill")
+    with db:
+        db.execute("INSERT OR REPLACE INTO world (key, value) VALUES ('location', 'The old mill')")
+    store.set_present(db, ids.snikket, visible=False)
+    turn = game.take_turn(ids.tess, {ids.tess}, "We walk around the mill.")
+    assert "Snikket" not in turn.outcome["appears"]
+    turn = game.take_turn(ids.tess, {ids.tess}, "We go inside the mill.")
+    person = store.load_scene(db).by_id(ids.snikket)
+    assert "Snikket" not in turn.outcome["appears"] and person.here and not person.visible
+
+
 def test_whoever_went_away_is_not_met_again(tmp_path):
     script = Script([verdict(), go("The mill"), go("The inn")], ["Odile hurries out."],
                     {"event": "", "left": ["Odile"]})
@@ -804,8 +818,22 @@ def test_whoever_went_away_is_not_met_again(tmp_path):
 
 @pytest.mark.parametrize("place, home, met", [
     ("old mill", "The old mill", True), ("mill", "The old mill", True),
-    ("inside the old mill", "The old mill", True), ("The old mill's cellar", "The old mill", False),
-    ("The inn", "The old mill", False), ("A new place", "", False), ("", "", False),
+    ("inside the old mill", "The old mill", True), ("Inside the mill", "The old mill", True),
+    ("Inside the old mill", "Inside the old mill", True), ("Under the mill", "Under the mill", True),
+    ("Outside the old mill", "Inside the old mill", False), ("Brynn", "The tavern in Brynn", False),
+    ("The village", "The village inn", False), ("The town", "The town shop", False),
+    ("The village", "The abandoned house in the village", False),
+    ("The cellar of the mill", "the mill's cellar", True), ("The main hall", "Main hall", True),
+    ("The cellar of the mill", "the cellar of the mill", True),
+    ("The old mill's cellar", "The old mill", False), ("The cellar", "The old mill", False),
+    ("The inn", "The old mill", False), ("The old inn", "The old mill", False),
+    ("The hall", "The main yard", False), ("A new place", "", False), ("", "", False),
+    *(("The old mill", home, False) for home in (
+        "The old mill's cellar", "Mill tower", "The cellar of the old mill",
+        "In the cellar of the old mill", "Under the old mill", "Beneath the floor of the old mill",
+        "Behind the altar in the old mill", "The cellar inside the old mill", "Cellar, old mill",
+        "The old mill's cellar room", "Old mill cellar (locked)", "Near the old mill",
+    )),
 ])
 def test_which_places_are_the_same(place, home, met):
     assert store.same_area(place, home) is met
