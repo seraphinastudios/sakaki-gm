@@ -86,6 +86,19 @@ _SEXUAL = re.compile(
 _LOOKS = ("race", "class", "char_class", "gender", "sex", "age", "appearance")
 
 
+# A name with one of these says what somebody is, so it stays in the description.
+_CREATURES = frozenset(
+    "aboleth ankheg banshee basilisk bat bear beholder boar bugbear bullywug centaur "
+    "chimera cockatrice crab crocodile cultist cyclops demon devil dog dragon drake drow "
+    "dryad duergar dwarf eagle elemental elf ettin gargoyle ghast ghost ghoul giant gnoll "
+    "gnome goat goblin golem griffon hag halfling harpy hobgoblin horse hound hydra imp "
+    "kobold lich lizardfolk manticore medusa mephit merfolk mimic minotaur mummy naga "
+    "nymph ogre ooze orc owlbear pixie quasit rat raven roper sahuagin satyr scorpion "
+    "shadow skeleton snake specter spider sprite stirge tiefling toad treant troll "
+    "unicorn vampire wasp werewolf wight wolf worg wraith wyvern zombie".split()
+)
+
+
 class Busy(Exception):
     """The campaign file could not be read just now. Nothing was asked for yet."""
 
@@ -470,8 +483,15 @@ def _arrival(db, place: Thing) -> str:
     return ""
 
 
+def _creature(person: store.Person) -> bool:
+    """By the name alone. Going by "enemy" would give away who is one in secret."""
+    return any(word in _CREATURES for word in re.findall(r"[a-z]+", person.sheet_name.casefold()))
+
+
 def _without_name(text: str, person: store.Person) -> str:
     """The model would paint a name across the picture as a title."""
+    if _creature(person):
+        return text
     first = person.sheet_name.split()[:1]
     # Words such as "old" or "captain" may well describe somebody.
     first = [w for w in first if len(w) > 2 and w.casefold() not in store._TITLES]
@@ -512,6 +532,8 @@ def describe(db, thing: Thing, *, style: str, words: str = "", secrets: bool = F
             raise CannotDraw("This character no longer exists.")
         lines.append("A portrait of one person in a fantasy world, from the waist up, "
                      "in front of a plain, softly blurred background.")
+        if _creature(person):
+            lines.append(f"This is a {person.sheet_name.casefold()}.")
         about = len(lines)
         if person.player or secrets:
             looks = [str(person.data[k]) for k in _LOOKS if person.data.get(k)]

@@ -355,6 +355,20 @@ def test_a_name_is_not_painted_on_a_portrait(play):
     assert "Odile" not in prompt and "this person keeps the inn." in prompt
 
 
+@pytest.mark.parametrize("name, public, kept", [
+    ("Goblin", "Goblin with a torn ear.", "This is a goblin.\nGoblin with a torn ear."),
+    ("Skeleton Archer", "Skeleton in rusty mail.", "This is a skeleton archer.\nSkeleton in"),
+])
+def test_a_creature_is_still_drawn_as_one(play, name, public, kept):
+    quiet(play)
+    with play.db:
+        play.db.execute("UPDATE characters SET name=? WHERE id=?", (name, play.ids.odile))
+    store.set_public_text(play.db, "character", play.ids.odile, public)
+    play.post(object=f"character:{play.ids.odile}")
+    play.step()
+    assert kept in play.gateway.asked[0]["prompt"]
+
+
 def told(play, story, move_to=""):
     with play.db:
         play.db.execute(
