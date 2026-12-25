@@ -1,7 +1,7 @@
 """What the Game Master page can see and change.
 
-``register`` adds the addresses. Reading and writing happen on the table's own
-thread, through ``table.call``. Without ``secrets=1`` the state is built from public
+``register`` adds the addresses. Changes run on the campaign's thread, through
+``table.call``; the page itself is read from a copy and never waits. Without ``secrets=1`` the state is built from public
 texts only, so a page that hides nothing still gives nothing away.
 """
 
@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from types import SimpleNamespace
 
 from sakaki_gm.character_db import create_character, delete_character, get_character
 from sakaki_gm.character_db import update_character
@@ -21,6 +22,7 @@ from sakaki_gm.rules_5e_equipment import DEFAULT_5E_EQUIPMENT
 from sakaki_gm.skill_db import get_skills, set_character_skills
 from sakaki_gm.table import rules, store
 from sakaki_gm.table.server import Refused
+from sakaki_gm.table.state import part
 
 LOG_LINES = 100
 SHORT, LONG = 80, 8000
@@ -189,13 +191,15 @@ def _is_place(place: dict | None) -> bool:
     return place is not None and place["object_type"] not in _NOT_PLACES
 
 
-def _public_state(engine, scene: store.Scene) -> dict:
+def _public_state(db, scene: store.Scene) -> dict:
     """Built from what the players may know. Never add a sheet's texts or a role here."""
-    db = engine.db
+    combat = part("combat")
+    fight = combat.for_state(SimpleNamespace(db=db)) if combat else {}
+    effects = fight.get("effects", {})
 
     def person(p: store.Person) -> dict:
         shown = {
-            "id": p.id, "name": p.name, "text": p.public,
+            "id": p.id, "name": p.name, "text": p.public, "effects": effects.get(p.id, []),
             "condition": rules.condition(p.hp, p.hp_max),
         }
         if p.player:
@@ -214,8 +218,9 @@ def _public_state(engine, scene: store.Scene) -> dict:
         "SELECT id, story, model, machine FROM table_turns WHERE status='done' "
         "ORDER BY id DESC LIMIT 1"
     ).fetchone()
-    pending = engine.pending()
-    newest = db.execute("SELECT MAX(id) FROM table_turns").fetchone()[0]
+    pending = db.execute(
+        "SELECT id, action FROM table_turns WHERE status='pending' ORDER BY id DESC LIMIT 1"
+    ).fetchone()
     return {
         "location": scene.location,
         "exits": scene.exits,
@@ -229,14 +234,11 @@ def _public_state(engine, scene: store.Scene) -> dict:
         "known": scene.known,
         "log": [_line(row) for row in reversed(log)],
         "turn": dict(last) if last else None,
-        "pending": {"id": pending["id"], "action": pending["action"]} if pending else None,
-        "can_undo": bool(not pending and newest and engine.snapshots.exists(newest)),
+        "pending": dict(pending) if pending else None,
     }
 
 
-def _secret_state(engine, scene: store.Scene) -> dict:
-    db = engine.db
-
+def _secret_state(db, scene: store.Scene) -> dict:
     def person(p: store.Person) -> dict:
         return {
             "id": p.id, "name": p.name, "sheet_name": p.sheet_name, "role": p.role,
@@ -293,12 +295,21 @@ def _as_text(value) -> str:
     return json.dumps(value, ensure_ascii=False) if value else ""
 
 
-def read_state(engine, secrets: bool) -> dict:
-    scene = store.load_scene(engine.db)
-    state = _public_state(engine, scene)
-    if secrets:
-        state["secret"] = _secret_state(engine, scene)
-    return state
+def read_state(table, secrets: bool) -> dict:
+    now = table.now()  # first, so that nothing between it and the campaign is missed
+
+    def read(db):
+        scene = store.load_scene(db)
+        state = {**_public_state(db, scene), **now, "secrets": secrets}
+        # Undo only ever goes back to before the last turn.
+        state["can_undo"] = bool(
+            state["turn"] and not state["pending"]
+            and store.Snapshots(db, table.campaign).exists(state["turn"]["id"]))
+        if secrets:
+            state["secret"] = {**_secret_state(db, scene), "trouble": table.trouble}
+        return state
+
+    return table.read(read)
 
 
 # --- changes: play -------------------------------------------------------------------
@@ -661,32 +672,19 @@ def remove_person(db, data):
 # --- addresses ----------------------------------------------------------------------------
 
 
-def _seen_by_players(engine) -> str:
+def _seen_by_players(db) -> str:
     """Everything a player's page may show, to tell whether a change concerns them."""
-    scene = store.load_scene(engine.db)
+    scene = store.load_scene(db)
     sheets = [(p.id, p.data, p.items, p.skills) for p in scene.people if p.party]
-    return json.dumps([_public_state(engine, scene), sheets], sort_keys=True, default=str)
+    return json.dumps([_public_state(db, scene), sheets], sort_keys=True, default=str)
 
 
 def register(app) -> None:
-    # The last states read, for whoever opens the page while a turn is played.
-    # Only the table's thread writes here, so an old state never replaces a newer one.
-    remembered: dict[bool, dict] = {}
-
     def state(request):
-        table = request.table
-        secrets = request.query.get("secrets") == "1"
-
-        def read(engine):
-            remembered[secrets] = read_state(engine, secrets)
-            return remembered[secrets]
-
-        known = remembered.get(secrets) if table.status in ("thinking", "telling") else None
-        return {**(known or table.call(read)), "stale": known is not None, "secrets": secrets,
-                "status": table.status, "acting": getattr(table, "acting", "") or ""}
+        return read_state(request.table, request.query.get("secrets") == "1")
 
     def options(request):
-        skills = request.table.call(lambda engine: [row["name"] for row in get_skills(engine.db)])
+        skills = request.table.read(lambda db: [row["name"] for row in get_skills(db)])
         return {
             "classes": {
                 name: {"skills": kit["skills"], "weapons": kit["weapons"], "levels": [
@@ -702,8 +700,7 @@ def register(app) -> None:
     def change(work):
         def handler(request):
             def run(engine):
-                before = _seen_by_players(engine)
-                remembered.clear()
+                before = _seen_by_players(engine.db)
                 try:
                     result = work(engine.db, request.data)
                 except Refused:
@@ -711,7 +708,7 @@ def register(app) -> None:
                 except ValueError as exc:
                     raise Refused(str(exc)) from exc
                 # Players are not even told that something changed behind the screen.
-                return result, "all" if _seen_by_players(engine) != before else "gm"
+                return result, "all" if _seen_by_players(engine.db) != before else "gm"
 
             result, to = request.table.call(run)
             request.table.publish("changed", {}, to=to)
@@ -720,13 +717,10 @@ def register(app) -> None:
 
     def whisper(request):
         seat = _id(request.data, "seat")
+        if request.table.seats.get(seat) is None:
+            raise Refused("There is no such player.", status=404)
         text = _text(request.data, "text", 2000, needed="Write something first.")
-
-        def run(engine):
-            remembered.clear()
-            store.whisper(engine.db, seat, text)
-
-        request.table.call(run)
+        request.table.call(lambda engine: store.whisper(engine.db, seat, text))
         request.table.publish("whisper", {"text": text}, to=seat)
         request.table.publish("changed", {}, to="gm")
         return {}

@@ -18,7 +18,9 @@ const EDITED = {
 const WHERE = { visible: "In view", hidden: "Hidden here", away: "Somewhere else" };
 
 let state = null, seats = [], options = null, secrets = false, stream = null;
-let view = "story", live = null, trouble = "", retry = 0, loading = false, again = false;
+let view = "story", live = null, retry = 0, loading = false, again = false;
+// Events that arrive while a state is on its way. The state says which it includes.
+let held = [];
 
 // --- talking to the server ---------------------------------------------------------
 
@@ -35,7 +37,7 @@ async function call(method, path, body) {
   }
   const data = await answer.json().catch(() => ({}));
   if (!answer.ok) {
-    const error = new Error(answer.status === 401 || answer.status === 403
+    const error = new Error(answer.status === 401
       ? "Open the Game Master's link from the server again."
       : data.error || "That did not work.");
     error.changed = answer.status === 409 ? data.changed : undefined;
@@ -56,12 +58,11 @@ async function load() {
   loading = true;
   const asked = secrets;
   try {
-    const [newest, list] = await Promise.all([
-      get("state", `?secrets=${asked ? 1 : 0}`), get("seats")]);
+    const [newest, list] = await Promise.all([get("state", `?secrets=${asked ? 1 : 0}`), get("seats")]);
     if (asked === secrets) {
       state = newest;
       seats = list.seats || [];
-      if (!PLAYING.includes(state.status)) live = null;
+      live = state.live;
       notice("");
       draw();
     } else again = true;
@@ -69,6 +70,9 @@ async function load() {
     notice(error.message);
   }
   loading = false;
+  const waiting = held;
+  held = [];
+  for (const [id, act] of waiting) if (!state || id > state.seq) act();
   if (again) { again = false; load(); }
 }
 
@@ -80,7 +84,9 @@ function listen() {
     if (mine !== stream) return;
     let data = {};
     try { data = JSON.parse(event.data) || {}; } catch { /* an empty event */ }
-    act(data);
+    const id = Number(event.lastEventId), now = () => { if (mine === stream) act(data); };
+    if (loading) held.push([id, now]);
+    else if (!state || id > state.seq) now();
   });
   mine.onopen = load;
   mine.onerror = () => {
@@ -92,12 +98,12 @@ function listen() {
     if (!state) return;
     state.status = status;
     state.acting = acting || "";
-    if (status === "thinking") trouble = "";
+    if (status === "thinking" && state.secret) state.secret.trouble = "";
     drawStatus();
     drawControls();
     drawTools();
   });
-  on("action", ({ who, text }) => { live = { who, action: text, dice: [], story: "" }; drawLive(); });
+  on("action", ({ who, text }) => { live = { who, text, dice: [], story: "" }; drawLive(); });
   on("dice", ({ lines }) => { ensureLive().dice = lines || []; drawLive(); });
   on("story", ({ text }) => { ensureLive().story += text; drawLive(); });
   on("withdrawn", () => { if (live) { live.story = ""; drawLive(); } });
@@ -109,10 +115,12 @@ function listen() {
   on("gm", (data) => {
     if (state && state.secret) { state.secret.verdict = data; drawReferee(); }
   });
-  on("trouble", ({ text }) => { trouble = text; drawReferee(); });
+  on("trouble", ({ text }) => {
+    if (state && state.secret) { state.secret.trouble = text; drawReferee(); }
+  });
 }
 
-const ensureLive = () => live || (live = { who: "", action: "", dice: [], story: "" });
+const ensureLive = () => live || (live = { who: "", text: "", dice: [], story: "" });
 
 // --- building blocks ------------------------------------------------------------------
 
@@ -333,7 +341,7 @@ function drawTools() {
 
 function drawLive() {
   put("live", live && [
-    live.action && line({ kind: "action", who: live.who, text: live.action }),
+    live.text && line({ kind: "action", who: live.who, text: live.text }),
     live.dice.map((text) => line({ kind: "dice", text })),
     live.story && line({ kind: "story", text: live.story }),
   ]);
@@ -390,7 +398,10 @@ function editPerson(person) {
       !person.player && { name: "role", label: "Role", value: person.role,
         help: "“Enemy” strikes back. “Ally” joins the party. The players never see it." },
       { name: "text", label: "What the players know", type: "area", value: person.text },
-      { name: "notes", label: "Secret notes", type: "area", value: person.notes },
+      person.player
+        ? { name: "notes", label: "Notes for the models", type: "area", value: person.notes,
+          help: "The storyteller reads these, too. Put real secrets under Campaign." }
+        : { name: "notes", label: "Secret notes for the referee", type: "area", value: person.notes },
       { name: "ac", label: "Armor class", type: "number", min: 1, max: 40, value: person.ac },
       { name: "hp_max", label: "Most hit points", type: "number", min: 1, max: 9999,
         value: person.hp_max, optional: person.hp_max === null },
@@ -409,12 +420,12 @@ function personCard(person, full) {
     all.hp !== null && `HP ${all.hp}/${all.hp_max ?? "?"}`, `AC ${all.ac}`].filter(Boolean).join(" · ");
   const what = [all.race, all.class, all.level && `level ${all.level}`].filter(Boolean).join(" ");
   const where = full && !full.party ? full.where : "visible";
-  return card(name, [person.condition, numbers].filter(Boolean).join(" · "),
+  return card(name, [person.condition, ...(person.effects || []), numbers].filter(Boolean).join(" · "),
     where !== "visible",
     quiet([what, full && full.role, full && full.place && `usually at ${full.place}`]
       .filter(Boolean).join(" · ")),
     words(all.text),
-    full && full.notes && words(`Secret: ${full.notes}`),
+    full && full.notes && words(`${full.player ? "Notes" : "Secret"}: ${full.notes}`),
     full && full.skills.length > 0 && quiet(`Skills: ${full.skills.join(", ")}`),
     full && full.items.length > 0 && quiet(`Carries: ${full.items.join(", ")}`),
     row(
@@ -435,7 +446,6 @@ function drawPeople() {
   put("people-tools",
     button("New player character", newPlayer), button("New person or enemy", newPerson));
   put("people-list",
-    state.stale && quiet("A turn is being played. This is how it was before."),
     group("The party", state.party.length ? list(state.party)
       : quiet("Nobody yet. Create a character, then make a link for its player.")),
     group(WHERE.visible, state.here.length ? list(state.here) : quiet("Nobody else.")),
@@ -461,8 +471,8 @@ async function newPlayer() {
       { name: "level", label: "Level", type: "select",
         options: [1, 2, 3, 4, 5].map((level) => [level, level]) },
       { name: "race", label: "People (elf, dwarf, human…)" },
-      { name: "text", label: "What everybody sees", type: "area", most: 2000 },
-      { name: "notes", label: "The player's own notes", type: "area" },
+      { name: "text", label: "Who they are", type: "area",
+        help: "The other players and the storyteller read this, too." },
       { name: "own", label: "Set the numbers, skills and weapons myself", type: "check" }],
     button: "Next",
     shape: (values) => {
@@ -691,7 +701,7 @@ function drawReferee() {
   const secret = state && state.secret, last = secret && secret.verdict;
   if (!secret) { put("referee-list"); return; }
   const parts = [];
-  if (trouble) parts.push(card("No model answered", "", true, words(trouble)));
+  if (secret.trouble) parts.push(card("No model answered", "", true, words(secret.trouble)));
   if (last) {
     const { verdict, outcome } = last;
     const facts = new Map(secret.facts.map((fact) => [`F${fact.id}`, fact.text]));
@@ -751,7 +761,6 @@ function setSecrets(on) {
   $("secrets").setAttribute("aria-pressed", String(on));
   document.querySelector('nav [data-view="referee"]').hidden = !on;
   if (!on) {
-    trouble = "";
     if (view === "referee") show("people");
     if (state) { delete state.secret; draw(); }
   }

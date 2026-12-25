@@ -1,39 +1,35 @@
-"""The Game Master page's actions, with a stand-in for the server and scripted models."""
-import importlib.util
+"""The Game Master page's actions, with a stand-in for the table and scripted models."""
 import json
 import re
-import sys
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 
 import pytest
 from table_campaign import SECRET, TRAPDOOR, Dice, Script, attack, campaign, check, data, verdict
+from test_table_server import act, ready
+from test_table_server import play as served  # noqa: F401 - a fixture
 
-if importlib.util.find_spec("sakaki_gm.table.server") is None:  # until the server lands
-    server = ModuleType("sakaki_gm.table.server")
-
-    class _Refused(Exception):
-        def __init__(self, text, status=400):
-            super().__init__(text)
-            self.status = status
-
-    server.Refused = _Refused
-    sys.modules["sakaki_gm.table.server"] = server
-
-from sakaki_gm.table import gm_actions, store  # noqa: E402
-from sakaki_gm.table.engine import ChangedSinceTurn, TurnEngine  # noqa: E402
-from sakaki_gm.table.gm_actions import CLASSES, PRESETS, class_sheet  # noqa: E402
-from sakaki_gm.table.server import Refused  # noqa: E402
+from sakaki_gm.table import gm_actions, store
+from sakaki_gm.table.engine import ChangedSinceTurn, TurnEngine
+from sakaki_gm.table.gm_actions import CLASSES, PRESETS, class_sheet
+from sakaki_gm.table.server import Refused
 
 WEB = Path(gm_actions.__file__).parent / "web"
 
 
 class Table:
-    """Follows ``docs/table-parts.md``: call, publish and status."""
+    """Follows ``docs/table-parts.md``, without threads."""
 
-    def __init__(self, engine):
-        self.engine, self.status, self.acting = engine, "ready", ""
+    def __init__(self, engine, path):
+        self.engine, self.campaign, self.trouble = engine, path, ""
+        self.seats = SimpleNamespace(get=lambda seat: seat in (1, 2) or None)
         self.events = []
+
+    def now(self):
+        return {"status": "ready", "acting": "", "seq": len(self.events), "live": None}
+
+    def read(self, work):
+        return work(self.engine.db)
 
     def call(self, work):
         return work(self.engine)
@@ -65,7 +61,7 @@ def play(tmp_path):
     db, path, ids = campaign(tmp_path)
     store.add_fact(db, TRAPDOOR, needs_roll=True)
     engine = TurnEngine(db, path, Script([]), rng=Dice())
-    app = App(Table(engine))
+    app = App(Table(engine, path))
     return SimpleNamespace(app=app, db=db, ids=ids, engine=engine, table=app.table)
 
 
@@ -122,7 +118,7 @@ def test_the_state_without_secrets_holds_none_of_them(play):
         assert "Snikket" not in text or path.startswith(("state.log", "state.turn")), path
         assert text not in ("27", "993"), path
     assert "secret" not in state
-    assert set(state["here"][0]) == {"id", "name", "text", "condition", "player"}
+    assert set(state["here"][0]) == {"id", "name", "text", "condition", "effects", "player"}
     # The same marks are all there once the GM asks for them.
     shown = json.dumps(play.app.get("/api/gm/state", secrets="1")["secret"])
     for mark in ("place", "notetitle", "note", "questname", "quest", "status", "world", "fact",
@@ -157,11 +153,27 @@ def test_a_waiting_turn_shows_its_action_but_not_its_verdict(play):
         play.app.post("/api/gm/people/remove", id=play.ids.odile)
 
 
-def test_during_a_turn_the_last_state_is_shown(play):
-    play.app.get("/api/gm/state")
-    play.table.status, play.table.call = "telling", None
-    state = play.app.get("/api/gm/state")
-    assert state["stale"] and state["status"] == "telling" and state["party"]
+def test_the_real_server_keeps_secrets_and_guards_every_address(served):  # noqa: F811
+    script = Script([verdict(checks=[check(difficulty="hard")], ruling="ZZruling")], ["She slips by."])
+    table, ids, gm, player = served(script, 15)
+    zoey, _ = player("Zoey", ids.tess)
+    act(zoey, ids.tess, "I sneak past.")
+    ready(table)
+    table.trouble = "ZZtrouble"
+    status, state = gm.ask("GET", "/api/gm/state?secrets=0")
+    assert status == 200 and state["turn"]["story"] == "She slips by." and state["can_undo"]
+    shown = json.dumps(state)
+    assert "ZZ" not in shown and SECRET not in shown and "Snikket" not in shown
+    status, state = gm.ask("GET", "/api/gm/state?secrets=1")
+    assert state["secret"]["trouble"] == "ZZtrouble" and "ZZruling" in json.dumps(state)
+    assert gm.ask("POST", "/api/gm/hp", {"character": ids.tess, "change": -5}) == (200, {})
+    assert gm.ask("POST", "/api/gm/hp", {"character": ids.tess})[0] == 400
+    assert gm.ask("POST", "/api/gm/whisper", {"seat": 99, "text": "Hello?"})[0] == 404
+    assert zoey.ask("GET", "/api/state")[1]["mine"][0]["hp"] == 10
+    # A player's cookie opens none of it.
+    assert zoey.ask("GET", "/api/gm/state?secrets=1")[0] == 401
+    assert zoey.ask("GET", "/api/gm/options")[0] == 401
+    assert zoey.ask("POST", "/api/gm/hp", {"character": ids.tess, "hp": 15})[0] == 401
 
 
 def test_hit_points(play):
