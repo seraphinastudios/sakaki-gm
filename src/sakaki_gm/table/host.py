@@ -281,6 +281,13 @@ class Table:
         self.start(lambda engine: self._play(
             engine, lambda: engine.take_turn(character, controls, text), seat.id))
 
+    def play(self, turn) -> None:
+        """Play a turn nobody typed: ``turn(engine)``. Returns at once; events follow."""
+        self._claim(needs_waiting=False)
+        with self._lock:
+            self._live = {"who": "", "text": "", "dice": [], "story": ""}
+        self.start(lambda engine: self._play(engine, lambda: turn(engine)))
+
     def finish(self) -> None:
         """Tell the waiting story again."""
         self._claim(needs_waiting=True)
