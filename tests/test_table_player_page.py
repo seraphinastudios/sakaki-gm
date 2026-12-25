@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 import urllib.request
+from html.parser import HTMLParser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -290,15 +291,42 @@ def handler_for(table):
 # ---- The files keep the rules of the page's security policy ----
 
 
+class Tags(HTMLParser):
+    """Every tag of a page with its attributes, however they are written."""
+
+    def __init__(self, text):
+        super().__init__()
+        self.found = []
+        self.feed(text)
+
+    def handle_starttag(self, tag, attrs):
+        self.found.append((tag, dict(attrs)))
+
+
+def broken_rules(text):
+    """What the security policy would block, or what is not the table's own file."""
+    broken = []
+    for tag, attrs in Tags(text).found:
+        if tag == "style" or (tag == "script" and not attrs.get("src")):
+            broken.append(tag)
+        broken += [name for name in attrs if name == "style" or name.startswith("on")]
+        for address in filter(None, (attrs.get("src"), attrs.get("href"))):
+            own = address.startswith("/static/") and (WEB / address.removeprefix("/static/")).is_file()
+            if not own and address != "/":
+                broken.append(address)
+    return broken
+
+
 @pytest.mark.parametrize("name", PAGES)
 def test_pages_hold_no_inline_code_and_load_only_the_tables_own_files(name):
-    text = (WEB / name).read_text(encoding="utf-8")
-    assert not re.search(r"<style|\sstyle=|\son\w+=|javascript:", text)
-    assert all("src=" in tag for tag in re.findall(r"<script[^>]*>", text))
-    for address in re.findall(r"(?:src|href)=\"([^\"]*)\"", text):
-        assert address == "/" or address.startswith("/static/")
-        if address != "/":
-            assert (WEB / address.removeprefix("/static/")).is_file()
+    assert broken_rules((WEB / name).read_text(encoding="utf-8")) == []
+
+
+def test_the_check_of_the_pages_finds_what_it_looks_for():
+    bad = ("<SCRIPT>1</SCRIPT><Style></Style><p STYLE='a' onClick=1><a href='javascript:1'>"
+           "<script src=//x.test/a.js></script><script src='/static/missing.js'></script>")
+    assert broken_rules(bad) == [
+        "script", "style", "style", "onclick", "javascript:1", "//x.test/a.js", "/static/missing.js"]
 
 
 @pytest.mark.parametrize("name", ["player.js", "join.js", "player.css"])
