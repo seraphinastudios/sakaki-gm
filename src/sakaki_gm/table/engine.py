@@ -342,25 +342,46 @@ class TurnEngine:
         Nothing calls this by itself. A long log takes several calls: repeat it
         while it returns True.
         """
-        if self.recapper is None:
-            return False
         with self._one_at_a_time():
-            row = self.db.execute("SELECT * FROM table_recap WHERE id=1").fetchone()
-            text, through = (row["text"], row["through_log_id"]) if row else ("", 0)
-            lines = store.public_lines(self.db, after=through)
-            if not lines or (len(lines) < RECAP_AFTER_LINES and not force):
-                return False
-            lines = prompts.recap_batch(lines)
-            try:
-                told = self.recapper.tell(
-                    prompts.recap_messages(text, lines), max_tokens=400, temperature=0.2
-                )
-            except NoAnswer:
-                return False
-            with self.db:
-                self.db.execute(
-                    "INSERT OR REPLACE INTO table_recap (id, text, through_log_id) "
-                    "VALUES (1, ?, ?)",
-                    (told.value, lines[-1]["id"]),
-                )
-            return True
+            work = self.recap_work(force=force)
+        told = work and self.tell_recap(work)
+        with self._one_at_a_time():
+            return bool(told) and self.save_recap(work, told)
+
+    def recap_work(self, *, force: bool = False) -> dict | None:
+        """What the next recap is made from, or None while there is too little."""
+        if self.recapper is None:
+            return None
+        text, through = self._recap()
+        lines = store.public_lines(self.db, after=through)
+        if not lines or (len(lines) < RECAP_AFTER_LINES and not force):
+            return None
+        batch = prompts.recap_batch(lines)
+        return {"text": text, "through": through, "lines": batch, "source": lines[:len(batch)]}
+
+    def _recap(self) -> tuple[str, int]:
+        row = self.db.execute("SELECT * FROM table_recap WHERE id=1").fetchone()
+        return (row["text"], row["through_log_id"]) if row else ("", 0)
+
+    def tell_recap(self, work: dict) -> str | None:
+        """Asks the model and touches nothing, so it may run on another thread."""
+        try:
+            return self.recapper.tell(
+                prompts.recap_messages(work["text"], work["lines"]),
+                max_tokens=400, temperature=0.2,
+            ).value
+        except NoAnswer:
+            return None
+
+    def save_recap(self, work: dict, text: str) -> bool:
+        """False when the story it was made from changed in the meantime."""
+        lines = work["source"]
+        now = store.public_lines(self.db, after=work["through"])[:len(lines)]
+        if self._recap() != (work["text"], work["through"]) or now != lines:
+            return False
+        with self.db:
+            self.db.execute(
+                "INSERT OR REPLACE INTO table_recap (id, text, through_log_id) VALUES (1, ?, ?)",
+                (text, lines[-1]["id"]),
+            )
+        return True

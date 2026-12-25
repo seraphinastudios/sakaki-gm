@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import signal
 import socket
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -56,6 +57,8 @@ def _seat_link(table: Table, app, text: str) -> str:
     known = next(
         (s for s in table.seats.all() if s.name.casefold() == player.strip().casefold()), None)
     if known:
+        if characters:
+            table.seats.set_characters(known.id, characters)
         return app.invite(table.seats.new_link(known.id))
     return app.invite(table.seats.add(player, characters)[1])
 
@@ -68,6 +71,8 @@ def main(argv=None) -> int:
         parser.error(f"--listen {args.listen}: {exc}")
     if not _is_home_address(address):
         parser.error("--listen needs one address of this machine in the home network.")
+    if not 0 < args.port < 65536:
+        parser.error("--port must be between 1 and 65535.")
     if not args.campaign.exists():
         if not args.demo:
             parser.error(f"{args.campaign} does not exist. Add --demo for a small adventure.")
@@ -85,8 +90,10 @@ def main(argv=None) -> int:
         Teller(settings, _models(args.model), first_words=args.first_words) for _ in range(2))
     try:
         table = Table(args.campaign, teller, recapper=recapper)
-    except Busy as exc:
+    except (Busy, SeatError) as exc:
         parser.error(str(exc))
+    except sqlite3.DatabaseError as exc:
+        parser.error(f"{args.campaign} cannot be used as a campaign: {exc}")
     try:
         names = [*args.name, address]
         server, app = make_server(table, address, args.port, names)
