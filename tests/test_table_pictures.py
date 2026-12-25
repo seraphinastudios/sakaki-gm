@@ -512,6 +512,18 @@ def test_a_removed_place_picture_does_not_come_back(play):
     assert pictures.for_state(play.table)["scene"] is None
 
 
+def test_a_refused_automatic_picture_comes_later_by_itself(play):
+    play.gateway.status = 503
+    play.step()
+    assert "tries again by itself" in play.get()["trouble"]
+    play.gateway.status = 200
+    play.step(pictures.AUTO_WAITS[0] - 5)
+    assert len(play.gateway.asked) == 1
+    play.step(6)
+    assert len(play.gateway.asked) == 2
+    assert pictures.for_state(play.table)["scene"] and play.get()["trouble"] == ""
+
+
 def test_the_background_picture_waits_longer_each_time_then_gives_up(play):
     play.gateway.status = 503
     play.step()
@@ -522,7 +534,7 @@ def test_the_background_picture_waits_longer_each_time_then_gives_up(play):
     assert len(play.gateway.asked) == 1 + len(pictures.AUTO_WAITS)
     play.step(50_000)
     assert len(play.gateway.asked) == 1 + len(pictures.AUTO_WAITS)
-    assert "Try again later" in play.get()["trouble"]
+    assert "Ask for it yourself" in play.get()["trouble"]
 
 
 def test_an_answer_that_breaks_off_is_tried_again_later(play, monkeypatch):

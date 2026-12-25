@@ -616,7 +616,7 @@ def _refusal(error: urllib.error.HTTPError) -> CannotDraw:
     if error.code in (401, 403):
         return CannotDraw("The picture server refused the key.")
     if error.code in (429, 500, 502, 503, 504):
-        return CannotDraw("No machine can draw right now. Try again later.", later=True)
+        return CannotDraw("No machine can draw right now.", later=True)
     try:
         reason = json.loads(error.read(10_000))["error"]["message"]
     except (OSError, ValueError, LookupError, TypeError, http.client.HTTPException):
@@ -819,7 +819,8 @@ class Studio:
         except Busy:
             job.state = "waiting"
         except CannotDraw as exc:
-            job.state, job.text = "failed", str(exc)
+            job.state = "failed"
+            job.text = str(exc) + (" Try again later." if exc.later else "")
         except Exception:
             job.state, job.text = "failed", "Something went wrong while drawing."
             log.exception("Pictures: drawing failed")
@@ -860,13 +861,15 @@ class Studio:
         except Busy:
             pass  # it is still due
         except CannotDraw as exc:
-            self.auto_trouble = str(exc)
+            again = " Ask for it yourself when you want it."
             if not exc.later or self._auto.tries >= len(AUTO_WAITS):
                 self._gave_up.add(key)
                 self._auto = None
             else:
                 self._auto.due = self.clock() + AUTO_WAITS[self._auto.tries]
                 self._auto.tries += 1
+                again = " The table tries again by itself."
+            self.auto_trouble = str(exc) + again
             self.changed(shown=False)
         except Exception:
             self._gave_up.add(key)
