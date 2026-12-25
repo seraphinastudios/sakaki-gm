@@ -123,10 +123,9 @@ export function mountPictures(root, { secrets = () => false } = {}) {
     const [chosen] = file.files;
     file.value = "";
     if (chosen) {
-      run(addButton, async () => ask("/add", {
-        object: thing.value, picture: await shrink(chosen),
-        secrets: secrets() && useSecrets.checked,
-      }), "Added. Players see it once you show it.");
+      // Read before the wait: the switches may change while the picture shrinks.
+      const target = { object: thing.value, secrets: secrets() && useSecrets.checked };
+      run(addButton, async () => ask("/add", { ...target, picture: await shrink(chosen) }), "Added. Players see it once you show it.");
     }
   });
 
@@ -199,6 +198,7 @@ export function mountPictures(root, { secrets = () => false } = {}) {
 
   let shownList = "";
   let shownThings = "";
+  let lastThings = [];
   let showsSecrets = false;
 
   /** Leaves an open menu alone, and never swaps the choice for another one. */
@@ -208,6 +208,7 @@ export function mountPictures(root, { secrets = () => false } = {}) {
     const chosen = thing.value;
     const first = shownThings === "";
     shownThings = list;
+    lastThings = things;
     thing.replaceChildren(...things.map((entry) => el("option", {
       value: entry.object, textContent: entry.known ? entry.label : `${entry.label} (secret)`,
     })));
@@ -224,7 +225,7 @@ export function mountPictures(root, { secrets = () => false } = {}) {
     shownList = "";
     gallery.replaceChildren();
     jobs.replaceChildren();
-    renderThings([]);
+    renderThings(lastThings.filter((entry) => entry.known));
   }
 
   function render(data) {
