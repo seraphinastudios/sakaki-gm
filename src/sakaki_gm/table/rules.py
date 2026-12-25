@@ -244,7 +244,8 @@ def resolve(scene: Scene, actor: Person, verdict: dict, rng: random.Random) -> d
             outcome["ids"][item["character"]] = scene.by_name(item["character"]).id
     # Small models forget who waits at a place, so the records decide.
     for person in scene.people if outcome["move_to"] else []:
-        if person.party or person.lurks or person.name in outcome["appears"]:
+        hidden = person.lurks or (person.here and not person.visible)
+        if person.party or hidden or person.name in outcome["appears"]:
             continue
         waits_at = scene.location if person.visible else person.place
         if same_area(outcome["move_to"], waits_at):
