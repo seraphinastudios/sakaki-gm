@@ -57,7 +57,7 @@ def _sheet(person: store.Person) -> dict:
         "abilities": {
             key: data[key] for key in ("str", "dex", "con", "int", "wis", "cha") if key in data
         },
-        "skills": [skill["name"] for skill in person.skills if skill.get("proficient")],
+        "skills": [skill["name"] for skill in person.skills if skill["proficient"] or skill["expertise"]],
         "items": items, "spells": _text(data.get("spells")),
         "features": _text(data.get("features")),
         # The sheet's own notes may hold the GM's plans.
