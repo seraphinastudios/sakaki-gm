@@ -28,6 +28,8 @@ through `Table` in `host.py`:
   being played. Use it for everything that only looks; changes to it are lost. The
   `for_state` hooks use it.
 - `table.start(work)` does the same without waiting for the result.
+- `table.play(turn)` plays a turn that no player typed, `turn(engine)`, with the usual
+  status, events and retries. It returns at once and refuses while a turn is played.
 - `table.publish(kind, data, to="all")` sends an event. `to` is `"all"`, `"gm"` or a
   seat's number. Safe from every thread. **Whatever goes to `"all"` is public.**
 - `table.watch(watcher)` calls `watcher(kind, data, to)` for every event. It must
