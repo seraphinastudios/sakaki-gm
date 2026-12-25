@@ -39,6 +39,10 @@ PUBLIC_KINDS = ("character", "place", "quest", "note", "world")
 STORY_LINES = 40
 SNAPSHOTS_KEPT = 10
 MAX_FACT = 500
+CONDITIONS = (
+    "prone", "poisoned", "restrained", "stunned", "unconscious", "frightened", "blinded",
+    "grappled",
+)
 KNOWN_FACTS = 15
 
 # Roles are free text. Only a role made of nothing but these words is the party's,
@@ -104,6 +108,10 @@ def ensure_tables(db) -> None:
     CREATE TABLE IF NOT EXISTS table_state (
         character_id INTEGER PRIMARY KEY
             REFERENCES characters(id) ON DELETE CASCADE,
+        data TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS table_fight (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
         data TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS table_whispers (
@@ -267,6 +275,28 @@ def put_state(db, character_id: int, state: dict) -> None:
         )
 
 
+def put_fight(db, fight: dict | None) -> None:
+    """Round, order and whose turn it is, or None after the fight."""
+    db.execute("DELETE FROM table_fight")
+    if fight:
+        db.execute("INSERT INTO table_fight (id, data) VALUES (1, ?)", (json.dumps(fight),))
+
+
+def set_condition(db, character_id: int, name: str, on: bool = True) -> None:
+    """The GM's own hand: it lasts until the GM or a spell ends it."""
+    if name not in CONDITIONS:
+        raise ValueError(f"Unknown condition: {name}")
+    row = db.execute(
+        "SELECT data FROM table_state WHERE character_id=?", (character_id,)
+    ).fetchone()
+    state = read_sheet(row["data"]) if row else {}
+    others = [c for c in state.get("conditions") or [] if c["name"] != name]
+    with db:
+        put_state(db, character_id, {
+            **state, "conditions": [*others, {"name": name}] if on else others,
+        })
+
+
 def put_hit_points(db, character_id: int, hp: int, hp_max: int | None) -> None:
     """Part of a larger transaction. Someone who was deleted is skipped."""
     row = db.execute("SELECT data FROM characters WHERE id=?", (character_id,)).fetchone()
@@ -391,6 +421,8 @@ class Scene:
     told_here: list[str]
     # Every spell there is a name for, with its level.
     spell_names: dict[str, int] = field(default_factory=dict)
+    # Round, the ids in order, and the id of whose turn it is.
+    fight: dict | None = None
 
     def by_name(self, name: str) -> Person | None:
         return next((p for p in self.people if p.name == name), None)
@@ -468,6 +500,18 @@ def _state_now(state: dict, hp: int | None) -> dict:
     return state
 
 
+def _fight_now(db, people: list[Person]) -> dict | None:
+    """The fight, unless one side is gone. The GM may have changed that by hand."""
+    row = db.execute("SELECT data FROM table_fight").fetchone()
+    standing = [p for p in people if not p.down and not p.state.get("surrendered")]
+    if (
+        row is None or not any(p.party for p in standing)
+        or not any(p.hostile and p.visible for p in standing)
+    ):
+        return None
+    return read_sheet(row["data"]) or None
+
+
 def _told_here(db) -> list[str]:
     stories = []
     for row in db.execute(
@@ -512,18 +556,6 @@ def _tell_apart(db, people: list[Person]) -> None:
         person.name = labels.get(person.id) or free_name(person.sheet_name, taken)
 
 
-def _is_place(target: dict, relation: str) -> bool:
-    """A place also contains people, bags and lost daggers. Those are no exits."""
-    kind = (target["object_type"] or "").casefold()
-    if kind in ("character", "item", "item_instance", "container"):
-        return False
-    # A route leads somewhere by its nature; what a place contains must say so.
-    geography = (target["geography_kind"] or "").casefold()
-    return relation != "contains" or kind in ("location", "room", "place") or (
-        geography not in ("", "unspecified")
-    )
-
-
 def load_scene(db) -> Scene:
     location = world_value(db, "location", "")
     location = location.strip() if isinstance(location, str) else ""
@@ -533,7 +565,6 @@ def load_scene(db) -> Scene:
         exits = sorted({
             row["target"]["name"]
             for row in get_navigation_exits(db, place["object_id"])
-            if _is_place(row["target"], row["relation"])
         })
         place = {**place, "public": public_text(db, "place", place["object_id"])}
     present = {
@@ -570,17 +601,17 @@ def load_scene(db) -> Scene:
             here=party or on_scene is not None,
             visible=party or bool(on_scene and on_scene["visible"]),
             player=party and bool(role & PLAYERISH_ROLE_TOKENS),
-            hostile=not party and (
+            hostile=not party and not states.get(row["id"], {}).get("surrendered") and (
                 role_has_any(row["campaign_role"], HOSTILE_ROLE_TOKENS)
                 or bool(on_scene and on_scene["attacked"])
             ),
             public=public_text(db, "character", row["id"]),
             items=get_character_items(db, row["id"]),
             skills=[dict(skill) for skill in get_character_skills(db, row["id"])],
-            place=home["place"] if home else places[0]["name"] if places else "",
-            lurks=bool(home and home["hidden"]),
             state=_state_now(states.get(row["id"], {}), hit_points(data)),
             spells=known_spells(db, row["id"], data, spell_names),
+            place=home["place"] if home else places[0]["name"] if places else "",
+            lurks=bool(home and home["hidden"]),
         ))
     _tell_apart(db, people)
     recap = db.execute("SELECT text FROM table_recap WHERE id=1").fetchone()
@@ -617,6 +648,7 @@ def load_scene(db) -> Scene:
         lines=public_lines(db, limit=STORY_LINES),
         told_here=_told_here(db),
         spell_names=spell_names,
+        fight=_fight_now(db, people),
     )
 
 
