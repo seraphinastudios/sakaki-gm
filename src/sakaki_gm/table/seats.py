@@ -122,6 +122,15 @@ class Seats:
         with self._changing():
             self._known(seat_id).characters = sorted(set(characters))
 
+    def keep_characters(self, existing: set[int]) -> None:
+        """Take away every character that no longer exists."""
+        with self._lock:
+            if all(existing.issuperset(seat.characters) for seat in self._seats.values()):
+                return
+            with self._changing():
+                for seat in self._seats.values():
+                    seat.characters = [c for c in seat.characters if c in existing]
+
     def remove(self, seat_id) -> None:
         with self._changing():
             del self._seats[self._known(seat_id).id]
