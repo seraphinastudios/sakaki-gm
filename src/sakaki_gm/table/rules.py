@@ -102,9 +102,18 @@ def knows_weapon(person: Person, name: str, weapon: dict) -> bool:
     )
 
 
-def _d20(rng: random.Random, bonus: int) -> dict:
+def _d20(rng: random.Random, bonus: int, edge: int = 0, blessed: bool = False) -> dict:
+    """``edge`` is 1 for advantage and -1 for disadvantage."""
     value = rng.randint(1, 20)
-    return {"d20": value, "bonus": bonus, "total": value + bonus}
+    roll = {"d20": value, "bonus": bonus, "total": value + bonus}
+    if edge:
+        dice = [value, rng.randint(1, 20)]
+        value = max(dice) if edge > 0 else min(dice)
+        roll = {"d20": value, "bonus": bonus, "total": value + bonus, "dice": dice, "edge": edge}
+    if blessed:
+        roll["blessing"] = rng.randint(1, 4)
+        roll["total"] += roll["blessing"]
+    return roll
 
 
 def _saving_throw(person: Person, ability: str) -> int:
@@ -113,20 +122,26 @@ def _saving_throw(person: Person, ability: str) -> int:
     return bonus + (_proficiency(person) if ability in _class(person)[1] else 0)
 
 
-def _swing(rng, bonus: int, target: Person) -> dict:
-    """The roll to hit, with a weapon or a spell."""
-    roll = _d20(rng, bonus)
-    critical = roll["d20"] == 20
-    number = armor_class(target)
+def _swing(rng, bonus: int, target: Person, how: dict) -> dict:
+    """The roll to hit, with a weapon or a spell. ``how`` comes from ``Run.aim``."""
+    roll = _d20(rng, bonus, how["edge"], how["blessed"])
+    number = armor_class(target) + (2 if how["shielded"] else 0)
+    hit = roll["d20"] == 20 or (roll["d20"] != 1 and roll["total"] >= number)
     return {
         **roll,
         "target_number": number,
-        "critical": critical,
-        "success": critical or (roll["d20"] != 1 and roll["total"] >= number),
+        # Whoever lies helpless is hit where it hurts most.
+        "critical": hit and (roll["d20"] == 20 or how["helpless"]),
+        "success": hit,
     }
 
 
-def _attack(rng, attacker: Person, target: Person, weapon_name: str) -> dict:
+def _is_near(person: Person, weapon_name: str) -> bool:
+    weapon = person.weapons.get(weapon_name) or {}
+    return "ranged" not in str(weapon.get("category") or "").casefold()
+
+
+def _attack(rng, attacker: Person, target: Person, weapon_name: str, how: dict) -> dict:
     weapon = attacker.weapons.get(weapon_name)
     if weapon is None:
         # A creature without a recorded weapon still has claws, teeth or a club.
@@ -141,7 +156,7 @@ def _attack(rng, attacker: Person, target: Person, weapon_name: str) -> dict:
         ability = resolve_attack_ability_mod(attacker.data, weapon)[1] or 0
         proficient = knows_weapon(attacker, weapon_name, weapon)
         damage = weapon.get("damage")
-    roll = _swing(rng, ability + (_proficiency(attacker) if proficient else 0), target)
+    roll = _swing(rng, ability + (_proficiency(attacker) if proficient else 0), target, how)
     critical = roll["critical"]
     result = {**roll, "weapon": weapon_name, "damage": 0, "damage_type": ""}
     if not roll["success"]:
@@ -165,7 +180,21 @@ def _attack(rng, attacker: Person, target: Person, weapon_name: str) -> dict:
     return result
 
 
-def _test(rng, person: Person, check: dict) -> tuple[str, dict]:
+# Abilities that somebody helpless cannot use to save themselves.
+_BODY = ("str", "dex")
+# Getting free, and what a check can do to somebody else.
+_STRUGGLES = frozenset({"Athletics", "Acrobatics", "STR check", "DEX check"})
+_INFLICTS = {
+    "prone": _STRUGGLES,
+    "grappled": _STRUGGLES,
+    "restrained": _STRUGGLES | {"Sleight of Hand"},
+    "blinded": _STRUGGLES | {"Sleight of Hand"},
+    "frightened": frozenset({"Intimidation", "Performance", "CHA check"}),
+}
+INFLICTS = tuple(_INFLICTS)
+
+
+def _test(rng, person: Person, check: dict, edge: int, blessed: bool) -> tuple[str, dict]:
     kind, ability = check["kind"], check["ability"]
     if kind == "skill":
         skill = next(s for s in person.skills if s["name"] == check["skill"])
@@ -179,7 +208,7 @@ def _test(rng, person: Person, check: dict) -> tuple[str, dict]:
         label = f"{ability.upper()} {'saving throw' if kind == 'save' else 'check'}"
         bonus = _saving_throw(person, ability) if kind == "save" else ability_modifier(
             person.data.get(ability))
-    roll = _d20(rng, bonus or 0)
+    roll = _d20(rng, bonus or 0, edge, blessed and kind == "save")
     number = DIFFICULTIES[check["difficulty"]]
     return label, {**roll, "target_number": number, "success": roll["total"] >= number}
 
@@ -256,6 +285,7 @@ class Tally:
             "use up": self._use_up, "raise": self._raise, "slot": self._slot,
             "focus": self._focus, "lose focus": self._lose_focus,
             "condition": self._condition, "cure": self._cure, "rest": self._rest,
+            "tick": self._tick,
         }[change["do"]](person, change)
 
     def _use_up(self, person: Person, change: dict) -> str:
@@ -282,9 +312,11 @@ class Tally:
             return DIES if self._fail(person, 2 if change.get("critical") else 1) else HURT_WHILE_DOWN
         self.hp[person.id] = max(0, hp - amount)
         if hp > amount:
+            self._keep(person, lambda c: not c.get("breaks"))
             return ""
         self._fell.add(person.id)
         self._lose_focus(person)
+        self._keep(person, lambda c: c["name"] == "poisoned")
         if not person.party:
             return FALLS
         # A blow that would have felled an unhurt character kills at once.
@@ -342,6 +374,27 @@ class Tally:
 
     def conditions(self, person: Person) -> list[dict]:
         return self.state[person.id].get("conditions") or []
+
+    def has(self, person: Person, *names: str) -> bool:
+        """Whoever is at 0 hit points is unconscious without a word about it."""
+        return ("unconscious" in names and self.down(person)) or any(
+            c["name"] in names for c in self.conditions(person)
+        )
+
+    def helpless(self, person: Person) -> bool:
+        return self.has(person, "stunned", "unconscious")
+
+    def effects(self, person: Person) -> list[str]:
+        """What everybody can see is the matter with somebody."""
+        words = [c["name"] for c in self.conditions(person)]
+        return words + (["concentrating"] if self.state[person.id].get("focus") else [])
+
+    def _tick(self, person: Person, change: dict) -> str:
+        """A round less. Whoever sees it reach 0 says so and ends it."""
+        for c in self.conditions(person):
+            if c["name"] == change["name"] and c.get("rounds"):
+                c["rounds"] -= 1
+        return ""
 
     def _keep(self, person: Person, keep) -> None:
         self.touched.add(person.id)
@@ -406,7 +459,13 @@ def replay(scene: Scene, outcome: dict) -> Tally:
     tally = Tally(scene.people)
     for entry in outcome["rolls"]:
         _settle(tally, entry)
+    for change in outcome.get("ticks", ()):
+        tally.apply(change)
     return tally
+
+
+def effects(person: Person) -> list[str]:
+    return Tally([person]).effects(person)
 
 
 def _settle(tally: Tally, entry: dict) -> None:
@@ -431,6 +490,8 @@ class Run:
             "facts": [],
             "appears": [],
             "move_to": "",
+            # Rounds that passed for conditions, which nobody needs to read.
+            "ticks": [],
             # Names are for reading. A rename while the turn waits must not matter.
             "ids": {},
         }
@@ -456,11 +517,12 @@ class Run:
         return entry
 
     def strike(self, attacker: Person, target: Person, weapon: str, *,
-               reaction: bool = False) -> dict | None:
+               reaction: bool = False, edge: int = 0) -> dict | None:
         """One attack, unless there is nobody left to make or take it."""
-        if self.tally.down(attacker) or self.tally.dead(target):
+        if self.tally.helpless(attacker) or self.tally.dead(target):
             return None
-        result = _attack(self.rng, attacker, target, weapon)
+        how = self.aim(attacker, target, _is_near(attacker, weapon), edge)
+        result = _attack(self.rng, attacker, target, weapon, how)
         return self.harm(attacker, "attack", target, reaction=reaction, **result)
 
     @staticmethod
@@ -468,6 +530,29 @@ class Run:
         if not amount:
             return []
         return [{"who": target.id, "do": "damage", "amount": amount, "critical": critical}]
+
+    def aim(self, attacker: Person, target: Person, near: bool, edge: int = 0) -> dict:
+        """What the state of both does to a roll to hit."""
+        has = self.tally.has
+        good = edge > 0 or has(
+            target, "blinded", "restrained", "stunned", "unconscious", "outlined"
+        ) or (near and has(target, "prone"))
+        bad = edge < 0 or has(
+            attacker, "blinded", "poisoned", "prone", "restrained", "frightened"
+        ) or (not near and has(target, "prone"))
+        return {
+            "edge": good - bad, "blessed": has(attacker, "blessed"),
+            "shielded": has(target, "shielded"), "helpless": near and has(target, "unconscious"),
+        }
+
+    def save(self, person: Person, ability: str, number: int) -> dict:
+        """A saving throw against ``number``."""
+        bonus = _saving_throw(person, ability)
+        if ability in _BODY and self.tally.helpless(person):
+            return {"d20": 0, "bonus": bonus, "total": 0, "target_number": number, "success": False}
+        edge = -1 if ability == "dex" and self.tally.has(person, "restrained") else 0
+        roll = _d20(self.rng, bonus, edge, self.tally.has(person, "blessed"))
+        return {**roll, "target_number": number, "success": roll["total"] >= number}
 
     def cast(self, spell: dict) -> None:
         """A spell with everything it does. The slot is gone, whatever comes of it."""
@@ -490,6 +575,7 @@ class Run:
             return [{
                 "who": target.id, "do": "condition", "name": facts["gives"], "by": caster.id,
                 "spell": name, "focus": facts["keeps"], "rounds": facts["rounds"],
+                "breaks": facts["breaks"],
                 **({"save": facts["how"], "dc": dc} if facts["again"] else {}),
             }]
 
@@ -501,7 +587,8 @@ class Run:
                 target = standing[shot % len(standing)]
                 roll = {"success": True, "critical": False}
                 if facts["how"] == "attack":
-                    roll = _swing(self.rng, _proficiency(caster) + modifier, target)
+                    roll = _swing(self.rng, _proficiency(caster) + modifier, target,
+                                  self.aim(caster, target, facts["near"]))
                 damage = max(0, roll_dice(self.rng, dice, twice=roll["critical"]) + adds) if (
                     roll["success"]) else 0
                 self.harm(
@@ -514,13 +601,13 @@ class Run:
             for target in targets:
                 if self.tally.dead(target):
                     continue
-                roll = _d20(self.rng, _saving_throw(target, facts["how"]))
-                saved = roll["total"] >= dc
+                roll = self.save(target, facts["how"], dc)
+                saved = roll["success"]
                 self.harm(
                     caster, "resist", target,
                     damage if not saved else damage // 2 if facts["half"] else 0, facts["kind"],
                     [] if saved else given(target),
-                    name=name, ability=facts["how"], target_number=dc, **roll, success=saved,
+                    name=name, ability=facts["how"], **roll,
                 )
         elif facts["how"] == "heal":
             for target in targets:
@@ -552,10 +639,9 @@ class Run:
         spell = self.tally.state[person.id].get("focus")
         if not damage or not spell or self.tally.down(person):
             return
-        roll = _d20(self.rng, _saving_throw(person, "con"))
-        kept = roll["total"] >= max(10, damage // 2)
-        self.add(person, "focus", name=spell, **roll, success=kept,
-                 changes=[] if kept else [{"who": person.id, "do": "lose focus"}])
+        roll = self.save(person, "con", max(10, damage // 2))
+        self.add(person, "focus", name=spell, **roll,
+                 changes=[] if roll["success"] else [{"who": person.id, "do": "lose focus"}])
 
     def rest(self, long: bool) -> None:
         """The whole party rests. Whoever is dying lives or dies first."""
@@ -588,10 +674,89 @@ class Run:
         return count, amount
 
     def test(self, person: Person, check: dict) -> dict | None:
-        if self.tally.down(person):
+        if self.tally.helpless(person):
             return None
-        name, result = _test(self.rng, person, check)
-        return self.add(person, check["kind"], name=name, **result)
+        kind, edge = check["kind"], check.get("edge", 0)
+        if kind == "save":
+            bad = check["ability"] == "dex" and self.tally.has(person, "restrained")
+        else:
+            bad = self.tally.has(person, "poisoned", "frightened")
+        name, result = _test(
+            self.rng, person, check, (edge > 0) - (edge < 0 or bad), self.tally.has(person, "blessed"),
+        )
+        changes = []
+        if result["success"] and name in _STRUGGLES:
+            held = [c["name"] for c in self.tally.conditions(person)
+                    if c["name"] in ("grappled", "restrained")]
+            if held:
+                changes.append({"who": person.id, "do": "cure", "names": held})
+        target = None
+        if name in _INFLICTS.get(check.get("inflicts"), ()):
+            target = self.scene.by_name(check["target"])
+            if result["success"] and not self.tally.down(target):
+                changes.append(self._inflict(person, target, check["inflicts"]))
+        entry = self.add(person, kind, name=name, target=target, **result, changes=changes)
+        entry["inflicts"] = check["inflicts"] if target else ""
+        return entry
+
+    @staticmethod
+    def _inflict(person: Person, target: Person, name: str) -> dict:
+        ability = {"frightened": "cha"}.get(name, "str")
+        number = 8 + _proficiency(person) + max(
+            ability_modifier(person.data.get(ability)) or 0,
+            (ability_modifier(person.data.get("dex")) or 0) if ability == "str" else -5,
+        )
+        lasts = {
+            "prone": {}, "grappled": {"dc": number}, "blinded": {"rounds": 1},
+            "restrained": {"rounds": 10, "save": "str", "dc": number},
+            "frightened": {"rounds": 3, "save": "wis", "dc": number},
+        }[name]
+        return {"who": target.id, "do": "condition", "name": name, "by": person.id, **lasts}
+
+    def begin_turn(self, person: Person) -> None:
+        """Get free and get up."""
+        if self.tally.helpless(person):
+            return
+        for c in list(self.tally.conditions(person)):
+            if c["name"] != "grappled" or not c.get("by"):
+                continue
+            holder = self.tally.people.get(c["by"])
+            if holder is None or not holder.visible or self.tally.helpless(holder):
+                self._ends(person, "grappled")
+            elif not person.party:
+                # The party's own say when they struggle.
+                ability = max(_BODY, key=lambda a: ability_modifier(person.data.get(a)) or 0)
+                roll = _d20(self.rng, ability_modifier(person.data.get(ability)) or 0)
+                free = roll["total"] >= c["dc"]
+                self.add(person, "struggle", name="grappled", **roll, success=free, changes=[
+                    {"who": person.id, "do": "cure", "names": ["grappled"]}] if free else [])
+        if self.tally.has(person, "prone") and not self.tally.has(person, "grappled", "restrained"):
+            self._ends(person, "prone")
+
+    def end_turn(self, person: Person) -> None:
+        """Shake off what can be shaken off, and count the rounds."""
+        for c in list(self.tally.conditions(person)):
+            if self.tally.down(person) or not self.tally.has(person, c["name"]):
+                continue
+            cure = [{"who": person.id, "do": "cure", "names": [c["name"]]}]
+            if c.get("save"):
+                roll = self.save(person, c["save"], c["dc"])
+                self.add(person, "shake off", name=c["name"], ability=c["save"], **roll,
+                         changes=cure if roll["success"] else [])
+                if roll["success"]:
+                    continue
+            if not c.get("rounds"):
+                continue
+            if c["rounds"] <= 1:
+                self._ends(person, c["name"])
+            else:
+                tick = {"who": person.id, "do": "tick", "name": c["name"]}
+                self.tally.apply(tick)
+                self.outcome["ticks"].append(tick)
+
+    def _ends(self, person: Person, name: str) -> None:
+        self.add(person, "over", name=name,
+                 changes=[{"who": person.id, "do": "cure", "names": [name]}])
 
     def drink(self, potion: dict) -> None:
         """A potion of healing is gone, also when it comes too late."""
@@ -609,10 +774,18 @@ class Run:
                  changes=[{"who": person.id, "do": "death save", "d20": d20}])
 
     def time_passes(self, *, but: Person | None = None) -> None:
-        """Outside a fight, everybody who is dying makes a save each turn."""
+        """Outside a fight, a turn is a round for everybody at once."""
+        new = {
+            (change["who"], change["name"]) for entry in self.outcome["rolls"]
+            for change in entry["changes"] if change["do"] == "condition"
+        }
         for person in self.scene.people:
             if person.party and person is not but and self.tally.dying(person):
                 self.death_save(person)
+            elif person.visible and not any((person.id, c["name"]) in new
+                                            for c in self.tally.conditions(person)):
+                self.begin_turn(person)
+                self.end_turn(person)
 
 
 def roll_dice(rng: random.Random, dice: str, *, twice: bool = False) -> int:
@@ -636,7 +809,8 @@ def resolve(scene: Scene, actor: Person, verdict: dict, rng: random.Random) -> d
     def roll(check: dict) -> bool | None:
         person = scene.by_name(check["character"])
         if check["kind"] == "attack":
-            entry = run.strike(person, scene.by_name(check["target"]), check["weapon"])
+            entry = run.strike(person, scene.by_name(check["target"]), check["weapon"],
+                               edge=check.get("edge", 0))
         else:
             entry = run.test(person, check)
         return entry and entry["success"]
@@ -657,7 +831,10 @@ def resolve(scene: Scene, actor: Person, verdict: dict, rng: random.Random) -> d
         if earned(item) and item["fact"] not in outcome["facts"]:
             outcome["facts"].append(item["fact"])
     if verdict["move"] is not None and earned(verdict["move"]):
-        outcome["move_to"] = verdict["move"]["place"]
+        if run.tally.has(actor, "grappled", "restrained"):
+            run.add(actor, "held")
+        else:
+            outcome["move_to"] = verdict["move"]["place"]
     for item in verdict["appears"]:
         # Someone attacked where the party just was does not travel along.
         if item.get("was_here") and outcome["move_to"]:
@@ -687,8 +864,11 @@ def resolve(scene: Scene, actor: Person, verdict: dict, rng: random.Random) -> d
 
 
 def lie_still(scene: Scene, actor: Person, rng: random.Random) -> dict:
-    """The turn of somebody at 0 hit points: a death save, or waking up in time."""
+    """The turn of somebody who cannot act: a death save, or waking up in time."""
     run = Run(scene, rng)
+    if not run.tally.down(actor):
+        run.time_passes()
+        return run.outcome
     if run.tally.dying(actor):
         run.death_save(actor)
     else:
@@ -706,9 +886,16 @@ def _label(entry: dict) -> str:
         return f"{entry['name']} against {entry['target']}"
     if kind == "burst":
         return f"{entry['weapon']} on {entry['target']}"
+    if kind == "struggle":
+        return "tries to get free"
+    if kind == "shake off":
+        return f"{entry['ability'].upper()} saving throw to stop being {entry['name']}"
+    if kind == "over":
+        return f"no longer {entry['name']}"
     if kind == "focus":
         return f"concentrates on {entry['name']}"
-    return {"death save": "death saving throw", "wake": "comes to"}.get(kind, entry.get("name", ""))
+    return {"death save": "death saving throw", "wake": "comes to",
+            "held": "is held fast and cannot leave"}.get(kind, entry.get("name", ""))
 
 
 def _name_newcomers(scene: Scene, outcome: dict) -> None:
@@ -724,6 +911,18 @@ def _name_newcomers(scene: Scene, outcome: dict) -> None:
         entry["character"] = names.get(entry["character"], entry["character"])
         entry["target"] = names.get(entry["target"], entry["target"])
         entry["label"] = _label(entry)
+
+
+def _shown(roll: dict) -> str:
+    """The die with everything that is added to it."""
+    if not roll["d20"]:
+        return "helpless"
+    both = ""
+    if roll.get("edge"):
+        word = "advantage" if roll["edge"] > 0 else "disadvantage"
+        both = f" ({roll['dice'][0]} and {roll['dice'][1]}, {word})"
+    blessing = f" {roll['blessing']:+d} (blessed)" if roll.get("blessing") else ""
+    return f"d20 {roll['d20']}{both} {roll['bonus']:+d}{blessing} = {roll['total']}"
 
 
 def dice_line(roll: dict) -> str:
@@ -745,7 +944,7 @@ def dice_line(roll: dict) -> str:
     if roll["kind"] == "resist":
         return (
             f"{roll['target']}: {roll['ability'].upper()} saving throw against {roll['name']} — "
-            f"d20 {roll['d20']} {roll['bonus']:+d} = {roll['total']} — "
+            f"{_shown(roll)} — "
             f"{'success' if roll['success'] else 'failure'}"
             + (f", {damage}" if roll["damage"] else "")
         )
@@ -756,10 +955,10 @@ def dice_line(roll: dict) -> str:
         if roll["d20"] in (1, 20):
             how = "two failures" if roll["d20"] == 1 else "back up with 1 hit point"
         return f"{who}: {roll['label']} — d20 {roll['d20']} — {how}"
-    text = (
-        f"{who}: {roll['label']} — "
-        f"d20 {roll['d20']} {roll['bonus']:+d} = {roll['total']}"
-    )
+    if roll["kind"] in ("over", "held"):
+        return f"{who}: {roll['label']}"
+    on = f" on {roll['target']}" if roll["kind"] != "attack" and roll["target"] else ""
+    text = f"{who}: {roll['label']}{on} — {_shown(roll)}"
     if roll["kind"] != "attack":
         return f"{text} — {'success' if roll['success'] else 'failure'}"
     if not roll["success"]:

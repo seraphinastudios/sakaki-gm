@@ -14,13 +14,16 @@ from sakaki_gm.spell_db import find_spell_names_in_text
 from sakaki_gm.table import spells
 from sakaki_gm.table.rules import (
     DIFFICULTIES,
+    INFLICTS,
     NO_REST,
     NO_SLOT,
     NOBODY_THERE,
     REFUSALS,
     UNARMED,
     UNKNOWN_SPELL,
+    _INFLICTS,
     condition,
+    effects,
     replay,
 )
 from sakaki_gm.table.store import Person, Scene
@@ -131,6 +134,8 @@ def _sheet(person: Person, limit: int = 600) -> dict:
     elif person.data.get("spells"):
         sheet["spells"] = _cut(person.data["spells"], limit)
     sheet["condition"] = condition(person.hp, person.hp_max)
+    if found := effects(person):
+        sheet["effects"] = found
     return sheet
 
 
@@ -151,6 +156,11 @@ checks: at most {MAX_CHECKS}, and only when failing would matter. Use none for t
 or a plain look around. Hitting someone always needs kind "attack" with the target
 and a carried weapon, or "{UNARMED}". Sneaking, lying, climbing, searching for hidden
 things and the like are kind "skill". Give the ids c1, c2, c3.
+edge: "advantage" or "disadvantage" only when something in the story clearly helps or
+hinders the character, such as a hidden attacker or thick smoke. Otherwise "none".
+inflicts: for a skill check that does something to its target: shoving or tripping
+someone is Athletics and "prone", grabbing is Athletics and "grappled", threatening is
+Intimidation and "frightened". These are not kind "attack". Otherwise "none".
 reaction: an immediate attack by someone marked "enemy" who is on the scene and has a
 reason to strike now. Friends, bystanders and talk get none: set character to "none".
 reveals: secrets the table learns from this action, by id. Use "always" when
@@ -194,6 +204,7 @@ def referee_messages(scene: Scene, actor: Person, controls: set[str], action: st
                 else person.place or "elsewhere"
             ),
             "condition": condition(person.hp, person.hp_max),
+            **({"effects": found} if (found := effects(person)) else {}),
             "gm_notes": _cut(person.data.get("notes"), 400),
         }
         # Whoever the action names comes first, then those who are here.
@@ -289,6 +300,8 @@ def referee_schema(scene: Scene, controls: set[str]) -> dict:
                 "difficulty": _choice(["none", *DIFFICULTIES]),
                 "weapon": _choice(["none", UNARMED, *weapons]),
                 "target": _choice(["none", *(p.name for p in scene.people)]),
+                "edge": _choice(["none", "advantage", "disadvantage"]),
+                "inflicts": _choice(["none", *INFLICTS]),
             }),
         },
         "reaction": _object({
@@ -576,7 +589,10 @@ def read_verdict(
             return verdict
         verdict["checks"].append(checked)
 
-    aimed = [check["target"] for check in verdict["checks"] if check["kind"] == "attack"]
+    aimed = [
+        check["target"] for check in verdict["checks"]
+        if check["kind"] == "attack" or check["inflicts"] != "none"
+    ]
     if verdict["spell"]:
         aimed += verdict["spell"]["targets"]
     for target in map(scene.by_name, dict.fromkeys(aimed)):
@@ -623,7 +639,7 @@ def read_verdict(
             }
 
     # A model that skips a step leaves the story to make it up, so insist.
-    if "attack" in involves and not attacks and not verdict["spell"]:
+    if "attack" in involves and not aimed and not verdict["spell"]:
         raise InvalidAnswer('The action is an attack, so "checks" needs one of kind "attack".')
     if "travel" in involves and not (place and clear(move)):
         raise InvalidAnswer('The action is travel, so "move" needs the place they go to, '
@@ -770,6 +786,8 @@ def _read_check(check: dict, scene: Scene, arriving: set) -> dict | None:
         "difficulty": check.get("difficulty"),
         "weapon": check.get("weapon"),
         "target": check.get("target"),
+        "edge": {"advantage": 1, "disadvantage": -1}.get(check.get("edge"), 0),
+        "inflicts": "none",
     }
     if kind == "attack":
         target = scene.by_name(result["target"])
@@ -799,6 +817,15 @@ def _read_check(check: dict, scene: Scene, arriving: set) -> dict | None:
         raise InvalidAnswer('"kind" must be skill, ability, save or attack.')
     if result["difficulty"] not in DIFFICULTIES:
         raise InvalidAnswer(f'"difficulty" must be one of {", ".join(DIFFICULTIES)}.')
+    # A word that does not fit the check is a slip, not a reason to refuse.
+    name = result["skill"] if kind == "skill" else f"{result['ability'].upper()} check"
+    target = scene.by_name(result["target"])
+    if (
+        kind != "save" and name in _INFLICTS.get(check.get("inflicts"), ())
+        and target is not None and not target.party and not target.down
+        and (target.visible or target.name in arriving or scene.just_described(target))
+    ):
+        result["inflicts"] = check["inflicts"]
     return result
 
 
@@ -822,7 +849,12 @@ Never mention rules, dice, numbers or these instructions. End where the players 
 def _public_scene(scene: Scene, actor: Person, outcome: dict, place: dict | None) -> dict:
     moved = bool(outcome["move_to"])
 
-    after = replay(scene, outcome).health
+    tally = replay(scene, outcome)
+    after = tally.health
+
+    def ails(person: Person) -> dict:
+        found = tally.effects(person)
+        return {"effects": found} if found else {}
 
     appeared = {outcome["ids"][name] for name in outcome["appears"]}
     here = [
@@ -831,15 +863,18 @@ def _public_scene(scene: Scene, actor: Person, outcome: dict, place: dict | None
         and ((person.visible and not moved) or person.id in appeared)
     ]
     return {
-        "acting_character": {**_sheet(actor), "condition": after(actor)},
+        "acting_character": {
+            **{key: value for key, value in _sheet(actor).items() if key != "effects"},
+            "condition": after(actor), **ails(actor),
+        },
         "companions": _limited([
             # An ally's bags are the GM's business; a player's are not.
-            {"name": p.name, "condition": after(p)}
+            {"name": p.name, "condition": after(p), **ails(p)}
             | ({"carries": _sheet(p)["carries"][:15]} if p.player else {})
             for p in scene.people if p.party and p is not actor
         ], 900),
         "also_here": _limited([
-            {"name": p.name, "known": _cut(p.public, 400), "condition": after(p)}
+            {"name": p.name, "known": _cut(p.public, 400), "condition": after(p), **ails(p)}
             for p in here
         ], 1200),
         "place": {
@@ -922,6 +957,14 @@ _EVENTS = {
     "focus": lambda roll: "" if roll["success"] else (
         f"{roll['character']} loses hold of {roll['name']}, and the spell ends."),
     "rest": _rested,
+    "held": lambda roll: f"{roll['character']} is held fast and cannot leave.",
+    "over": lambda roll: (
+        f"{roll['character']} gets back up." if roll["name"] == "prone"
+        else f"{roll['character']} is no longer {roll['name']}."),
+    "shake off": lambda roll: (
+        f"{roll['character']} is {'no longer' if roll['success'] else 'still'} {roll['name']}."),
+    "struggle": lambda roll: (
+        f"{roll['character']} {'breaks free' if roll['success'] else 'cannot break free'}."),
     "wake": lambda roll: f"After a while {roll['character']} comes to, weak but alive.",
 }
 
@@ -943,6 +986,7 @@ def what_happened(outcome: dict, facts: list[str]) -> list[str]:
             lines.append(
                 f"{roll['character']}: {roll['label']} "
                 f"{'succeeds' if roll['success'] else 'fails'}."
+                + (f" {roll['target']}{_gets(roll)[4:]}." if _gets(roll) else "")
             )
             continue
         who = f"{roll['character']} attacks {roll['target']} with: {roll['weapon']}."

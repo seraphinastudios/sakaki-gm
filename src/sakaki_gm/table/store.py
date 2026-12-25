@@ -39,6 +39,10 @@ PUBLIC_KINDS = ("character", "place", "quest", "note", "world")
 STORY_LINES = 40
 SNAPSHOTS_KEPT = 10
 MAX_FACT = 500
+CONDITIONS = (
+    "prone", "poisoned", "restrained", "stunned", "unconscious", "frightened", "blinded",
+    "grappled",
+)
 KNOWN_FACTS = 15
 
 # Roles are free text. Only a role made of nothing but these words is the party's,
@@ -208,6 +212,21 @@ def put_state(db, character_id: int, state: dict) -> None:
             "INSERT INTO table_state (character_id, data) SELECT id, ? FROM characters WHERE id=?",
             (json.dumps(state, ensure_ascii=False), character_id),
         )
+
+
+def set_condition(db, character_id: int, name: str, on: bool = True) -> None:
+    """The GM's own hand: it lasts until the GM or a spell ends it."""
+    if name not in CONDITIONS:
+        raise ValueError(f"Unknown condition: {name}")
+    row = db.execute(
+        "SELECT data FROM table_state WHERE character_id=?", (character_id,)
+    ).fetchone()
+    state = read_sheet(row["data"]) if row else {}
+    others = [c for c in state.get("conditions") or [] if c["name"] != name]
+    with db:
+        put_state(db, character_id, {
+            **state, "conditions": [*others, {"name": name}] if on else others,
+        })
 
 
 def put_hit_points(db, character_id: int, hp: int, hp_max: int | None) -> None:

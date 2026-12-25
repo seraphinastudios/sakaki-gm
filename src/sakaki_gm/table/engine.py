@@ -106,9 +106,9 @@ class TurnEngine:
                 raise TurnRefused("That is not your character.")
             if actor.dead:
                 raise TurnRefused(f"{actor.name} is dead.")
-            if actor.down:
-                # Nothing to judge: only the next death save counts.
-                verdict = prompts.no_verdict(f"{actor.name} is down.")
+            if actor.down or rules.Tally(scene.people).helpless(actor):
+                # Nothing to judge: only the next death save counts, or time.
+                verdict = prompts.no_verdict(f"{actor.name} cannot act.")
                 outcome = rules.lie_still(scene, actor, self.rng)
             else:
                 verdict = self.teller.ask_json(
@@ -271,7 +271,8 @@ class TurnEngine:
             for name, person_id in ids.items():
                 store.keep_label(db, person_id, name)
             for roll in outcome["rolls"]:
-                if roll["kind"] in ("attack", "burst", "resist") and not roll["reaction"]:
+                hostile = roll["kind"] in ("attack", "burst", "resist") or roll.get("inflicts")
+                if hostile and not roll["reaction"]:
                     db.execute(
                         "UPDATE table_scene SET attacked=1 WHERE character_id=?",
                         (ids[roll["target"]],),

@@ -20,12 +20,13 @@ def _spell(level: int, how: str = "", dice: str = "", kind: str = "", **more) ->
     ``more`` a higher slot adds, ``many`` targets, ``shots`` for several rolls,
     ``half`` damage after a saving throw, ``adds`` the caster's modifier, ``gives``
     a condition, ``keeps`` for concentration, ``cures`` conditions, ``near`` for a
-    touch, ``rounds`` the condition lasts, ``again`` for a new save every turn.
+    touch, ``rounds`` the condition lasts, ``again`` for a new save every turn,
+    ``breaks`` when damage ends the condition.
     """
     return {
         "level": level, "how": how, "dice": dice, "kind": kind, "more": "", "many": 1,
         "shots": 1, "half": False, "adds": False, "gives": "", "keeps": False, "cures": (),
-        "near": False, "rounds": 10, "again": False, **more,
+        "near": False, "rounds": 10, "again": False, "breaks": False, **more,
     }
 
 
@@ -59,7 +60,7 @@ SPELLS = {
     "Magic Missile": _spell(1, "auto", "1d4+1", "force", shots=3),
     "Ray of Sickness": _spell(1, "attack", "2d8", "poison", more="1d8", gives="poisoned", rounds=1),
     "Shield of Faith": _spell(1, "bless", gives="shielded", keeps=True),
-    "Sleep": _spell(1, "wis", many=3, gives="unconscious"),
+    "Sleep": _spell(1, "wis", many=3, gives="unconscious", breaks=True),
     "Thunderwave": _spell(1, "con", "2d8", "thunder", more="1d8", many=3, half=True),
     "Witch Bolt": _spell(1, "attack", "1d12", "lightning", more="1d12"),
     # Level 2
@@ -80,7 +81,8 @@ SPELLS = {
     "Call Lightning": _spell(3, "dex", "3d10", "lightning", more="1d10", many=2, half=True),
     "Fear": _spell(3, "wis", many=4, gives="frightened", keeps=True, again=True),
     "Fireball": _spell(3, "dex", "8d6", "fire", more="1d6", many=6, half=True),
-    "Hypnotic Pattern": _spell(3, "wis", many=6, gives="stunned", keeps=True),
+    "Hypnotic Pattern": _spell(3, "wis", many=6, gives="stunned", keeps=True,
+                               breaks=True),
     "Lightning Bolt": _spell(3, "dex", "8d6", "lightning", more="1d6", many=4, half=True),
     "Mass Healing Word": _spell(3, "heal", "1d4", more="1d4", many=6, adds=True),
     "Revivify": _spell(3, "raise"),

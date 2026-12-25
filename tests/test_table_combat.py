@@ -2,7 +2,7 @@ import json
 import random
 
 import pytest
-from table_campaign import Dice, Script, attack, campaign, change, data, table, verdict
+from table_campaign import Dice, Script, attack, campaign, change, check, data, table, verdict
 
 from sakaki_gm.item_db import create_item, get_character_items, set_character_items
 from sakaki_gm.table import engine, prompts, rules, spells, store
@@ -371,3 +371,181 @@ def test_every_spell_can_be_cast(tmp_path):
         json.dumps(outcome)
         assert all(map(rules.dice_line, outcome["rolls"])) and prompts.what_happened(outcome, [])
         assert spell_facts["how"] in ("raise",) or len(outcome["rolls"]) > 1
+
+
+# --- advantage and conditions ---------------------------------------------------
+
+
+def afflicted(db, person_id, *names, **more):
+    with db:
+        store.put_state(db, person_id, {"conditions": [{"name": name, **more} for name in names]})
+
+
+def strike(db, ids, *dice, who="Tess", at="Snikket", weapon="Dagger", edge=0):
+    scene = store.load_scene(db)
+    run = rules.Run(scene, Dice(*dice))
+    entry = run.strike(scene.by_name(who), scene.by_name(at), weapon, edge=edge)
+    assert run.rng.numbers == []
+    return entry
+
+
+@pytest.mark.parametrize("mine, theirs, edge, wanted", [
+    ("blinded", None, 0, -1), ("poisoned", None, 0, -1), ("prone", None, 0, -1),
+    ("restrained", None, 0, -1), ("frightened", None, 0, -1), ("grappled", None, 0, 0),
+    (None, "blinded", 0, 1), (None, "restrained", 0, 1), (None, "stunned", 0, 1),
+    (None, "prone", 0, 1), (None, "poisoned", 0, 0), ("poisoned", "prone", 0, 0),
+    (None, None, 1, 1), ("poisoned", None, 1, 0), (None, None, -1, -1),
+])
+def test_what_conditions_do_to_an_attack(tmp_path, mine, theirs, edge, wanted):
+    db, _path, ids = campaign(tmp_path)
+    if mine:
+        afflicted(db, ids.tess, mine)
+    if theirs:
+        afflicted(db, ids.snikket, theirs)
+    roll = strike(db, ids, *([3, 4] if wanted else [3]), edge=edge)
+    assert roll.get("edge", 0) == wanted
+    assert roll["d20"] == {1: 4, -1: 3, 0: 3}[wanted]
+
+
+def test_the_dice_line_shows_both_dice(tmp_path):
+    db, _path, ids = campaign(tmp_path)
+    afflicted(db, ids.tess, "poisoned")
+    line = rules.dice_line(strike(db, ids, 18, 4))
+    assert line == "Tess: attack on Snikket (Dagger) \u2014 d20 4 (18 and 4, disadvantage) +5 = 9 \u2014 miss"
+
+
+def test_a_hit_on_somebody_unconscious_is_critical_and_somebody_stunned_does_nothing(tmp_path):
+    db, _path, ids = campaign(tmp_path)
+    afflicted(db, ids.snikket, "unconscious")
+    assert strike(db, ids, 10, 9, 1, 1)["critical"]
+    assert strike(db, ids, who="Snikket", at="Tess", weapon="unarmed") is None
+
+
+def test_poison_hinders_checks_and_restraint_hinders_dodging(tmp_path):
+    db, _path, ids = campaign(tmp_path)
+    afflicted(db, ids.tess, "poisoned", "restrained")
+    scene = store.load_scene(db)
+    run = rules.Run(scene, Dice(15, 2, 15, 2, 15))
+    tess = scene.by_name("Tess")
+    look = {"kind": "ability", "ability": "wis", "difficulty": "medium"}
+    assert run.test(tess, look)["d20"] == 2
+    assert run.save(tess, "dex", 10)["d20"] == 2
+    assert run.save(tess, "wis", 10)["d20"] == 15
+
+
+def test_the_helpless_cannot_dodge(tmp_path):
+    db, _path, ids = campaign(tmp_path)
+    afflicted(db, ids.tess, "stunned")
+    scene = store.load_scene(db)
+    roll = rules.Run(scene, Dice()).save(scene.by_name("Tess"), "dex", 1)
+    assert roll["success"] is False
+
+
+def test_blessing_and_shield(tmp_path):
+    db, _path, ids = campaign(tmp_path)
+    afflicted(db, ids.tess, "blessed")
+    afflicted(db, ids.snikket, "shielded")
+    roll = strike(db, ids, 8, 1)
+    assert (roll["total"], roll["target_number"], roll["success"]) == (14, 15, False)
+    assert "+1 (blessed) = 14" in rules.dice_line(roll)
+
+
+@pytest.mark.parametrize("fields, inflicted", [
+    ({"skill": "Athletics", "inflicts": "prone", "target": "Snikket"}, "prone"),
+    ({"skill": "Intimidation", "inflicts": "frightened", "target": "Snikket"}, "frightened"),
+    ({"skill": "Stealth", "inflicts": "frightened", "target": "Snikket"}, "none"),
+    ({"skill": "Athletics", "inflicts": "prone", "target": "none"}, "none"),
+    ({"skill": "Athletics", "inflicts": "prone", "target": "Bram"}, "none"),
+    ({"skill": "Athletics", "inflicts": ["prone"], "target": "Snikket"}, "none"),
+])
+def test_what_a_check_can_do_to_somebody(tmp_path, fields, inflicted):
+    db, _path, ids = campaign(tmp_path)
+    store.set_present(db, ids.snikket)
+    result = read(db, verdict(checks=[check(**fields)]), "I act.")
+    assert result["checks"][0]["inflicts"] == inflicted
+
+
+def test_a_shove_counts_as_the_attack(tmp_path):
+    db, _path, ids = campaign(tmp_path)
+    store.set_present(db, ids.snikket)
+    shove = check(skill="Athletics", inflicts="prone", target="Snikket")
+    assert read(db, verdict(checks=[shove], involves=["attack"]), "I shove him.")["possible"]
+
+
+def test_a_spell_wears_off_and_can_be_shaken_off(tmp_path):
+    db, _path, ids = campaign(tmp_path)
+    store.set_present(db, ids.snikket)
+    with db:
+        store.put_state(db, ids.snikket, {"conditions": [
+            {"name": "stunned", "save": "wis", "dc": 12, "rounds": 3, "by": ids.tess, "spell": "x"},
+            {"name": "outlined", "rounds": 1, "by": ids.tess, "spell": "y"},
+        ]})
+    scene = store.load_scene(db)
+    run = rules.Run(scene, Dice(11, 12))
+    snikket = scene.by_name("Snikket")
+    run.end_turn(snikket)
+    assert [c["name"] for c in run.tally.conditions(snikket)] == ["stunned"]
+    assert run.tally.conditions(snikket)[0]["rounds"] == 2
+    assert rules.replay(scene, run.outcome).conditions(snikket) == run.tally.conditions(snikket)
+    run.end_turn(snikket)
+    assert not run.tally.conditions(snikket)
+
+
+def test_damage_wakes_a_sleeper(tmp_path):
+    db, _path, ids = campaign(tmp_path)
+    afflicted(db, ids.snikket, "unconscious", breaks=True)
+    tally = rules.Tally(store.load_scene(db).people)
+    tally.apply(change_of(ids.snikket))
+    assert not tally.effects(tally.people[ids.snikket])
+
+
+def test_a_struggle_frees_and_who_is_held_does_not_leave(tmp_path):
+    go = {"place": "The old mill", "when": "always", "check": "none"}
+    script = Script([verdict(move=go, involves=["travel"]),
+                     verdict(checks=[check(skill="Athletics")]), verdict(move=go, involves=["travel"])])
+    game, db, ids, _seen = table(tmp_path, script, 15)
+    store.set_condition(db, ids.tess, "grappled")
+    turn = game.take_turn(ids.tess, {ids.tess}, "We go to the old mill.")
+    assert turn.dice == ["Tess: is held fast and cannot leave"] and not turn.outcome["move_to"]
+    game.take_turn(ids.tess, {ids.tess}, "I tear myself loose.")
+    assert person(db, ids.tess).state == {}
+    assert game.take_turn(ids.tess, {ids.tess}, "We go to the old mill.").outcome["move_to"]
+
+
+def test_the_gm_sets_and_ends_conditions(tmp_path):
+    db, _path, ids = campaign(tmp_path)
+    store.set_condition(db, ids.tess, "poisoned")
+    store.set_condition(db, ids.tess, "blinded")
+    store.set_condition(db, ids.tess, "poisoned", False)
+    assert rules.effects(person(db, ids.tess)) == ["blinded"]
+    with pytest.raises(ValueError):
+        store.set_condition(db, ids.tess, "cursed by Odile")
+
+
+def test_restoration_cures(tmp_path):
+    game, db, ids, _seen = table(tmp_path, Script([spell("Lesser Restoration", "Bram")]))
+    caster(db, ids.tess, "Lesser Restoration")
+    store.set_condition(db, ids.bram, "poisoned")
+    game.take_turn(ids.tess, {ids.tess}, "I cast lesser restoration on Bram.")
+    assert person(db, ids.bram).state == {}
+
+
+def test_the_spell_check_of_odd_answers_never_crashes(tmp_path):
+    db, _path, ids = campaign(tmp_path)
+    caster(db, ids.tess, "Fireball, Light", level=5)
+    give(db, ids.tess, ("Potion of Healing", 1))
+    store.set_present(db, ids.snikket)
+    scene = store.load_scene(db)
+    tess = scene.by_name("Tess")
+    odd = (None, True, 5, "x", [], [1], [[]], {}, {"a": []}, "Fireball", "Snikket", "prone")
+    good = check(skill="Athletics", inflicts="prone", target="Snikket", edge="advantage")
+    for value in odd:
+        for raw in (
+            verdict(spell=value), verdict(potion=value), verdict(spell={"name": value, "targets": value}),
+            verdict(potion={"name": value, "drinker": value}), verdict(involves=[value]),
+            verdict(checks=[{**good, "edge": value}]), verdict(checks=[{**good, "inflicts": value}]),
+            verdict(checks=[{**good, "target": value}]), verdict(spell={"name": "Fireball", "targets": [value]}),
+        ):
+            for action in ("I act.", "I cast fireball.", "I drink my potion.", "We sleep."):
+                result = prompts.read_verdict(raw, scene, tess, {"Tess"}, action)
+                rules.resolve(scene, tess, result, random.Random(1))
