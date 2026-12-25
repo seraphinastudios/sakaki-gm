@@ -113,7 +113,7 @@ def openai_client(
         # The library reads this note of its own when the answer comes.
         raw = request.headers.get("X-Stainless-Raw-Response")
         headers = {
-            **({"X-Stainless-Raw-Response": raw} if raw else {}),
+            **({"X-Stainless-Raw-Response": raw} if raw in ("true", "stream", "raw") else {}),
             "Host": request.url.netloc.decode("ascii"),
             "Accept": "application/json",
             "Content-Type": "application/json",

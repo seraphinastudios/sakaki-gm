@@ -343,7 +343,7 @@ def test_the_librarys_environment_headers_stay_out(tmp_path, sent, monkeypatch):
         "OPENAI_CUSTOM_HEADERS",
         "Authorization: Bearer gateway-secret\nX-Gateway: gateway-secret\n"
         "Host: elsewhere.example\nUser-Agent: gateway-secret\nOpenAI-Project: gateway-secret\n"
-        "X-Stainless-Gateway: gateway-secret",
+        "X-Stainless-Gateway: gateway-secret\nX-Stainless-Raw-Response: gateway-secret",
     )
     path = tmp_path / "campaign.db"
     get_db(path).close()
