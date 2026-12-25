@@ -39,8 +39,10 @@ Today the story is told first and the dice are rolled afterwards. The new order:
    - facts to reveal, by id, each tied to "always" or to a check and its outcome.
 2. **Dice and damage** (code). The player's action may use only the characters
    they control. Enemy reactions and saving throws are separate, and code rolls
-   those too, so nobody is hit without dice. Code looks up armor class, bonuses
-   and proficiency itself. The model sets only difficulty numbers, within limits.
+   those too, so nobody is hit without dice. The player's action comes first; an
+   enemy that drops from it does not react. An enemy without a recorded weapon
+   uses a simple default attack. Code looks up armor class, bonuses and
+   proficiency itself, and the model only picks a difficulty level from a list.
    Code then rolls, works out damage, hit points and who drops, and releases the
    facts whose condition was met.
 3. **Story** (model, plain text). It gets those results as fixed facts, so it
@@ -118,9 +120,9 @@ secrets out of the story:
   lines that everyone may see, so a whisper to one player never reaches them.
 
 The campaign file has neither secret texts nor per-player log lines today. Notes,
-quests, places and characters each get a separate GM-only text. The existing
-text of non-player characters, notes and quests counts as GM-only until someone
-marks it public, and only public text goes to the story step.
+quests, places, characters and the world prompt each get a separate public text.
+Everything written today counts as GM-only until someone writes the public part,
+and only that part goes to the story step. A place's name and exits are public.
 
 ## Models
 
@@ -143,10 +145,10 @@ backup is not available. So:
 - The page says "the storyteller is waking up" while it waits.
 - The GM page shows which model answered.
 
-To settle in the turn engine's pull request: whether a cancelled request frees
-its slot (the key allows two at once), how the server learns which machine
-answered, and whether the 8B referees well enough. If it doesn't, the table
-pauses and says why.
+Checked through the gateway on 2026-12-24: a cancelled request frees its slot, a
+response header names the machine that answered, and both models follow a strict
+JSON schema. Still to settle in the turn engine's pull request: whether the 8B
+referees well enough. If it doesn't, the table pauses and says why.
 
 ## Joining and safety
 
@@ -173,9 +175,11 @@ One extra page for the host: pause the table, edit or retell the last story,
 undo a turn, change HP, whisper to one player, and see the dice and the secrets.
 
 The host usually plays a character too (owner's choice, 2026-12-24). So the AI
-runs the game alone, and the page opens without secrets: refusal reasons,
-difficulty numbers and secret texts appear only after a "Show secrets" button
-that warns first. Pause, undo and retell work without it.
+runs the game alone, and the page opens without secrets. It lists only the party
+and visible creatures, without enemy numbers. Hidden creatures, enemy armor class
+and hit points, refusal reasons, difficulty numbers and GM-only texts appear only
+after a "Show secrets" button that warns first. Pause, undo and retell work
+without it.
 
 ## Pictures
 
