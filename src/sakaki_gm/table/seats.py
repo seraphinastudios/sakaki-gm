@@ -11,6 +11,7 @@ import json
 import os
 import secrets
 import threading
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -45,21 +46,38 @@ class Seats:
         self._seats: dict[int, Seat] = {}
         self._gm_sessions: list[str] = []
         if self.path.exists():
-            stored = json.loads(self.path.read_text(encoding="utf-8"))
-            self._next = stored["next"]
-            self._seats = {seat["id"]: Seat(**seat) for seat in stored["seats"]}
-            self._gm_sessions = stored["gm_sessions"]
+            try:
+                stored = json.loads(self.path.read_text(encoding="utf-8"))
+                self._next = int(stored["next"])
+                self._seats = {seat["id"]: Seat(**seat) for seat in stored["seats"]}
+            except (ValueError, KeyError, TypeError) as exc:
+                raise SeatError(
+                    f"{self.path} is damaged. Move it away and make new links for everybody."
+                ) from exc
+
+    @contextmanager
+    def _changing(self):
+        """A change that cannot be stored did not happen."""
+        with self._lock:
+            before = self._next, {seat.id: Seat(**asdict(seat)) for seat in self._seats.values()}
+            try:
+                yield
+                self._save()
+            except BaseException:
+                self._next, self._seats = before
+                raise
 
     def _save(self) -> None:
         temporary = self.path.with_suffix(".tmp")
         temporary.unlink(missing_ok=True)
         text = json.dumps({
             "next": self._next, "seats": [asdict(seat) for seat in self._seats.values()],
-            "gm_sessions": self._gm_sessions,
         }, ensure_ascii=False, indent=1)
         descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(descriptor, "w", encoding="utf-8") as file:
             file.write(text)
+            file.flush()
+            os.fsync(file.fileno())
         temporary.replace(self.path)
 
     # -- seats --
@@ -84,37 +102,37 @@ class Seats:
         if not name:
             raise SeatError("A seat needs a name.")
         token = secrets.token_urlsafe(24)
-        with self._lock:
+        with self._changing():
             if any(seat.name.casefold() == name.casefold() for seat in self._seats.values()):
                 raise SeatError(f"There is already a seat for {name}.")
             seat = Seat(self._next, name, sorted(set(characters)), invite=_hash(token))
             self._seats[seat.id] = seat
             self._next += 1
-            self._save()
             return Seat(**asdict(seat)), token
 
     def new_link(self, seat_id) -> str:
         """A new single-use token. The old session ends."""
         token = secrets.token_urlsafe(24)
-        with self._lock:
+        with self._changing():
             seat = self._known(seat_id)
             seat.invite, seat.session = _hash(token), ""
-            self._save()
         return token
 
+    def set_characters(self, seat_id, characters: list[int]) -> None:
+        with self._changing():
+            self._known(seat_id).characters = sorted(set(characters))
+
     def remove(self, seat_id) -> None:
-        with self._lock:
+        with self._changing():
             del self._seats[self._known(seat_id).id]
-            self._save()
 
     def join(self, token: str) -> tuple[Seat, str]:
         wanted = _hash(token)
-        with self._lock:
+        with self._changing():
             for seat in self._seats.values():
                 if seat.invite and secrets.compare_digest(seat.invite, wanted):
                     session = secrets.token_urlsafe(32)
                     seat.invite, seat.session = "", _hash(session)
-                    self._save()
                     return Seat(**asdict(seat)), session
         raise SeatError("This link was used already or replaced. Ask for a new one.")
 
@@ -132,7 +150,7 @@ class Seats:
 
     @property
     def gm_secret(self) -> str:
-        """New at every start of the server. Never stored."""
+        """New at every start, which also ends the sessions made with the old one."""
         return self._gm_secret
 
     def gm_join(self, secret: str) -> str:
@@ -141,7 +159,6 @@ class Seats:
         session = secrets.token_urlsafe(32)
         with self._lock:
             self._gm_sessions = [*self._gm_sessions, _hash(session)][-SESSIONS_KEPT:]
-            self._save()
         return session
 
     def is_gm(self, session: str) -> bool:

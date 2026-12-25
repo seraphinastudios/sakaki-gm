@@ -43,7 +43,7 @@ def build(path):
                   ac=16, hp_current=20, hp_max=20)
     odile = person("Odile Marsh", "innkeeper", ac=10, hp_current=4, hp_max=4,
                    notes="Her brother Perrin has been missing for three nights. She blames herself.")
-    person("Snikket", "antagonist", ac=13, str=8, dex=14, proficiency_bonus=2, hp_current=12,
+    snikket = person("Snikket", "antagonist", ac=13, str=8, dex=14, proficiency_bonus=2, hp_current=12,
            hp_max=12, notes="Goblin. Guards the stairs inside the old mill, in plain sight.")
     quest = save_quest(db, None, "The missing brother",
                        "Perrin is tied up in the cellar of the old mill.", [tess, bram], "active")
@@ -54,6 +54,7 @@ def build(path):
             "INSERT INTO log (timestamp, speaker, message, visibility) "
             "VALUES (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), 'GM', ?, 'table')", (OPENING,))
     store.set_present(db, odile)
+    store.set_home(db, snikket, "The old mill")
     store.set_public_text(db, "character", odile, "Keeps the Wick and Barrel inn.")
     store.set_public_text(db, "quest", quest, "Find Perrin Marsh, last seen near the old mill.")
     store.set_public_text(db, "world", "prompt",

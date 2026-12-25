@@ -46,6 +46,10 @@ always hits and doubles the dice; a 1 always misses.
 Two characters with the same name are called "Goblin" and "Goblin 2" at the table,
 in the order the players meet them, and keep that name until the party moves on.
 
+`store.set_home` says where somebody waits, openly or hidden. Whoever waits openly at
+a place comes into view when the party arrives, whatever the referee says. Whoever is
+left behind waits where they were, unless the story says that they went away.
+
 Not covered yet: initiative, conditions, death saves, healing, spell slots and
 advantage. Someone at 0 hit points cannot act until the GM changes that.
 

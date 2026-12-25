@@ -756,3 +756,67 @@ def test_breaking_a_door_down_stands_in_the_way():
     move = {"place": "The cellar", "when": "success", "check": "c1"}
     strength = check(kind="ability", ability="str", skill="Perception")
     assert prompts._move_condition(move, [strength], ["travel"]) == move
+
+
+def go(place):
+    return verdict(move={"place": place, "when": "always", "check": "none"}, involves=["travel"])
+
+
+def test_whoever_waits_somewhere_is_met_there(tmp_path):
+    script = Script([go("the old mill"), go("The inn")])
+    game, db, ids, _seen = table(tmp_path, script)
+    lurker = create_character(db, "Grik", {}, "monster")
+    store.set_home(db, ids.snikket, "The old mill")
+    store.set_home(db, lurker, "The old mill", hidden=True)
+    turn = game.take_turn(ids.tess, {ids.tess}, "We walk to the old mill.")
+    assert turn.outcome["appears"] == ["Snikket"] and "Snikket" in script.told[0]
+    assert "Grik" not in script.told[0]
+    scene = store.load_scene(db)
+    assert [p.name for p in scene.visible if not p.party] == ["Snikket"]
+    assert scene.by_id(lurker).here and not scene.by_id(lurker).visible
+    game.take_turn(ids.tess, {ids.tess}, "We go back to the inn.")
+    scene = store.load_scene(db)
+    assert [p.name for p in scene.visible if not p.party] == ["Odile"]
+    assert scene.by_id(ids.snikket).place == "the old mill" and scene.by_id(lurker).lurks
+
+
+def test_whoever_went_away_is_not_met_again(tmp_path):
+    script = Script([verdict(), go("The mill"), go("The inn")], ["Odile hurries out."],
+                    {"event": "", "left": ["Odile"]})
+    game, db, ids, _seen = table(tmp_path, script)
+    store.set_home(db, ids.odile, "The inn")
+    for action in ("I wait.", "We go to the mill.", "We go to the inn."):
+        script.notes = {"event": "", "left": ["Odile"] if action == "I wait." else []}
+        game.take_turn(ids.tess, {ids.tess}, action)
+    assert not store.load_scene(db).by_id(ids.odile).here
+
+
+@pytest.mark.parametrize("place, home, met", [
+    ("old mill", "The old mill", True), ("mill", "The old mill", True),
+    ("inside the old mill", "The old mill", True), ("The old mill's cellar", "The old mill", False),
+    ("The inn", "The old mill", False), ("A new place", "", False), ("", "", False),
+])
+def test_which_places_are_the_same(place, home, met):
+    assert store.same_area(place, home) is met
+
+
+def test_only_places_are_exits(tmp_path):
+    from sakaki_gm.object_graph_db import create_object, create_object_link
+
+    db, _path, ids = campaign(tmp_path)
+    create_object(db, "inn", "The inn", "location")
+    snikket = db.execute("SELECT object_id FROM characters WHERE id=?", (ids.snikket,)).fetchone()
+    inside = {
+        "cellar": create_object(db, "cellar", "The cellar", "room"),
+        "marsh": create_object(db, "marsh", "The marsh", "region", geography_kind="area"),
+        "dagger": create_object(db, "dagger", "Dagger that killed Perrin", "item"),
+        "sack": create_object(db, "sack", "Sack of stolen coins", "container"),
+        "rune": create_object(db, "rune", "Rune of the marsh king", "clue"),
+        "snikket": snikket["object_id"],
+    }
+    for target in inside.values():
+        create_object_link(db, "contains", "inn", target)
+    create_object(db, "road", "The marsh road", "road")
+    create_object_link(db, "route", "inn", "road")
+    create_object_link(db, "route", "inn", "sack")
+    assert store.load_scene(db).exits == ["The cellar", "The marsh", "The marsh road"]

@@ -25,7 +25,7 @@ Stable geography stays in the world prompt once. Do not resend the gazetteer, th
 `llm.rag_mode` is `context` or `tools`. `resolve_ask_gm_mode` in `src/sakaki_gm/llm_config.py` chooses.
 
 - Context mode is the local path. The app runs the selective reads, attaches one pack, and makes one JSON call. A local OpenAI-compatible model stays here unless that model is labeled for both `tool_use` and `structured_json`.
-- Tools mode is for a model labeled for both. The first prompt leaves notes and the item catalog out. The model may call `search_documents`, `search_objects`, `inspect_object`, and `inspect_location` (`CAMPAIGN_TOOLS` in `rag_tools.py`), up to the scratch round limit. The reply is still one JSON object.
+- Tools mode is for Grok, and for an offline model labeled for both. The first prompt leaves notes and the item catalog out. The model may call `search_documents`, `search_objects`, `inspect_object`, and `inspect_location` (`CAMPAIGN_TOOLS` in `rag_tools.py`), up to the scratch round limit. The reply is still one JSON object.
 
 Both modes search the local SQLite file. Neither is a switch that skips Sakaki and lets a remote index search instead.
 
