@@ -48,8 +48,8 @@ Today the story is told first and the dice are rolled afterwards. The new order:
 3. **Story** (model, plain text). It gets those results as fixed facts, so it
    knows that Snikket fell before it describes the blow. The text streams to the
    pages.
-4. **Suggested changes** (model, short JSON). A separate call may suggest a new
-   place or a note. Code checks field names, types and ranges.
+4. **Suggested changes** (model, short JSON). A separate call may suggest
+   a note about what happened, or who left the scene. Code checks field names, types and ranges.
 5. **Save.** Everything from the turn is written in one transaction.
 
 Turns run one at a time, in a queue everyone can see.
@@ -121,8 +121,10 @@ secrets out of the story:
 
 The campaign file has neither secret texts nor per-player log lines today. Notes,
 quests, places, characters and the world prompt each get a separate public text.
-Everything written today counts as GM-only until someone writes the public part,
-and only that part goes to the story step. A place's name and exits are public.
+What is written there today counts as GM-only until someone writes the public
+part, and only that part goes to the story step. A place's name and exits are
+public. The players' own characters are the exception: their text goes to their
+player and to the story step.
 
 ## Models
 
@@ -146,8 +148,8 @@ backup is not available. So:
 - The GM page shows which model answered.
 
 Checked through the gateway on 2026-12-24: a cancelled request frees its slot, a
-response header names the machine that answered, and both models follow a strict
-JSON schema. Still to settle in the turn engine's pull request: whether the 8B
+response header names the machine that answered, and the 30B and the 14B both
+followed a strict JSON schema. Still to settle in the turn engine's pull request: whether the 8B
 referees well enough. If it doesn't, the table pauses and says why.
 
 ## Joining and safety
