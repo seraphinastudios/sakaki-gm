@@ -8,6 +8,8 @@ import urllib.request
 from typing import Any
 from urllib.parse import urlencode
 
+from sakaki_gm.local_net import NotLocalError, open_local
+
 
 class TableClientError(RuntimeError):
     pass
@@ -42,7 +44,7 @@ class TableClient:
             headers["Content-Type"] = "application/json; charset=utf-8"
         request = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(request, timeout=5) as response:
+            with open_local(request, timeout=5) as response:
                 raw = response.read().decode("utf-8")
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")
@@ -52,6 +54,8 @@ class TableClient:
             except json.JSONDecodeError:
                 message = detail or str(exc)
             raise TableClientError(message) from exc
+        except NotLocalError as exc:
+            raise TableClientError(str(exc)) from exc
         except urllib.error.URLError as exc:
             raise TableClientError(str(exc.reason or exc)) from exc
         try:

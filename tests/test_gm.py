@@ -601,6 +601,7 @@ def test_default_config_migrates_old_name_to_sakaki_gm(monkeypatch, tmp_path):
             "inspect_object",
             "inspect_location",
         ],
+        "thinking": "default",
     }
     assert json.loads(new_config.read_text(encoding="utf-8")) == loaded
     assert json.loads(old_config.read_text(encoding="utf-8")) == previous
@@ -1854,7 +1855,7 @@ def test_list_models_reads_openai_compatible_model_ids_and_authenticates():
         return Response()
 
     settings = {
-        "provider": "spacexai",
+        "provider": "openai_compatible",
         "base_url": "https://models.example/v1",
         "model": "",
         "api_key": "test-key",

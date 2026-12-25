@@ -6,7 +6,7 @@ import struct
 import time
 import zlib
 
-from sakaki_gm.llm_config import resolve_api_key
+from sakaki_gm.local_net import local_openai_client
 
 
 _LOOKUP_TOOL = [{
@@ -72,13 +72,7 @@ def _run_probe(capability: str, probe) -> dict:
 
 
 def _create_function(settings: dict):
-    from openai import OpenAI
-
-    client = OpenAI(
-        api_key=resolve_api_key(settings),
-        base_url=settings["base_url"],
-        timeout=90,
-    )
+    client = local_openai_client(settings, timeout=90)
 
     def create(**kwargs):
         return client.chat.completions.create(**kwargs)

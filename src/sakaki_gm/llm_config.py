@@ -10,11 +10,10 @@ LEGACY_CONFIG_PATH = Path.home() / ".config" / "pygm" / "config.json"
 CAMPAIGNS_DIR = Path.home() / ".local" / "share" / "sakaki-gm" / "campaigns"
 LEGACY_CAMPAIGNS_DIR = Path.home() / ".local" / "share" / "pygm" / "campaigns"
 
+DEFAULT_PROVIDER = "openai_compatible"
+
+# Local servers only. local_net.py refuses any address outside the network.
 PRESETS = {
-    "spacexai": {
-        "base_url": "https://api.x.ai/v1",
-        "model": "grok-4.7",
-    },
     "openai_compatible": {
         "base_url": "http://127.0.0.1:11434/v1",
         "model": "",
@@ -82,9 +81,9 @@ def _default_model_entry() -> dict:
         "id": DEFAULT_MODEL_ID,
         "label": "Default",
         "purpose": "",
-        "provider": "spacexai",
-        "base_url": PRESETS["spacexai"]["base_url"],
-        "model": PRESETS["spacexai"]["model"],
+        "provider": DEFAULT_PROVIDER,
+        "base_url": PRESETS[DEFAULT_PROVIDER]["base_url"],
+        "model": PRESETS[DEFAULT_PROVIDER]["model"],
         "api_key": "",
         "rag_mode": "tools",
         "enabled_ai_tools": list(AI_TOOL_NAMES),
@@ -138,7 +137,7 @@ def load_config(path=None) -> dict:
                 ]
             profiles = loaded.get("model_profiles")
             if isinstance(profiles, dict):
-                cfg["model_profiles"] = {
+                cfg["model_profiles"] = _local_profile_keys({
                     key: list(dict.fromkeys(
                         capability for capability in capabilities
                         if isinstance(capability, str)
@@ -147,7 +146,7 @@ def load_config(path=None) -> dict:
                     for key, capabilities in profiles.items()
                     if isinstance(key, str)
                     and isinstance(capabilities, list)
-                }
+                })
             ui = loaded.get("ui")
             if isinstance(ui, dict):
                 for key in cfg["ui"]:
@@ -215,11 +214,17 @@ def normalize_model_entry(value, *, fallback_index: int = 0) -> dict:
         str(raw.get("model") or "").strip() or f"Model {fallback_index + 1}"
     )
     entry["purpose"] = str(raw.get("purpose") or "").strip()
-    provider = str(raw.get("provider") or entry["provider"]).strip() or "spacexai"
-    entry["provider"] = provider
+    provider = str(raw.get("provider") or "").strip()
+    # A cloud provider saved by an earlier version keeps its address, which
+    # local_net refuses with a clear message. Without an address its key would
+    # go to the local default, so that key is dropped.
+    was_cloud = bool(provider) and provider not in PRESETS
+    entry["provider"] = DEFAULT_PROVIDER if was_cloud or not provider else provider
     entry["base_url"] = str(raw.get("base_url") or entry["base_url"]).strip()
     entry["model"] = str(raw.get("model") or "").strip()
     entry["api_key"] = str(raw.get("api_key") or "")
+    if was_cloud and not str(raw.get("base_url") or "").strip():
+        entry["api_key"] = ""
     rag_mode = raw.get("rag_mode", entry["rag_mode"])
     if not isinstance(rag_mode, str) or rag_mode not in RAG_MODES:
         rag_mode = "tools"
@@ -281,7 +286,7 @@ def model_settings_dict(entry: dict | None) -> dict:
     """Return the complete()/resolve_api_key settings shape for a model entry."""
     source = entry if isinstance(entry, dict) else _default_model_entry()
     return {
-        "provider": source.get("provider") or "spacexai",
+        "provider": source.get("provider") or DEFAULT_PROVIDER,
         "base_url": str(source.get("base_url") or ""),
         "model": str(source.get("model") or ""),
         "api_key": str(source.get("api_key") or ""),
@@ -298,21 +303,17 @@ def model_settings_dict(entry: dict | None) -> dict:
 
 
 def chat_extra_body(settings: dict | None) -> dict:
-    """OpenAI-compatible ``extra_body`` for thinking / reasoning flags.
+    """OpenAI-compatible ``extra_body`` for thinking / reasoning.
 
-    Qwen 3.x and similar local stacks honor ``enable_thinking`` and/or
-    ``chat_template_kwargs.enable_thinking``. Provider default omits both.
+    Ollama and LiteLLM both read ``reasoning_effort``. LiteLLM can refuse
+    unknown fields, so no other flag is sent. Provider default omits it.
     """
     mode = normalize_thinking_mode(
         (settings or {}).get("thinking") if isinstance(settings, dict) else None
     )
     if mode == "default":
         return {}
-    enabled = mode == "on"
-    return {
-        "enable_thinking": enabled,
-        "chat_template_kwargs": {"enable_thinking": enabled},
-    }
+    return {"reasoning_effort": "medium" if mode == "on" else "none"}
 
 
 def get_model(cfg: dict | None = None, model_id: str | None = None) -> dict:
@@ -528,6 +529,27 @@ def desk_mode(cfg: dict | None = None) -> str:
     return desk_mode_from_config(cfg)
 
 
+def _local_profile_keys(profiles: dict) -> dict:
+    """Move capability labels saved under a removed provider to the local one."""
+    result = {}
+    moved = {}
+    for key, capabilities in profiles.items():
+        try:
+            provider, base_url, model = json.loads(key)
+        except (TypeError, ValueError):
+            result[key] = capabilities
+            continue
+        if str(provider) in PRESETS:
+            result[key] = capabilities
+        else:
+            moved[model_profile_key({
+                "provider": DEFAULT_PROVIDER,
+                "base_url": base_url,
+                "model": model,
+            })] = capabilities
+    return {**moved, **result}
+
+
 def model_profile_key(settings: dict) -> str:
     """Return a stable key for capabilities assigned to a model endpoint."""
     return json.dumps(
@@ -565,15 +587,8 @@ def save_config(cfg: dict, path=None) -> None:
 
 
 def resolve_api_key(llm: dict) -> str:
-    key = str(llm.get("api_key") or "").strip()
-    if key:
-        return key
-    env = os.environ.get("XAI_API_KEY", "").strip()
-    if env:
-        return env
-    if llm.get("provider") == "openai_compatible":
-        return "local"
-    raise RuntimeError("Set XAI_API_KEY or enter an API key in Settings.")
+    """The saved key, or a placeholder for a server that needs none."""
+    return str(llm.get("api_key") or "").strip() or "local"
 
 
 def model_capabilities(settings: dict, profiles: dict | None = None) -> list[str]:
@@ -599,10 +614,9 @@ def resolve_ask_gm_mode(
 ) -> str:
     """Choose tools vs app-retrieved context from settings and capability labels.
 
-    Local OpenAI-compatible endpoints stay on app-retrieved context unless both
-    tool_use and structured_json are labeled for that model. SpaceXAI/Grok may
-    use tools when the user selected that mode and either has no profile yet or
-    has both required labels. Missing labels never invent capability.
+    Models stay on app-retrieved context unless both tool_use and
+    structured_json are labeled for that exact model. Missing labels never
+    invent capability.
 
     Muse assist mode and an empty enabled-tool list always force context (no
     model-initiated RAG tools).
@@ -619,17 +633,6 @@ def resolve_ask_gm_mode(
         return "context"
 
     caps = set(model_capabilities(settings, profiles))
-    provider = str(settings.get("provider") or "").strip().casefold()
-    required = {"tool_use", "structured_json"}
-
-    if provider == "openai_compatible":
-        # Weak/local default: app retrieves unless this exact model was labeled.
-        if required <= caps:
-            return "tools"
-        return "context"
-
-    # Strong providers (e.g. spacexai): honor tools when unlabeled (user choice)
-    # or when both tool labels are present; otherwise fall back to context.
-    if not caps or required <= caps:
+    if {"tool_use", "structured_json"} <= caps:
         return "tools"
     return "context"
