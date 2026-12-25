@@ -27,7 +27,7 @@ from sakaki_gm.table.rules import (
     effects,
     replay,
 )
-from sakaki_gm.table.store import Person, Scene
+from sakaki_gm.table.store import _TITLES, Person, Scene
 
 # Well under the gateway's 16,384 tokens, with room for the answer.
 PROMPT_TOKENS = 9000
@@ -657,6 +657,8 @@ def no_verdict(ruling: str) -> dict:
         "ruling": ruling, "possible": True, "reason": "none", "checks": [], "reaction": None,
         "reveals": [], "appears": [], "move": None, "potion": None,
         "spell": None, "rest": "", "yields": False,
+        # What the player is told about an attack that has no target.
+        "nobody_hit": "",
     }
 
 
@@ -707,6 +709,10 @@ def read_verdict(
             raise InvalidAnswer(f"{spell['caster']} can cast {spell['name']}, so it is possible.")
         elif verdict["reason"] == "missing item":
             _really_missing(_texts(raw).get("missing", ""), actor)
+        elif verdict["reason"] == "not possible here" and _surely_a_blow(scene, action):
+            _target, nobody_hit = _aim(scene, actor, action)
+            if nobody_hit:
+                return _hits_nobody(verdict, nobody_hit)
         return verdict
     verdict["reason"] = "none"
     # In a fight everybody uses their own turn.
@@ -726,8 +732,18 @@ def read_verdict(
     if trouble:
         return {**no_verdict(verdict["ruling"]), "possible": False, "reason": trouble}
 
+    spell = verdict["spell"]
+    if spell and not spell["targets"] and spells.harms(spell["name"]):
+        listed = raw["spell"].get("targets") if isinstance(raw.get("spell"), dict) else None
+        listed = [n for n in listed if isinstance(n, str)] if isinstance(listed, list) else []
+        target, verdict["nobody_hit"] = _aim(scene, scene.by_name(spell["caster"]), action, listed)
+        if target:
+            spell["targets"] = [target]
+        elif verdict["nobody_hit"]:
+            verdict["spell"] = None  # and its slot is kept
+
     checks = _entries(raw, "checks")
-    if verdict["spell"]:
+    if spell:
         # The spell's own rolls are the code's business.
         checks = [c for c in checks if c.get("kind") == "skill" and c.get("skill") != "Arcana"]
     if len(checks) > MAX_CHECKS:
@@ -740,6 +756,14 @@ def read_verdict(
     for check in checks:
         if check.get("kind") == "attack" or check.get("inflicts", "none") != "none":
             check["target"] = _standing(scene, check.get("target"), action)
+    aimless = [c for c in checks if c.get("kind") == "attack" and scene.by_name(c["target"]) is None]
+    if aimless and all(c in aimless for c in checks if c.get("kind") == "attack"):
+        target, verdict["nobody_hit"] = _aim(scene, actor, action)
+        if target:
+            for check in aimless:
+                check["target"] = target
+        elif verdict["nobody_hit"]:
+            checks = [c for c in checks if c not in aimless]
     attacks = [c for c in checks if c.get("kind") == "attack"]
     if attacks and "attack" not in involves:
         raise InvalidAnswer(
@@ -750,16 +774,16 @@ def read_verdict(
     appearing = _entries(raw, "appears")
     arriving = {item.get("character") for item in appearing if item.get("when") == "always"}
     for check in checks:
-        checked = _read_check(check, scene, arriving)
+        checked = _read_check(check, scene, arriving, action)
         if checked is None:
-            verdict.update(possible=False, reason=NOBODY_THERE, checks=[])
-            return verdict
+            verdict["nobody_hit"] = _nobody_hit(scene, scene.by_name(check["target"]))
+            continue
         if any(checked["id"] == other["id"] for other in verdict["checks"]):
             raise InvalidAnswer("Every check needs its own id.")
         if checked["character"] not in controls:
             # Whatever the referee thinks, nobody acts for someone else.
             verdict.update(
-                possible=False, reason="not their character", checks=[],
+                possible=False, reason="not their character", checks=[], nobody_hit="",
             )
             return verdict
         if checked["character"] not in acting:
@@ -818,10 +842,26 @@ def read_verdict(
     if scene.fight and ("travel" not in involves or aimed):
         verdict["move"] = None  # running up to somebody is not leaving
 
+    no_blow = "attack" in involves and not aimed and not verdict["spell"] and not wrestling
+    something_else = any(
+        verdict[key] for key in ("checks", "spell", "potion", "rest", "yields")
+    ) or bool(verdict["reveals"] and set(map(str, involves)) - {"attack"})
+    # Some referees see that nobody can be hit and leave the attack out.
+    left_out = (
+        bool(scene.fight) and {"attack", "other"}.issuperset(map(str, involves))
+        and not something_else and _surely_a_blow(scene, action)
+    )
+    if (no_blow or left_out) and not verdict["nobody_hit"]:
+        verdict["nobody_hit"] = _aim(scene, actor, action)[1]
+    if verdict["nobody_hit"]:
+        if scene.fight:
+            verdict["move"] = None  # whoever wants to strike is not leaving
+        if not something_else and not verdict["move"]:
+            return _hits_nobody(verdict, verdict["nobody_hit"])
     # A model that skips a step leaves the story to make it up, so insist.
-    if "attack" in involves and not aimed and not verdict["spell"] and not wrestling:
+    elif no_blow:
         raise InvalidAnswer('The action is an attack, so "checks" needs one of kind "attack".')
-    if "travel" in involves and not (place and clear(move)):
+    elif "travel" in involves and not (place and clear(move)):
         raise InvalidAnswer('The action is travel, so "move" needs the place they go to, '
                             'and "when" they get there.')
 
@@ -970,13 +1010,99 @@ _THROW = re.compile(
     r"\b(?:throw|hurl|toss|fling)\b(?! (?:my|him|her|them)self\b).*\bat\b", re.IGNORECASE)
 
 
+_CORPSE = re.compile(r"\b(?:dead|corpse|body)\b", re.IGNORECASE)
+
+# What follows a blow or a spell: "stab the rope", "fire bolt at the lamp".
+_AIMED_AT = re.compile(
+    rf"(?:{_BLOW.pattern}|\b(?:at|on|into|against|down)\b)"
+    r"(.*?)(?=[,.;:!?]|\b(?:at|on|into|against|down|and|with|then|using|from|as|while|before|until|"
+    r"to|in|for)\b|$)", re.IGNORECASE)
+# Words there that name nothing by themselves, and words for any enemy or for the blow.
+_FILLING = frozenset("""
+    again now back hard once twice more first next last other others one all both him her it them
+    out up over through around away nearest closest weakest strongest is still standing
+""".split())
+_ANYBODY = frozenset("""
+    enemy enemies foe foes monster monsters creature creatures attacker attackers opponent
+    opponents whoever whomever anyone anybody someone somebody everyone everybody
+    attack blow shot strike punch kick weapon weapons blade sword axe bow arrow bolt fist fists
+""".split())
+
+
+def _aim(scene: Scene, actor: Person, action: str, listed: list[str] = ()) -> tuple[str, str]:
+    """For an attack without a target: whom it can only mean, or what to tell the player.
+
+    Both are empty when the referee should look again, because the action names
+    somebody who stands there, or something that is no person, such as a door.
+    """
+    said = set(_words(action))
+
+    def named(person: Person) -> bool:
+        words = {w for w in _words(person.name) if not w.isdigit()} - _TITLES
+        return bool(words & said) or (person.name in listed and not person.party)
+
+    around = [p for p in scene.visible if p is not actor]
+    if any(named(p) and not p.down for p in around):
+        return "", ""
+    fallen = next((p for p in around if named(p) and not p.party), None)
+    if fallen is not None:
+        if _CORPSE.search(action) and not scene.fight:
+            return "", ""
+        return "", _nobody_hit(scene, fallen)
+    known = _ANYBODY.union(*(_words(weapon) for weapon in actor.weapons))
+    for found in _AIMED_AT.finditer(action):
+        words = [w for w in _words(found[1]) if w not in _FILLING and not w.endswith("ly")]
+        if words and not known.intersection(words):
+            return "", ""
+    enemies = [p for p in around if p.hostile and not p.down]
+    if len(enemies) == 1:
+        return enemies[0].name, ""
+    return "", _nobody_hit(scene) if enemies else ""
+
+
+def _surely_a_blow(scene: Scene, action: str) -> bool:
+    """Whether the player's own words are an attack, whatever the referee made of it."""
+    return "?" not in action and _is_done(_BLOW.search(action), action) and (
+        "attack" in _words(action) or any(
+            p.down and not p.party
+            and re.search(rf"\b{re.escape(p.name)}\b(?!['\u2019]s)", action, re.IGNORECASE)
+            for p in scene.visible
+        )
+    )
+
+
+def _nobody_hit(scene: Scene, target: Person | None = None) -> str:
+    """Why an attack hits nobody. It names only people the players can see."""
+    others = [p for p in scene.visible if not p.party and not p.down]
+    enemies = [p.name for p in others if p.hostile]
+    if target is not None and target.visible and target.down:
+        text = f"{target.name} is already down."
+    elif others:
+        text = "Nobody was hit: say who you attack."
+    else:
+        text = "Nobody was hit: there is nobody like that within reach."
+    if enemies:
+        return f"{text} Still standing: {', '.join(enemies)}."
+    return f"{text} In view: {', '.join(p.name for p in others)}." if others else text
+
+
+def _hits_nobody(verdict: dict, text: str) -> dict:
+    """Nothing but an attack without a target. The engine tells the player and stops."""
+    return {
+        **no_verdict(verdict["ruling"]), "possible": False, "reason": NOBODY_THERE,
+        "nobody_hit": text,
+    }
+
+
 def _standing(scene: Scene, name: str | None, action: str) -> str | None:
     """The goblin who still stands, when the referee names the dead one."""
     person = scene.by_name(name)
-    if person is None or person.party or not person.down or re.search(
-        r"\b(?:dead|corpse|body)\b", action, re.IGNORECASE
-    ):
+    if person is None or person.party or not person.down or _CORPSE.search(action):
         return name
+    if person.name != person.sheet_name and re.search(
+        rf"\b{re.escape(person.name)}\b", action, re.IGNORECASE
+    ):
+        return name  # the player means "Goblin 2" and no other goblin
     return next((
         p.name for p in scene.visible
         if p.hostile and not p.down and p.sheet_name.casefold() == person.sheet_name.casefold()
@@ -1002,8 +1128,8 @@ def _no_blow(check: dict, person: Person, action: str) -> dict:
     }
 
 
-def _read_check(check: dict, scene: Scene, arriving: set) -> dict | None:
-    """One checked check, or None for an attack on someone who is not in view."""
+def _read_check(check: dict, scene: Scene, arriving: set, action: str) -> dict | None:
+    """One checked check, or None for an attack on someone who is down or not in view."""
     person = scene.by_name(check.get("character"))
     if person is None or not person.party:
         raise InvalidAnswer("Checks are for the party. Use reaction for an enemy.")
@@ -1032,7 +1158,7 @@ def _read_check(check: dict, scene: Scene, arriving: set) -> dict | None:
                 + (", ".join(p.name for p in scene.visible if p is not person) or "nobody is here")
                 + "."
             )
-        if scene.fight and target.down and not target.party:
+        if target.down and not target.party and (scene.fight or not _CORPSE.search(action)):
             return None  # a slip that must not cost the turn
         if result["weapon"] != UNARMED and result["weapon"] not in person.weapons:
             raise InvalidAnswer(
@@ -1206,6 +1332,7 @@ _EVENTS = {
     "yield": lambda roll: f"{roll['character']} surrenders.",
     "initiative": lambda roll: "A fight breaks out.",
     "fight over": lambda roll: "The fight is over.",
+    "no target": lambda roll: f"{roll['character']} attacks nobody. No blow is struck or missed.",
     "held": lambda roll: f"{roll['character']} is held fast and cannot leave.",
     "over": lambda roll: (
         f"{roll['character']} gets back up." if roll["name"] == "prone"

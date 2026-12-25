@@ -449,7 +449,7 @@ def set_scene(db, data):
         raise Refused("The party is always here.")
     if where == "away":
         store.set_absent(db, person.id)
-        store.set_home(db, person.id, "")  # or the party would meet them here again
+        store.set_home(db, person.id, "")  # nowhere, or the party would meet them here again
     else:
         _drop_old_fight(db)
         store.set_present(db, person.id, visible=where == "visible")
@@ -762,7 +762,7 @@ def add_people(db, data):
         ids.append(_make(db, name, sheet, role, weapons=weapons, text=text))
         if where != "away" and not _person(db, ids[-1]).party:
             store.set_present(db, ids[-1], visible=where == "visible")
-        elif where == "away":
+        elif where == "away" and home:
             store.set_home(db, ids[-1], home, hidden=lurks)
     return {"ids": ids}
 
@@ -799,7 +799,7 @@ def edit_person(db, data):
     if role is not None:
         _drop_old_fight(db)  # they may become an enemy
     update_character(db, person.id, name, sheet, role)
-    if "place" in data or "lurks" in data:
+    if (place, lurks) != (person.place, person.lurks):
         store.set_home(db, person.id, place, hidden=lurks)
     if "text" in data:
         store.set_public_text(db, "character", person.id, text)

@@ -136,6 +136,9 @@ class TurnEngine:
                     prompts.referee_schema(scene, mine),
                     lambda raw: prompts.read_verdict(raw, scene, actor, mine, action),
                 ).value
+                if verdict["nobody_hit"] and not verdict["possible"]:
+                    # Nothing happened, so there is no story, and it is still their turn.
+                    raise TurnRefused(verdict["nobody_hit"])
                 if scene.fight or _strikes(verdict, scene):
                     # Enemies have turns of their own in a fight.
                     verdict["reaction"] = None
@@ -338,7 +341,7 @@ class TurnEngine:
             for name in notes["left"]:
                 person_id = ids.get(name) or scene.by_name(name).id
                 db.execute("DELETE FROM table_scene WHERE character_id=?", (person_id,))
-                db.execute("DELETE FROM table_homes WHERE character_id=?", (person_id,))
+                store.put_home(db, person_id, "")
             for fact in outcome["facts"]:
                 db.execute(
                     "UPDATE table_facts SET revealed_turn=? WHERE id=?",

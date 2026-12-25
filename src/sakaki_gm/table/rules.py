@@ -894,6 +894,8 @@ def resolve(scene: Scene, actor: Person, verdict: dict, rng: random.Random, then
     if verdict.get("spell"):
         run.cast(verdict["spell"])
     results = {check["id"]: roll(check) for check in verdict["checks"]}
+    if verdict.get("nobody_hit"):
+        run.add(actor, "no target", name=verdict["nobody_hit"])
 
     def earned(item: dict) -> bool:
         if item["when"] == "always":
@@ -1049,7 +1051,7 @@ def dice_line(roll: dict) -> str:
     if roll["kind"] == "initiative":
         others = ", ".join(f"{name} {total}" for name, total in roll["totals"].items())
         return f"Initiative: {who} {roll['label']}, then {others}"
-    if roll["kind"] in ("over", "held", "yield"):
+    if roll["kind"] in ("over", "held", "yield", "no target"):
         return f"{who}: {roll['label']}"
     on = f" on {roll['target']}" if roll["kind"] != "attack" and roll["target"] else ""
     text = f"{who}: {roll['label']}{on} — {_shown(roll)}"

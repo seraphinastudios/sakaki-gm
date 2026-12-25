@@ -805,6 +805,30 @@ def test_whoever_went_away_is_not_met_again(tmp_path):
     assert not store.load_scene(db).by_id(ids.odile).here
 
 
+def test_whoever_went_away_is_not_met_where_the_desk_recorded_them(tmp_path):
+    from sakaki_gm.object_graph_db import create_object, create_object_link
+
+    back = [{"character": "Odile", "when": "always", "check": "none"}]
+    script = Script([verdict(), go("The mill"), go("The inn"), verdict(appears=back)])
+    game, db, ids, _seen = table(tmp_path, script)
+    odile = db.execute("SELECT object_id FROM characters WHERE id=?", (ids.odile,)).fetchone()
+    create_object_link(
+        db, "located_at", odile["object_id"], create_object(db, "inn", "The inn", "location"))
+    for action in ("I wait.", "We go to the mill.", "We go to the inn."):
+        script.notes = {"event": "", "left": ["Odile"] if action == "I wait." else []}
+        game.take_turn(ids.tess, {ids.tess}, action)
+    assert not store.load_scene(db).by_id(ids.odile).here
+    # The story may bring her back, and undo takes that back.
+    game.take_turn(ids.tess, {ids.tess}, "I call for Odile.")
+    assert store.load_scene(db).by_id(ids.odile).visible
+    game.undo()
+    assert not store.load_scene(db).by_id(ids.odile).here
+    for _ in range(3):
+        game.undo()
+    odile = store.load_scene(db).by_id(ids.odile)
+    assert odile.visible and odile.place == "The inn"
+
+
 @pytest.mark.parametrize("place, home, met", [
     ("old mill", "The old mill", True), ("mill", "The old mill", True),
     ("inside the old mill", "The old mill", True), ("Inside the mill", "The old mill", True),
