@@ -665,10 +665,12 @@ class Studio:
         self.auto_trouble = ""
         self._closed = False
         table.watch(_waker(self))
+        table.at_stop(self.close)
         if thread:
             threading.Thread(target=self._run, name="table-pictures", daemon=True).start()
 
     def close(self) -> None:
+        """End the thread soon. A picture that is being drawn is still kept."""
         with self._wake:
             self._closed = True
             self._wake.notify_all()
@@ -774,6 +776,8 @@ class Studio:
         if not self._between_turns() or now < self._next_request:
             return
         with self._wake:
+            if self._closed:
+                return
             wanted = any(j.state == "waiting" for j in self._jobs)
         look = self._look or (self._auto is not None and now >= self._auto.due)
         if not wanted and not (look and self.gateway.ready):
@@ -788,7 +792,12 @@ class Studio:
         if job:
             self._draw_job(job)
         else:
-            self._draw_new_place(now)
+            before = self.auto_trouble
+            try:
+                self._draw_new_place(now)
+            finally:
+                if self.auto_trouble != before:
+                    self.changed(shown=False)
 
     def _draw(self, thing: Thing, *, model: str, size: str, source: str,
               words: str = "", secrets: bool = False) -> None:
@@ -869,11 +878,9 @@ class Studio:
                 self._auto.due = self.clock() + AUTO_WAITS[self._auto.tries]
                 self._auto.tries += 1
                 self.auto_trouble = f"{exc} The table tries again by itself."
-            self.changed(shown=False)
         except Exception:
             self.auto_trouble = self._gave_up[key] = "Something went wrong while drawing."
             self._auto = None
-            self.changed(shown=False)
             raise
 
 

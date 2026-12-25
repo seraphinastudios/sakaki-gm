@@ -75,6 +75,9 @@ class FakeTable:
     def publish(self, kind, data=None, to="all"):
         self.events.append((kind, to))
 
+    def at_stop(self, work):
+        self.stopping = work
+
     def watch(self, watcher):
         self.watchers.append(watcher)
 
@@ -420,6 +423,13 @@ def test_a_waiting_story_goes_first_even_when_paused(play):
     assert len(play.gateway.asked) == 1
 
 
+def test_nothing_is_drawn_after_the_table_stops(play):
+    play.post(object="scene")
+    play.table.stopping()
+    play.step()
+    assert play.gateway.asked == []
+
+
 def test_requests_keep_their_distance_and_never_repeat_by_themselves(play):
     quiet(play)
     play.gateway.status = 503
@@ -534,7 +544,9 @@ def test_each_given_up_place_keeps_its_own_reason(play):
     play.step()
     assert "tries again by itself" in play.get()["trouble"]
     play.table.move_to("The inn")
+    play.table.events.clear()
     play.step()
+    assert play.table.events == [("picture", "gm")]  # so that the page loads it again
     assert play.get()["trouble"] == final and len(play.gateway.asked) == 2
 
 
@@ -822,3 +834,9 @@ def test_through_the_real_server(tmp_path, gateway):
         server.shutdown()
         server.server_close()
         table.stop()
+    for _ in range(100):
+        if not any(t.name == "table-pictures" for t in threading.enumerate()):
+            break
+        time.sleep(0.02)
+    else:
+        raise AssertionError("The drawing thread outlives its table")
