@@ -29,28 +29,13 @@ import weakref
 import zlib
 from collections import deque
 from contextlib import closing
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from sakaki_gm.gm import world_value
 from sakaki_gm.local_net import NotLocalError, open_local
 from sakaki_gm.table import store
-
-try:
-    from sakaki_gm.table.server import Refused, Reply
-except ImportError:  # until the server part has landed
-
-    class Refused(Exception):
-        def __init__(self, text: str, status: int = 400):
-            super().__init__(text)
-            self.status = status
-
-    @dataclass
-    class Reply:
-        status: int = 200
-        body: bytes = b""
-        content_type: str = "application/json"
-        headers: dict = field(default_factory=dict)
+from sakaki_gm.table.server import Refused, Reply
 
 log = logging.getLogger(__name__)
 
