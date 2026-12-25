@@ -75,6 +75,9 @@ class FakeTable:
     def publish(self, kind, data=None, to="all"):
         self.events.append((kind, to))
 
+    def at_stop(self, work):
+        self.stopping = work
+
     def watch(self, watcher):
         self.watchers.append(watcher)
 
@@ -355,6 +358,20 @@ def test_a_name_is_not_painted_on_a_portrait(play):
     assert "Odile" not in prompt and "this person keeps the inn." in prompt
 
 
+@pytest.mark.parametrize("name, public, kept", [
+    ("Goblin", "Goblin with a torn ear.", "This is a goblin.\nGoblin with a torn ear."),
+    ("Skeleton Archer", "Skeleton in rusty mail.", "This is a skeleton archer.\nSkeleton in"),
+])
+def test_a_creature_is_still_drawn_as_one(play, name, public, kept):
+    quiet(play)
+    with play.db:
+        play.db.execute("UPDATE characters SET name=? WHERE id=?", (name, play.ids.odile))
+    store.set_public_text(play.db, "character", play.ids.odile, public)
+    play.post(object=f"character:{play.ids.odile}")
+    play.step()
+    assert kept in play.gateway.asked[0]["prompt"]
+
+
 def told(play, story, move_to=""):
     with play.db:
         play.db.execute(
@@ -404,6 +421,13 @@ def test_a_waiting_story_goes_first_even_when_paused(play):
         play.db.execute("DELETE FROM table_turns")
     play.step()
     assert len(play.gateway.asked) == 1
+
+
+def test_nothing_is_drawn_after_the_table_stops(play):
+    play.post(object="scene")
+    play.table.stopping()
+    play.step()
+    assert play.gateway.asked == []
 
 
 def test_requests_keep_their_distance_and_never_repeat_by_themselves(play):
@@ -498,6 +522,34 @@ def test_a_removed_place_picture_does_not_come_back(play):
     assert pictures.for_state(play.table)["scene"] is None
 
 
+def test_a_refused_automatic_picture_comes_later_by_itself(play):
+    play.gateway.status = 503
+    play.step()
+    assert "tries again by itself" in play.get()["trouble"]
+    play.gateway.status = 200
+    play.step(pictures.AUTO_WAITS[0] - 5)
+    assert len(play.gateway.asked) == 1
+    play.step(6)
+    assert len(play.gateway.asked) == 2
+    assert pictures.for_state(play.table)["scene"] and play.get()["trouble"] == ""
+
+
+def test_each_given_up_place_keeps_its_own_reason(play):
+    play.gateway.status, play.gateway.error = 400, "bad size"
+    play.step()
+    final = play.get()["trouble"]
+    assert "bad size. Ask for it yourself" in final
+    play.gateway.status = 503
+    play.table.move_to("The old mill")
+    play.step()
+    assert "tries again by itself" in play.get()["trouble"]
+    play.table.move_to("The inn")
+    play.table.events.clear()
+    play.step()
+    assert play.table.events == [("picture", "gm")]  # so that the page loads it again
+    assert play.get()["trouble"] == final and len(play.gateway.asked) == 2
+
+
 def test_the_background_picture_waits_longer_each_time_then_gives_up(play):
     play.gateway.status = 503
     play.step()
@@ -508,7 +560,7 @@ def test_the_background_picture_waits_longer_each_time_then_gives_up(play):
     assert len(play.gateway.asked) == 1 + len(pictures.AUTO_WAITS)
     play.step(50_000)
     assert len(play.gateway.asked) == 1 + len(pictures.AUTO_WAITS)
-    assert "Try again later" in play.get()["trouble"]
+    assert "Ask for it yourself" in play.get()["trouble"]
 
 
 def test_an_answer_that_breaks_off_is_tried_again_later(play, monkeypatch):
@@ -782,3 +834,9 @@ def test_through_the_real_server(tmp_path, gateway):
         server.shutdown()
         server.server_close()
         table.stop()
+    for _ in range(100):
+        if not any(t.name == "table-pictures" for t in threading.enumerate()):
+            break
+        time.sleep(0.02)
+    else:
+        raise AssertionError("The drawing thread outlives its table")

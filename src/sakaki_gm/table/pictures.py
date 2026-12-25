@@ -86,6 +86,19 @@ _SEXUAL = re.compile(
 _LOOKS = ("race", "class", "char_class", "gender", "sex", "age", "appearance")
 
 
+# A name with one of these says what somebody is, so it stays in the description.
+_CREATURES = frozenset(
+    "aboleth ankheg banshee basilisk bat bear beholder boar bugbear bullywug centaur "
+    "chimera cockatrice crab crocodile cultist cyclops demon devil dog dragon drake drow "
+    "dryad duergar dwarf eagle elemental elf ettin gargoyle ghast ghost ghoul giant gnoll "
+    "gnome goat goblin golem griffon hag halfling harpy hobgoblin horse hound hydra imp "
+    "kobold lich lizardfolk manticore medusa mephit merfolk mimic minotaur mummy naga "
+    "nymph ogre ooze orc owlbear pixie quasit rat raven roper sahuagin satyr scorpion "
+    "shadow skeleton snake specter spider sprite stirge tiefling toad treant troll "
+    "unicorn vampire wasp werewolf wight wolf worg wraith wyvern zombie".split()
+)
+
+
 class Busy(Exception):
     """The campaign file could not be read just now. Nothing was asked for yet."""
 
@@ -94,7 +107,7 @@ class CannotDraw(RuntimeError):
     """No picture this time. The text is for the GM page and holds no secrets."""
 
     def __init__(self, text: str, *, later: bool = False):
-        super().__init__(text)
+        super().__init__(text if text.endswith(".") else text + ".")
         self.later = later
 
 
@@ -470,8 +483,15 @@ def _arrival(db, place: Thing) -> str:
     return ""
 
 
+def _creature(person: store.Person) -> bool:
+    """By the name alone. Going by "enemy" would give away who is one in secret."""
+    return any(word in _CREATURES for word in re.findall(r"[a-z]+", person.sheet_name.casefold()))
+
+
 def _without_name(text: str, person: store.Person) -> str:
     """The model would paint a name across the picture as a title."""
+    if _creature(person):
+        return text
     first = person.sheet_name.split()[:1]
     # Words such as "old" or "captain" may well describe somebody.
     first = [w for w in first if len(w) > 2 and w.casefold() not in store._TITLES]
@@ -512,6 +532,8 @@ def describe(db, thing: Thing, *, style: str, words: str = "", secrets: bool = F
             raise CannotDraw("This character no longer exists.")
         lines.append("A portrait of one person in a fantasy world, from the waist up, "
                      "in front of a plain, softly blurred background.")
+        if _creature(person):
+            lines.append(f"This is a {person.sheet_name.casefold()}.")
         about = len(lines)
         if person.player or secrets:
             looks = [str(person.data[k]) for k in _LOOKS if person.data.get(k)]
@@ -594,7 +616,7 @@ def _refusal(error: urllib.error.HTTPError) -> CannotDraw:
     if error.code in (401, 403):
         return CannotDraw("The picture server refused the key.")
     if error.code in (429, 500, 502, 503, 504):
-        return CannotDraw("No machine can draw right now. Try again later.", later=True)
+        return CannotDraw("No machine can draw right now.", later=True)
     try:
         reason = json.loads(error.read(10_000))["error"]["message"]
     except (OSError, ValueError, LookupError, TypeError, http.client.HTTPException):
@@ -637,16 +659,18 @@ class Studio:
         self._jobs: deque[Job] = deque()
         self._last_job = 0
         self._auto: Auto | None = None
-        self._gave_up: set[str] = set()
+        self._gave_up: dict[str, str] = {}  # why, for each place
         self._next_request = 0.0
         self._look = True
         self.auto_trouble = ""
         self._closed = False
         table.watch(_waker(self))
+        table.at_stop(self.close)
         if thread:
             threading.Thread(target=self._run, name="table-pictures", daemon=True).start()
 
     def close(self) -> None:
+        """End the thread soon. A picture that is being drawn is still kept."""
         with self._wake:
             self._closed = True
             self._wake.notify_all()
@@ -752,6 +776,8 @@ class Studio:
         if not self._between_turns() or now < self._next_request:
             return
         with self._wake:
+            if self._closed:
+                return
             wanted = any(j.state == "waiting" for j in self._jobs)
         look = self._look or (self._auto is not None and now >= self._auto.due)
         if not wanted and not (look and self.gateway.ready):
@@ -766,7 +792,12 @@ class Studio:
         if job:
             self._draw_job(job)
         else:
-            self._draw_new_place(now)
+            before = self.auto_trouble
+            try:
+                self._draw_new_place(now)
+            finally:
+                if self.auto_trouble != before:
+                    self.changed(shown=False)
 
     def _draw(self, thing: Thing, *, model: str, size: str, source: str,
               words: str = "", secrets: bool = False) -> None:
@@ -797,14 +828,15 @@ class Studio:
         except Busy:
             job.state = "waiting"
         except CannotDraw as exc:
-            job.state, job.text = "failed", str(exc)
+            job.state = "failed"
+            job.text = str(exc) + (" Try again later." if exc.later else "")
         except Exception:
             job.state, job.text = "failed", "Something went wrong while drawing."
             log.exception("Pictures: drawing failed")
         else:
             with self._wake:
                 self._jobs.remove(job)
-            self._gave_up.discard(job.thing.object)
+            self._gave_up.pop(job.thing.object, None)
             self.look_again()
         self.changed(shown=False)
 
@@ -825,7 +857,7 @@ class Studio:
             self._auto, self.auto_trouble = None, ""
             return
         if key in self._gave_up:
-            self._auto = None
+            self._auto, self.auto_trouble = None, self._gave_up[key]
             return
         if self._auto is None or self._auto.object != key:
             self._auto, self.auto_trouble = Auto(key), ""
@@ -838,18 +870,17 @@ class Studio:
         except Busy:
             pass  # it is still due
         except CannotDraw as exc:
-            self.auto_trouble = str(exc)
             if not exc.later or self._auto.tries >= len(AUTO_WAITS):
-                self._gave_up.add(key)
+                self.auto_trouble = f"{exc} Ask for it yourself when you want it."
+                self._gave_up[key] = self.auto_trouble
                 self._auto = None
             else:
                 self._auto.due = self.clock() + AUTO_WAITS[self._auto.tries]
                 self._auto.tries += 1
-            self.changed(shown=False)
+                self.auto_trouble = f"{exc} The table tries again by itself."
         except Exception:
-            self._gave_up.add(key)
-            self._auto, self.auto_trouble = None, "Something went wrong while drawing."
-            self.changed(shown=False)
+            self.auto_trouble = self._gave_up[key] = "Something went wrong while drawing."
+            self._auto = None
             raise
 
 
