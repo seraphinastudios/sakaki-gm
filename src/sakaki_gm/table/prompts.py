@@ -495,7 +495,7 @@ def _safe_place(place: str, scene: Scene, action: str) -> str:
 
     # The longest piece without a gap reads as a name; the rest would not.
     best = max(map(tidy, place.split("\n")), key=lambda words: len(_words(" ".join(words))))
-    return " ".join(best)[:60].strip()
+    return " ".join(best)[:60].strip(" -\u2013\u2014'\u2019\"/&")
 
 
 def _move_condition(move: dict, checks: list[dict], involves: list) -> dict:
@@ -510,7 +510,8 @@ def _move_condition(move: dict, checks: list[dict], involves: list) -> dict:
     looking = [] if "search" in involves else ["Perception", "Investigation", "Insight"]
     hurdles = [
         check["id"] for check in checks
-        if check["kind"] != "attack" and check["skill"] not in looking
+        if check["kind"] != "attack"
+        and not (check["kind"] == "skill" and check["skill"] in looking)
     ]
     fights = [check["id"] for check in checks if check["kind"] == "attack"]
     if move.get("check") in hurdles + fights:

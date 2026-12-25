@@ -46,7 +46,11 @@ class ChangedSinceTurn(RuntimeError):
 
 @dataclass
 class Turn:
-    """A played turn. ``outcome`` and ``verdict`` hold secrets: for the GM only."""
+    """A played turn. ``outcome`` and ``verdict`` hold secrets: for the GM only.
+
+    ``outcome`` calls people what the players call them. ``verdict`` keeps the
+    referee's own names, so "Goblin 2" there can be "Goblin" in the outcome.
+    """
 
     id: int
     story: str

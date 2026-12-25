@@ -144,6 +144,9 @@ def add_fact(db, text: str, *, needs_roll: bool = False) -> int:
 
 def set_present(db, character_id: int, *, visible: bool = True) -> None:
     with db:
+        # Whoever is in view keeps their name, also after a rename.
+        for person in load_scene(db).visible:
+            keep_label(db, person.id, person.name)
         put_on_scene(db, character_id, visible)
         person = load_scene(db).by_id(character_id)
         if visible and person is not None:
@@ -164,11 +167,22 @@ def keep_label(db, character_id: int, label: str) -> None:
     """Remember what the players call someone, so that numbers never move."""
     row = db.execute("SELECT name FROM characters WHERE id=?", (character_id,)).fetchone()
     # Not after a rename: the old label would hide the new name.
-    if row and re.fullmatch(re.escape(row["name"]) + r"( \d+)?", label):
-        db.execute(
-            "INSERT OR REPLACE INTO table_labels (character_id, name, label) VALUES (?, ?, ?)",
-            (character_id, row["name"], label),
-        )
+    if not row or not re.fullmatch(re.escape(row["name"]) + r"( \d+)?", label):
+        return
+    db.execute(
+        "INSERT OR REPLACE INTO table_labels (character_id, name, label) VALUES (?, ?, ?)",
+        (character_id, row["name"], label),
+    )
+    # The GM may have shown somebody else under this name while the turn waited.
+    # The players just read it in the story, so the other one gets a new number.
+    labels = db.execute("SELECT character_id, name, label FROM table_labels").fetchall()
+    taken = {other["label"].casefold() for other in labels}
+    for other in labels:
+        if other["character_id"] != character_id and other["label"].casefold() == label.casefold():
+            db.execute(
+                "UPDATE table_labels SET label=? WHERE character_id=?",
+                (free_name(other["name"], taken), other["character_id"]),
+            )
 
 
 def release_labels(db) -> None:
