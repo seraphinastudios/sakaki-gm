@@ -13,9 +13,11 @@ const EDITED = {
   quests: "quests", world: "the world or the place", objects: "places and items",
   object_links: "places and items", table_facts: "secrets", table_public: "public texts",
   table_scene: "who is present", table_turns: "the story or whispers",
+  table_state: "conditions and spell slots", table_fight: "the fight",
   table_whispers: "the story or whispers",
   character_skills: "skills",
 };
+const SLOW = 300; // milliseconds after which a change says that it waits
 const STILL_WAITING = "The last change still waits for the turn to end.";
 const WHERE = { visible: "In view", hidden: "Hidden here", away: "Somewhere else" };
 
@@ -65,17 +67,21 @@ async function load() {
   if (loading) { again = true; return; }
   loading = true;
   const asked = secrets;
+  let back = false;
   try {
     const [newest, list] = await Promise.all([get("state", `?secrets=${asked ? 1 : 0}`), get("seats")]);
     if (asked === secrets) {
       state = newest;
       seats = list.seats || [];
       live = state.live;
+      // A new link was opened in another tab: this one hears the table again, too.
+      if (locked && stream && stream.readyState === EventSource.CLOSED) back = true;
       locked = false;
       if (!PLAYING.includes(state.status)) paused = state.status === "paused";
       if (state.paused !== undefined) paused = state.paused;
       if ($("notice").dataset.passing) notice("");
       draw();
+      refreshPictures();
     } else again = true;
   } catch (error) {
     locked = error.status === 401;
@@ -85,6 +91,7 @@ async function load() {
   const waiting = held;
   held = [];
   for (const [id, act] of waiting) if (!state || id > state.seq) act();
+  if (back) listen();
   if (again) { again = false; load(); }
 }
 
@@ -116,6 +123,7 @@ function listen() {
     if (status === "thinking" && state.secret) state.secret.trouble = "";
     drawStatus();
     drawControls();
+    drawFight();
     drawTools();
   });
   on("action", ({ who, text }) => { live = { who, text, dice: [], story: "" }; drawLive(); });
@@ -123,8 +131,8 @@ function listen() {
   on("story", ({ text }) => { ensureLive().story += text; drawLive(); });
   on("withdrawn", () => { if (live) { live.story = ""; drawLive(); } });
   on("told", ({ text }) => { ensureLive().story = text; drawLive(); $("spoken").textContent = text; });
-  on("changed", () => { load(); refreshPictures(); });
-  on("picture", () => { load(); refreshPictures(); });
+  on("changed", load);
+  on("picture", load);
   on("seat", load);
   if (!secrets) return;
   on("gm", (data) => {
@@ -182,7 +190,7 @@ function refocus(key, box = document.querySelector("main")) {
   const about = key.slice(key.indexOf("|"));
   const buttons = [...box.querySelectorAll("[data-key]")].filter((b) => !b.disabled && b.offsetParent);
   const next = buttons.find((b) => b.dataset.key === key)
-    || buttons.find((b) => b.dataset.key.endsWith(about))
+    || (about.length > 1 && buttons.find((b) => b.dataset.key.endsWith(about)))
     || $(`${view}-title`);
   next.focus({ preventScroll: next.dataset.key === key });
 }
@@ -287,13 +295,14 @@ function form({ title, text = "", fields = [], button: label = "Save", danger = 
         if (waits) throw new Error(STILL_WAITING);
         notice("");
         $("submit").disabled = true;
-        if (state && PLAYING.includes(state.status)) {
-          $("submit").textContent = "Waits for the turn…";
+        const slow = setTimeout(() => {
+          if (closing !== finish) return;
+          $("submit").textContent = "Waits for the table…";
           $("cancel").textContent = "Close, it still happens";
-        }
+        }, SLOW);
         waits = true;
         let answer;
-        try { answer = await post(send, body); } finally { waits = false; }
+        try { answer = await post(send, body); } finally { waits = false; clearTimeout(slow); }
         finish(answer);
         load();
       } catch (error) {
@@ -327,8 +336,9 @@ async function run(work) {
 const change = (path, body) => run(async () => {
   if (waits) throw new Error(STILL_WAITING);
   waits = true;
-  if (PLAYING.includes(state.status)) notice("This happens as soon as the turn is over.", true);
-  try { await post(path, body); } finally { waits = false; }
+  const slow = setTimeout(() =>
+    notice("This happens as soon as the table is free.", true), SLOW);
+  try { await post(path, body); } finally { waits = false; clearTimeout(slow); }
 });
 
 // --- running the table ---------------------------------------------------------------------
@@ -378,6 +388,23 @@ function drawControls() {
       "The dice stay. The story is replaced by a new one.", "Tell it again", "retell"),
       "", { disabled: playing || !state.can_undo }),
   );
+}
+
+/* Whose turn it is in a fight, and the two ways to help it along. */
+function drawFight() {
+  const { fight, status, pending } = state;
+  const busy = { disabled: PLAYING.includes(status) || Boolean(pending) };
+  const now = fight && fight.order.find((person) => person.now);
+  put("fight", fight && group(`Fight, round ${fight.round}`,
+    el("ol", { class: "order" }, fight.order.map((person) =>
+      el("li", { "aria-current": person.now ? "true" : undefined }, person.name))),
+    row(
+      now && button("Skip", () => sure(`Skip ${now.name}?`,
+        `${now.name} does nothing this round, and the fight goes on. For a player who is away.`,
+        "Skip", "fight/skip", {}), now.name, busy),
+      button("End fight", () => sure("End the fight?",
+        "The turn order is gone and nobody strikes any more. Wounds stay. For when they flee, "
+        + "give up or talk.", "End the fight", "fight/end", {}), "", busy))));
 }
 
 // --- the story ---------------------------------------------------------------------------------
@@ -435,6 +462,16 @@ const hurt = (person) => form({
     : { character: person.id, change: how === "-" ? -amount : amount }),
 });
 
+const afflict = (person, now) => form({
+  title: `Conditions of ${person.name}`, send: "conditions", button: "Change",
+  text: "What you set here lasts until you, a spell or the rules end it.",
+  fields: [{ name: "names", label: "Conditions", type: "checks", value: now,
+    options: state.conditions.map((name) => [name, name]) }],
+  shape: ({ names }) => ({ character: person.id,
+    on: names.filter((name) => !now.includes(name)),
+    off: now.filter((name) => !names.includes(name)) }),
+});
+
 const known = (kind, ref, name, text) => form({
   title: `What the players know: ${name}`, send: "public",
   text: "Players and the storyteller read this. Leave it empty to say nothing.",
@@ -468,6 +505,8 @@ const waiting = (person) => [
     help: "The party meets them when it gets there." },
   { name: "lurks", label: "Out of sight there", type: "check", value: person && person.lurks }];
 
+const SPELLS_HELP = "Their names. Only what is written here can be cast.";
+
 function editPerson(person) {
   form({
     title: `Edit ${person.name}`, send: "people/edit", only: true,
@@ -480,6 +519,7 @@ function editPerson(person) {
         ? { name: "notes", label: "Notes for the models", type: "area", value: person.notes,
           help: "The storyteller reads these, too. Put real secrets under Campaign." }
         : { name: "notes", label: "Secret notes for the referee", type: "area", value: person.notes },
+      { name: "spells", label: "Spells", type: "area", value: person.spells, help: SPELLS_HELP },
       { name: "ac", label: "Armor class", type: "number", min: 1, max: 40, value: person.ac },
       { name: "hp_max", label: "Most hit points", type: "number", min: 1, max: 9999,
         value: person.hp_max, optional: person.hp_max === null },
@@ -487,7 +527,7 @@ function editPerson(person) {
       ...abilityFields(person.abilities),
     ].filter(Boolean),
     shape: (values) => ({ id: person.id, name: values.name, role: values.role, text: values.text,
-      notes: values.notes, ac: values.ac, hp_max: values.hp_max,
+      notes: values.notes, spells: values.spells, ac: values.ac, hp_max: values.hp_max,
       place: values.place, lurks: values.lurks,
       abilities: abilities(values) }),
   });
@@ -500,7 +540,9 @@ function personCard(person, full) {
     all.hp !== null && `HP ${all.hp}/${all.hp_max ?? "?"}`, `AC ${all.ac}`].filter(Boolean).join(" · ");
   const what = [all.race, all.class, all.level && `level ${all.level}`].filter(Boolean).join(" ");
   const where = full && !full.party ? full.where : "visible";
-  return card(name, [person.condition, ...(person.effects || []), numbers].filter(Boolean).join(" · "),
+  const conditions = full ? full.conditions
+    : state.conditions.filter((name) => (person.effects || []).includes(name));
+  return card(name, [person.condition, ...(person.effects || conditions), numbers].filter(Boolean).join(" · "),
     where !== "visible",
     quiet([what, full && full.role, full && full.where === "away" && full.place
       && `waits at ${full.place}${full.lurks ? ", out of sight" : ""}`]
@@ -508,9 +550,12 @@ function personCard(person, full) {
     words(all.text),
     full && full.notes && words(`${full.player ? "Notes" : "Secret"}: ${full.notes}`),
     full && full.skills.length > 0 && quiet(`Skills: ${full.skills.join(", ")}`),
+    full && full.spells && quiet(`Spells: ${full.spells}`),
     full && full.items.length > 0 && quiet(`Carries: ${full.items.join(", ")}`),
     row(
       where !== "away" && button("Hit points", () => hurt(all), name),
+      where !== "away" && state.conditions.length > 0
+        && button("Conditions", () => afflict(all, conditions), name),
       !full && button("Public text", () => known("character", person.id, name, person.text), name),
       full && button("Edit", () => editPerson(full), name),
       !isParty(person) && where !== "visible" && button("Show", () => place(person, "visible"), name),
@@ -568,7 +613,8 @@ async function newPlayer() {
   await form({
     title: `${basics.name}, ${basics.class} ${basics.level}`,
     text: own ? "" : `${summary}. Hit points ${sheet.hp_max}, armor class ${sheet.ac}. `
-      + `Skills: ${defaults.skills.join(", ")}. Weapons: ${defaults.weapons.join(", ")}.`,
+      + `Skills: ${defaults.skills.join(", ")}. Weapons: ${defaults.weapons.join(", ")}.`
+      + (sheet.spells ? ` Spells: ${sheet.spells}.` : ""),
     button: "Create", send: "players",
     fields: own ? [
       ...abilityFields(sheet),
@@ -577,9 +623,10 @@ async function newPlayer() {
       { name: "skills", label: "Skills", type: "checks", value: defaults.skills,
         options: kit.skills.map((name) => [name, name]) },
       { name: "weapons", label: "Weapons", type: "checks", value: defaults.weapons,
-        options: kit.weapons.map((name) => [name, name]) }] : [],
+        options: kit.weapons.map((name) => [name, name]) },
+      { name: "spells", label: "Spells", type: "area", value: sheet.spells, help: SPELLS_HELP }] : [],
     shape: (values) => (own ? { ...basics, abilities: abilities(values), hp: values.hp,
-      ac: values.ac, skills: values.skills, weapons: values.weapons } : basics),
+      ac: values.ac, skills: values.skills, weapons: values.weapons, spells: values.spells } : basics),
   });
 }
 
@@ -819,6 +866,7 @@ function drawReferee() {
 function draw() {
   drawStatus();
   drawControls();
+  drawFight();
   drawStory();
   drawLive();
   drawPeople();

@@ -76,6 +76,27 @@ CLASSES = {
                    "Insight"], ["Dagger", "Quarterstaff"]),
 }
 
+# What a caster starts with: cantrips, then the spells of each spell level. A
+# character has only what the sheet names, so without these nobody could cast.
+_SPELLS = {
+    "Artificer": ("Fire Bolt, Acid Splash", "Cure Wounds, Faerie Fire", "Aid, Heat Metal"),
+    "Bard": ("Vicious Mockery", "Healing Word, Dissonant Whispers, Faerie Fire",
+             "Heat Metal, Shatter", "Hypnotic Pattern"),
+    "Cleric": ("Sacred Flame", "Bless, Cure Wounds, Guiding Bolt",
+               "Aid, Lesser Restoration, Spiritual Weapon", "Revivify, Spirit Guardians"),
+    "Druid": ("Produce Flame, Thorn Whip", "Cure Wounds, Entangle, Thunderwave",
+              "Heat Metal, Moonbeam", "Call Lightning"),
+    "Paladin": ("", "Bless, Cure Wounds, Shield of Faith", "Aid, Lesser Restoration"),
+    "Ranger": ("", "Cure Wounds, Entangle", "Lesser Restoration"),
+    "Sorcerer": ("Fire Bolt, Shocking Grasp", "Burning Hands, Magic Missile",
+                 "Scorching Ray, Web", "Fireball"),
+    "Warlock": ("Eldritch Blast, Chill Touch", "Hellish Rebuke, Witch Bolt",
+                "Hold Person, Shatter", "Fear, Vampiric Touch"),
+    "Wizard": ("Fire Bolt, Ray of Frost", "Burning Hands, Magic Missile, Sleep",
+               "Hold Person, Scorching Ray", "Fireball, Lightning Bolt"),
+}
+_HALF_CASTERS = {"Artificer": 1, "Paladin": 2, "Ranger": 2}  # and the level they begin at
+
 # Our own simple stat blocks: armor class, hit points, abilities (str dex con int wis cha).
 PRESETS = {
     "bystander": ("Ordinary person", 10, 4, (10, 10, 10, 10, 10, 10), 2, "Club"),
@@ -88,6 +109,15 @@ PRESETS = {
 }
 _BITE = {"tags": ["weapon"], "weapon": {
     "category": "natural", "damage": "1d6 piercing", "properties": ["finesse"], "range": "melee"}}
+
+
+def class_spells(class_name: str, level: int) -> str:
+    """The spells a new character of this class knows, as the text on a sheet."""
+    if class_name in _HALF_CASTERS:
+        highest = 0 if level < _HALF_CASTERS[class_name] else 2 if level >= 5 else 1
+    else:
+        highest = (level + 1) // 2
+    return ", ".join(filter(None, _SPELLS.get(class_name, ())[:highest + 1]))
 
 
 def class_sheet(class_name: str, level: int, scores: dict | None = None) -> dict:
@@ -109,6 +139,7 @@ def class_sheet(class_name: str, level: int, scores: dict | None = None) -> dict
         "proficiency_bonus": 3 if level >= 5 else 2,
         "hp_current": hp, "hp_max": hp, "ac": ac + (2 if kit["shield"] else 0),
         "speed": 40 if level >= {"Monk": 2, "Barbarian": 5}.get(class_name, 9) else 30,
+        "spells": class_spells(class_name, level),
     }
 
 
@@ -193,6 +224,14 @@ def _is_place(place: dict | None) -> bool:
     return place is not None and place["object_type"] not in _NOT_PLACES
 
 
+# Empty until the table has the part that knows about fights.
+CONDITIONS = getattr(store, "CONDITIONS", ())
+
+
+def _conditions(person: store.Person) -> list[str]:
+    return [c["name"] for c in getattr(person, "state", {}).get("conditions") or []]
+
+
 def _public_state(db, scene: store.Scene) -> dict:
     """Built from what the players may know. Never add a sheet's texts or a role here."""
     combat = part("combat")
@@ -236,6 +275,8 @@ def _public_state(db, scene: store.Scene) -> dict:
         "handouts": [{"title": n["title"], "text": n["public"]}
                      for n in scene.notes if n["public"]],
         "known": scene.known,
+        "fight": fight.get("fight"),
+        "conditions": list(CONDITIONS),
         "log": [_line(row) for row in reversed(log)],
         "turn": dict(last) if last else None,
         "pending": dict(pending) if pending else None,
@@ -255,7 +296,8 @@ def _secret_state(db, scene: store.Scene) -> dict:
             "abilities": {key: p.data.get(key) for key in ABILITY_NAMES},
             "skills": [s["name"] for s in p.skills if s["proficient"]],
             "items": [item["name"] for item in p.items],
-            "notes": _as_text(p.data.get("notes")),
+            "notes": _as_text(p.data.get("notes")), "spells": _as_text(p.data.get("spells")),
+            "conditions": _conditions(p),
         }
 
     turn = db.execute("SELECT * FROM table_turns ORDER BY id DESC LIMIT 1").fetchone()
@@ -361,12 +403,24 @@ def set_hp(db, data):
     _change_sheet(db, person.id, lambda sheet: _put_hp(sheet, max(0, hp)))
 
 
+def set_conditions(db, data):
+    """Only what is named in ``on`` or ``off`` changes, so a spell's own time runs on."""
+    person = _person(db, _id(data, "character"))
+    on, off = _names(data, "on") or [], _names(data, "off") or []
+    if not {*on, *off} <= {*CONDITIONS}:
+        raise Refused("One of these conditions is unknown.")
+    for name in [*off, *on]:
+        store.set_condition(db, person.id, name, name in on)
+
+
 def set_location(db, data):
     """The party moves on. As in a turn, the others stay behind and the party meets
     whoever waits at the new place."""
     place = _text(data, "place", needed="Where does the party go?")
     along = _flag(data, "together")
     old = store.load_scene(db).location
+    # Whoever is with them stays, and nobody forgets who was attacked.
+    along = along or place.casefold() == old.strip().casefold()
     with db:
         db.execute("INSERT OR REPLACE INTO world (key, value) VALUES ('location', ?)", (place,))
         if not along:
@@ -386,6 +440,7 @@ def set_scene(db, data):
         raise Refused("The party is always here.")
     if where == "away":
         store.set_absent(db, person.id)
+        store.set_home(db, person.id, "")  # or the party would meet them here again
     else:
         store.set_present(db, person.id, visible=where == "visible")
 
@@ -436,13 +491,16 @@ def _is_here(scene: store.Scene) -> bool:
         scene.place["name"].strip().casefold() == scene.location.strip().casefold())
 
 
+def _free_place(db, name: str) -> None:
+    if db.execute(
+        "SELECT 1 FROM objects WHERE trim(name)=? COLLATE NOCASE", (name,)
+    ).fetchone():
+        # Not what it is: that may be a secret.
+        raise Refused("This name is taken. Call the place differently.")
+
+
 def _new_place(db, name: str, description: str = "") -> str:
-    taken = db.execute(
-        "SELECT object_type FROM objects WHERE trim(name)=? COLLATE NOCASE", (name,)
-    ).fetchone()
-    if taken:
-        raise Refused("There is already a place with this name." if _is_place(taken)
-                      else "Something else has this name already. Call the place differently.")
+    _free_place(db, name)
     return create_object(db, f"place:{uuid.uuid4().hex}", name, "location", description)
 
 
@@ -462,7 +520,13 @@ def save_place(db, data):
     ref = data.get("id")
     if ref is None:
         name = _text(data, "name", needed="Give the place a name.")
-        here = _place_here(db) if _flag(data, "exit") else None
+        here = None
+        if _flag(data, "exit"):
+            # Before the current place is recorded: all of this happens, or nothing.
+            _free_place(db, name)
+            if name.casefold() == store.load_scene(db).location.strip().casefold():
+                raise Refused("The party is there already. Give the new place another name.")
+            here = _place_here(db)
         ref = _new_place(db, name, description)
         if here:
             create_object_link(db, "route", here, ref)
@@ -639,6 +703,7 @@ def add_player(db, data):
     sheet |= {
         "name": name, "race": _text(data, "race"), "notes": _text(data, "notes", LONG),
         "hp_current": hp, "hp_max": hp, "ac": _number(data, "ac", 1, 40, sheet["ac"]),
+        "spells": _text(data, "spells", LONG) if "spells" in data else sheet["spells"],
     }
     skills = _names(data, "skills")
     skills = kit["skills"] if skills is None else skills
@@ -655,6 +720,9 @@ def _role(data: dict) -> str:
     if set(re.findall(r"[a-z]+", role.casefold())) & {"player", "pc", "protagonist", "party"}:
         raise Refused("Use the form for players' characters.")
     return role
+
+
+NO_PLACE = "Say where they wait out of sight."
 
 
 def add_people(db, data):
@@ -676,6 +744,8 @@ def add_people(db, data):
     }
     weapons = _known_weapons(_names(data, "weapons"), [weapon])
     text, home, lurks = _text(data, "text", LONG), _text(data, "place"), _flag(data, "lurks")
+    if where == "away" and lurks and not home:
+        raise Refused(NO_PLACE)
     ids = []
     for _ in range(_number(data, "count", 1, 8, 1)):
         ids.append(_make(db, name, sheet, role, weapons=weapons, text=text))
@@ -706,14 +776,18 @@ def edit_person(db, data):
         sheet |= _scores(data, some=True)
     if "notes" in data:
         sheet["notes"] = _text(data, "notes", LONG)
+    if "spells" in data:
+        sheet["spells"] = _text(data, "spells", LONG)
     text = _text(data, "text", LONG)
+    place = _text(data, "place") if "place" in data else person.place
+    lurks = _flag(data, "lurks", person.lurks)
+    if "lurks" in data and lurks and not place:
+        raise Refused(NO_PLACE)
     if "name" in data:
         sheet["name"] = name
     update_character(db, person.id, name, sheet, role)
     if "place" in data or "lurks" in data:
-        store.set_home(
-            db, person.id, _text(data, "place") if "place" in data else person.place,
-            hidden=_flag(data, "lurks", person.lurks))
+        store.set_home(db, person.id, place, hidden=lurks)
     if "text" in data:
         store.set_public_text(db, "character", person.id, text)
 
@@ -733,7 +807,9 @@ def _seen_by_players(db) -> str:
     """Everything a player's page may show, to tell whether a change concerns them."""
     scene = store.load_scene(db)
     sheets = [_sheet(p) for p in scene.people if p.player]
-    return json.dumps([_public_state(db, scene), sheets], sort_keys=True, default=str)
+    shown = _public_state(db, scene)
+    del shown["place_recorded"]  # only the GM's own page asks for it
+    return json.dumps([shown, sheets], sort_keys=True, default=str)
 
 
 def register(app) -> None:
@@ -787,6 +863,7 @@ def register(app) -> None:
     app.route("POST", "/api/gm/whisper", whisper, who="gm")
     for path, work in {
         "hp": set_hp,
+        "conditions": set_conditions,
         "location": set_location,
         "scene": set_scene,
         "story": edit_story,
