@@ -33,6 +33,10 @@ PRESETS = {
         "base_url": GROK_BASE_URL,
         "model": "grok-4.7",
     },
+    "openai": {
+        "base_url": "https://api.openai.com/v1",
+        "model": "gpt-6.2-sol",
+    },
     "openai_compatible": {
         "base_url": "http://127.0.0.1:11434/v1",
         "model": "",
@@ -664,6 +668,12 @@ def _settle_profile_keys(profiles: dict, *, before_choice: bool) -> dict:
         })
         (result if settled == key else moved)[settled] = capabilities
     return {**moved, **result}
+
+
+def official_openai_endpoint(settings: dict | None) -> bool:
+    """True for an entry of the OpenAI preset, whose address is fixed."""
+    provider = settings.get("provider") if isinstance(settings, dict) else None
+    return str(provider or "").strip().casefold() == "openai"
 
 
 def model_profile_key(settings: dict) -> str:

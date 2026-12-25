@@ -274,7 +274,6 @@ class SettingsModule:
             model_frame,
             textvariable=self.model,
             values=(),
-            state="readonly",
             width=39,
         )
         self.model_combo.pack(side=tk.LEFT)

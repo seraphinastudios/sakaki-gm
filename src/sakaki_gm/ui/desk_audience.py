@@ -36,6 +36,7 @@ DESK_SURFACES = {
     "spells": AUDIENCE_GM_ONLY,
     "settings": AUDIENCE_GM_ONLY,
     "copy_prompt": AUDIENCE_GM_ONLY,
+    "consult_referee": AUDIENCE_GM_ONLY,
     "campaign_admin": AUDIENCE_GM_ONLY,
     "gm_reply_debug": AUDIENCE_GM_ONLY,
 }

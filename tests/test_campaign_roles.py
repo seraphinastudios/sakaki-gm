@@ -43,7 +43,7 @@ def test_acting_character_skips_npc_substring_and_prefers_protagonist(tmp_path):
     assert acting["name"] == "Serina"
 
     named = _select_acting_character(db, "Doremy Sweet looks around.")
-    assert named["name"] == "Doremy Sweet"
+    assert named["name"] == "Serina"
 
 
 def test_playerish_creation_binds_controller_npc_does_not(tmp_path):

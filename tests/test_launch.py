@@ -44,6 +44,14 @@ def test_join_flag_selects_client_lobby():
     assert lobby_default_mode(args) == LAUNCH_JOIN
 
 
+def test_consult_referee_is_not_a_lobby_flag():
+    from sakaki_gm.referee import consult_main
+    import pytest
+
+    with pytest.raises(SystemExit):
+        consult_main([])
+
+
 def test_server_and_join_are_exclusive():
     import pytest
 
