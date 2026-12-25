@@ -24,6 +24,7 @@ SECRET_KINDS = frozenset({"gm", "trouble"})
 # A story that broke off is often told a moment later, when the machine is free.
 RETRY_AFTER = (5, 20, 60)
 REQUESTS_KEPT = 200
+LOOK_AGAIN = 5
 
 
 class Busy(RuntimeError):
@@ -77,6 +78,7 @@ class Table:
         self._live: dict | None = None
         self._tries = 0
         self._timer: threading.Timer | None = None
+        self._recap_runs = threading.Event()
         self.trouble = ""
         started: Future = Future()
         self._thread = threading.Thread(target=self._run, args=(started,), name="table", daemon=True)
@@ -97,6 +99,8 @@ class Table:
                 emit=self._from_engine, rng=self._rng,
             )
             self._look_for_waiting_turn(engine)
+            if self._waiting:
+                self._try_again_later()
         except BaseException as exc:  # noqa: BLE001 - handed to whoever starts the table
             started.set_exception(exc)
             return
@@ -253,6 +257,8 @@ class Table:
         with self._lock:
             self._paused = bool(paused)
             self._tell_status()
+            if self._waiting and not paused and not self._phase:
+                self._try_again_later()
 
     # -- turns --
 
@@ -274,6 +280,13 @@ class Table:
         controls = set(seat.characters)
         self.start(lambda engine: self._play(
             engine, lambda: engine.take_turn(character, controls, text), seat.id))
+
+    def play(self, turn) -> None:
+        """Play a turn nobody typed: ``turn(engine)``. Returns at once; events follow."""
+        self._claim(needs_waiting=False)
+        with self._lock:
+            self._live = {"who": "", "text": "", "dice": [], "story": ""}
+        self.start(lambda engine: self._play(engine, lambda: turn(engine)))
 
     def finish(self) -> None:
         """Tell the waiting story again."""
@@ -328,8 +341,7 @@ class Table:
             try:
                 work(engine)
             finally:
-                self._look_for_waiting_turn(engine)
-                self._settle()
+                self._after_turn(engine)
 
         self.call(run)
 
@@ -371,37 +383,80 @@ class Table:
             traceback.print_exc()
             self.trouble = f"{type(exc).__name__}: {exc}"
             refused = "Something went wrong at the table. Please try again."
-        if engine.db.in_transaction:
-            engine.db.rollback()
-        self._look_for_waiting_turn(engine)
+        if refused and (seat_id is None or self._waiting):
+            self.trouble = self.trouble or refused
+        self._after_turn(engine)
         if self.trouble:
             print(f"Trouble: {self.trouble}", file=sys.stderr, flush=True)
             self.publish("trouble", {"text": self.trouble}, to="gm")
-        self._settle()
         if refused and seat_id is not None and not self._waiting:
             self.publish("refused", {"text": refused}, to=seat_id)
-        if self._waiting:
+        if self._waiting and not refused:
             self._try_again_later()
         elif not refused:
+            self._renew_recap(engine)
+
+    def _after_turn(self, engine) -> None:
+        """Always ends the phase, or nobody could act again."""
+        try:
+            if engine.db.in_transaction:
+                engine.db.rollback()
+            self._look_for_waiting_turn(engine)
+        except sqlite3.Error as exc:
+            # Another program holds the file. Look again when it may be free.
+            self.trouble = f"The campaign file is busy: {exc}"
+            again = threading.Timer(LOOK_AGAIN, lambda: self.start(self._look_again))
+            again.daemon = True
+            again.start()
+        finally:
+            self._settle()
+
+    def _look_again(self, engine) -> None:
+        with self._lock:
+            if self._phase:
+                return  # a turn is being played and will look itself
+        self._after_turn(engine)
+
+    def _renew_recap(self, engine) -> None:
+        """The model works on a thread of its own, so that nobody waits for it."""
+        if self._recap_runs.is_set():
+            return
+        try:
+            work = engine.recap_work()
+        except Exception:  # noqa: BLE001 - the recap can wait
+            traceback.print_exc()
+            return
+        if work is None:
+            return
+        self._recap_runs.set()
+
+        def tell():
             try:
-                engine.renew_recap()
+                text = engine.tell_recap(work)
+                if text:
+                    self.start(lambda same: same.save_recap(work, text))
             except Exception:  # noqa: BLE001 - the recap can wait
                 traceback.print_exc()
+            finally:
+                self._recap_runs.clear()
+
+        threading.Thread(target=tell, name="recap", daemon=True).start()
 
     def _try_again_later(self) -> None:
         with self._lock:
+            if self._timer:
+                self._timer.cancel()
             if self._tries >= len(self._retry_after):
                 return
-            wait = self._retry_after[self._tries]
-            self._tries += 1
-            self._timer = threading.Timer(wait, self._retry)
+            self._timer = threading.Timer(self._retry_after[self._tries], self._retry)
             self._timer.daemon = True
             self._timer.start()
 
     def _retry(self) -> None:
         with self._lock:
             if self._paused:
-                return
+                return  # going on starts the clock again
+            self._tries += 1
         try:
             self.finish()
         except Busy:
