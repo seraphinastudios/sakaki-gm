@@ -58,7 +58,9 @@ _NOT = r"(?:not|never|cannot|without|\w+n['’]t)"
 _NOT_DRUNK = re.compile(
     rf"\b{_NOT}\s+(?:\w+\s+)?(?:{'|'.join(sorted(_DRINKING | _PERHAPS_DRINKING))})\b|"
     r"\b(?:how|whether|when) to\b", re.IGNORECASE)
-_DOWNED = re.compile(r"\bI (?:quickly )?down (?:my|the|a)\b", re.IGNORECASE)
+_DOWNED = re.compile(
+    r"\bI (?:quickly )?down (?:my|the|a) (?:\w+ ){0,2}(?:potion|elixir|draught|vial|flask)\b",
+    re.IGNORECASE)
 _KEPT = re.compile(r"\b(?:carry|carries|keep|keeps|hold|holds|later)\b", re.IGNORECASE)
 _OTHER_DRINK = re.compile(
     r"\b(?:potion|elixir|draught|vial|flask) of (?!(?:\w+ )?healing\b)\w", re.IGNORECASE)
@@ -463,7 +465,8 @@ def _read_spell(raw: dict, scene: Scene, actor: Person, controls: set[str], acti
         named = [n for n in named if n == chosen or _means_the_spell(n, action)]
     mine = [name for name in named if name in known]
     # The referee likes to add a spell to a plain blow with a weapon.
-    magic = {"magic", "spell", "conjure", *(_words(chosen))} & set(_words(action))
+    telling = {word for word in _words(chosen) if len(word) > 3 and word != "from"}
+    magic = ({"magic", "spell", "conjure"} | telling) & set(_words(action))
     blow = bool(_BLOW.search(action)) and not magic and any(
         check.get("kind") == "attack" and check.get("weapon") in person.weapons
         for check in _loose(raw, "checks")
@@ -630,14 +633,17 @@ def _read_yielding(action: str) -> bool:
     """Whether the player gives up, and does not swear never to."""
     for found in _YIELDING.finditer(action):
         before = re.split(r"[,.:;!?\n]", action[: found.start()])[-1]
+        sentence = re.split(r"[.;!?\n]", action[: found.start()])[-1]
         after = action[found.end():]
         rest = re.split(r"(?<=[.;!?\n])", action[found.start():])[0]
         if not (
             re.search(rf"\b{_NOT}\b", found[0], re.IGNORECASE)
-            or re.search(r"\b(?:if|whether|unless|would|should)\b|\b(?:when|before|until)\s*$",
-                         before, re.IGNORECASE)
+            or re.search(r"\b(?:if|whether|unless|would|should)\b", sentence, re.IGNORECASE)
+            or re.search(r"\b(?:when|before|until)\s*$", before, re.IGNORECASE)
+            or (found[0].casefold().endswith("give in")
+                and re.match(r"\s+to (?:my|the)\b", after, re.IGNORECASE))
             or "?" in rest or _SWAPS.search(rest)
-            or (re.match(r"\s+(?:on|trying|no|nothing|my|our|the|to (?:my|the)|\w+ing)\b",
+            or (re.match(r"\s+(?:on|trying|no|nothing|my|our|the|\w+ing)\b",
                          after, re.IGNORECASE) and not _ARMS.match(after))
         ):
             return True
@@ -945,14 +951,15 @@ def _really_missing(thing: str, actor: Person) -> None:
             raise InvalidAnswer(f"{actor.name} does carry: {item['name']}.")
 
 
+_IN_THE_EYES = re.compile(r"\b(?:sand|dirt|dust|ash|flour|ale|mud)\b.*\beyes?\b", re.IGNORECASE)
 # Models like to answer these with a sword.
 _WRESTLING = {
     "prone": re.compile(
         r"\b(?:shove|trip|tackle|topple|(?:knock|push|sweep|throw|pull|wrestle)\b.*"
         r"\b(?:down|over|feet|legs|ground|floor))\b", re.IGNORECASE),
     "grappled": re.compile(r"\b(?:grab|grapple|wrestle|seize|pin)\b", re.IGNORECASE),
-    "blinded": re.compile(r"\b(?:sand|dirt|dust|ash|flour|ale|mud)\b.*\beyes?\b|\bblind\b",
-                          re.IGNORECASE),
+    "blinded": re.compile(
+        _IN_THE_EYES.pattern + r"|\bto blind\b|\bblind (?:him|her|them|it)\b", re.IGNORECASE),
 }
 _BLOW = re.compile(
     r"\b(?:stab|slash|swing|hit|strike|shoot|attack|punch|kick|cut|kill|smash|bash|whip|clobber|"
@@ -978,7 +985,7 @@ def _no_blow(check: dict, person: Person, action: str) -> dict:
     """Shoving and grabbing are checks, also when the referee calls them an attack."""
     if (
         check.get("kind") != "attack" or _BLOW.search(action)
-        or (_THROW.search(action) and not _WRESTLING["blinded"].search(action))
+        or (_THROW.search(action) and not _IN_THE_EYES.search(action))
         or _names_a_weapon([person], action)
         or not any(s["name"] == "Athletics" and s["ability"] for s in person.skills)
     ):

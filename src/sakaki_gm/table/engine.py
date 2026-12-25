@@ -151,7 +151,9 @@ class TurnEngine:
             scene = store.load_scene(self.db, self.played)
             if scene.fight is None:
                 raise TurnRefused("There is no fight.")
-            person = combat.current(scene) or next(p for p in scene.people if p.party)
+            # Whom the pages show, even if a seat changed since the last turn.
+            shown = combat.current(store.load_scene(self.db))
+            person = scene.by_id(shown.id) if shown else next(p for p in scene.people if p.party)
             verdict = prompts.no_verdict(f"The Game Master passed over {person.name}.")
             outcome = combat.pass_turn(scene, self.rng, person)
             # When nothing happens before the next player, no model is needed.

@@ -951,6 +951,7 @@ NO_POTION = {"name": "none", "drinker": "none"}
     ("I toss the flask of ale aside and drink my healing potion.", ["other"], True),
     ("I drink my healing potion. Is Bram all right?", ["other"], True),
     ("I down my healing potion.", ["other"], True),
+    ("I down the goblin and grab his potion.", ["other"], False),
 ])
 def test_a_potion_is_only_drunk_by_drinking(tmp_path, action, involves, drunk):
     db, _path, ids = campaign(tmp_path)
@@ -1053,6 +1054,8 @@ def test_a_named_spell_is_not_swapped_for_healing(tmp_path, name, action):
     ("Before he can strike again, I surrender.", True), ("I surrender my sword to Snikket.", True),
     ("When Snikket raises his blade I surrender.", True), ("Before I surrender, I spit at him.", False),
     ("I give in to my anger and stab Snikket.", False), ("I yield no ground.", False),
+    ("I surrender to the goblins.", True), ("I give myself up to the guards.", True),
+    ("If Bram falls, I surrender.", False), ("If you let Bram go, I surrender.", False),
 ])
 def test_who_gives_up(tmp_path, action, yields):
     db, _path, ids = campaign(tmp_path)
@@ -1127,6 +1130,7 @@ def test_a_blow_at_the_dead_goblin_meets_the_living_one(tmp_path):
     ("I grab a bottle and throw it at Snikket.", "Snikket", "attack"),
     ("I throw Snikket to the ground.", "Snikket", "skill"),
     ("I throw sand at Snikket's eyes.", "Snikket", "skill"),
+    ("I throw a knife at the blind goblin.", "Snikket", "attack"),
     ("I throw myself at Snikket and tackle him to the ground.", "Snikket", "skill"),
     ("I grab Bram and drag him behind the altar.", "Bram", "skill"),
 ])
@@ -1219,6 +1223,7 @@ def test_what_the_story_hears_about_a_blow_with_a_condition(tmp_path):
     ({"class": "Artificer", "level": 1}, {1: 2}), ({"class": "Paladin", "level": 2}, {1: 2}),
     ({"class": "Paladin 5 / Fighter 3", "level": 8}, {1: 4, 2: 2}),
     ({"class": "Wizard 5"}, {1: 4, 2: 3, 3: 2}),
+    ({"class": "Wizard (3rd level)"}, {1: 4, 2: 2}), ({"class": "Wizard (5e)"}, {1: 2}),
 ])
 def test_slots_of_half_casters(sheet, slots):
     assert spells.slots(sheet) == slots
@@ -1285,3 +1290,24 @@ def test_an_ally_without_a_seat_any_more_acts_alone(tmp_path):
     game.played = {ids.tess}
     game.take_turn(ids.tess, {ids.tess}, "I look around.")
     assert order(db)[0] == "Tess*" and store.load_scene(db).fight["played"] == [ids.tess]
+
+
+def test_small_words_of_a_spells_name_are_no_magic(tmp_path):
+    db, _path, ids = campaign(tmp_path)
+    caster(db, ids.tess, "Shield of Faith, Ray of Frost")
+    store.set_present(db, ids.snikket)
+    for name, action in (("Shield of Faith", "I swing at the head of Snikket."),
+                         ("Ray of Frost", "I stab Snikket in front of the altar.")):
+        assert read(db, spell(name, "Snikket", checks=[attack()]), action)["spell"] is None
+
+
+def test_skip_passes_over_whom_the_page_shows(tmp_path):
+    game, db, ids, _seen = brawl(tmp_path, [], 1, 2)
+    with db:
+        db.execute("UPDATE characters SET campaign_role='ally' WHERE id=?", (ids.bram,))
+        store.put_fight(db, {"round": 1, "order": [ids.bram, ids.snikket, ids.tess], "now": ids.bram,
+                             "played": [ids.tess, ids.bram]})
+    game.played = {ids.tess}  # the seat has just lost Bram
+    assert order(db)[0] == "Bram*"
+    turn = game.skip_turn()
+    assert "Bram" in turn.verdict["ruling"] and order(db) == ["Bram", "Snikket", "Tess*"]
