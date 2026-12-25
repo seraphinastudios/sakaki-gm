@@ -77,7 +77,7 @@ export function mountPictures(root, { secrets = () => false } = {}) {
     await refresh();
   };
 
-  const thing = el("select");
+  const thing = el("select", { required: true });
   const words = el("textarea", {
     rows: 2, maxLength: 800, placeholder: "Optional: evening light, seen from the gate…",
   });
@@ -116,7 +116,9 @@ export function mountPictures(root, { secrets = () => false } = {}) {
       words.value = "";
     }, "It will be drawn between two turns.");
   });
-  addButton.addEventListener("click", () => file.click());
+  addButton.addEventListener("click", () => {
+    if (thing.reportValidity()) file.click();
+  });
   file.addEventListener("change", () => {
     const [chosen] = file.files;
     file.value = "";
@@ -196,13 +198,38 @@ export function mountPictures(root, { secrets = () => false } = {}) {
   }
 
   let shownList = "";
+  let shownThings = "";
+  let showsSecrets = false;
 
-  function render(data) {
+  /** Leaves an open menu alone, and never swaps the choice for another one. */
+  function renderThings(things) {
+    const list = JSON.stringify(things);
+    if (list === shownThings) return;
     const chosen = thing.value;
-    thing.replaceChildren(...data.things.map((entry) => el("option", {
+    const first = shownThings === "";
+    shownThings = list;
+    thing.replaceChildren(...things.map((entry) => el("option", {
       value: entry.object, textContent: entry.known ? entry.label : `${entry.label} (secret)`,
     })));
-    if (data.things.some((entry) => entry.object === chosen)) thing.value = chosen;
+    if (first) return;
+    if (!things.some((entry) => entry.object === chosen)) {
+      thing.prepend(el("option", { value: "", textContent: "Choose…" }));
+    }
+    thing.value = things.some((entry) => entry.object === chosen) ? chosen : "";
+  }
+
+  function forgetSecrets() {
+    showsSecrets = false;
+    useSecrets.checked = false;
+    shownList = "";
+    gallery.replaceChildren();
+    jobs.replaceChildren();
+    renderThings([]);
+  }
+
+  function render(data) {
+    renderThings(data.things);
+    showsSecrets = secrets();
     secretsRow.hidden = !secrets();
     drawButton.disabled = !data.can_draw;
     noKey.hidden = data.can_draw;
@@ -226,6 +253,7 @@ export function mountPictures(root, { secrets = () => false } = {}) {
   async function refresh() {
     const mine = ++latest;
     const withSecrets = secrets();
+    if (showsSecrets && !withSecrets) forgetSecrets();
     try {
       const data = await ask(`?secrets=${withSecrets ? 1 : 0}`);
       if (mine === latest && withSecrets === secrets()) render(data);
