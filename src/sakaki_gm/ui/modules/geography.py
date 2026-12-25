@@ -1,11 +1,19 @@
 """MUD-style campaign setting and room navigator."""
 import tkinter as tk
-from tkinter import ttk
+from tkinter import filedialog, messagebox, ttk
 
 from sakaki_gm.object_graph_db import (
     get_encounter_tables,
     get_geography_objects,
     get_navigation_exits,
+)
+from sakaki_gm.tile_world_db import (
+    attach_tile_world,
+    campaign_db_path,
+    detach_tile_world,
+    get_location_tile_world,
+    gm_tile_world_status_line,
+    player_tile_world_status_line,
 )
 
 
@@ -21,8 +29,9 @@ GEOGRAPHY_FILTERS = (
 
 
 class GeographyModule:
-    def __init__(self, notebook, db):
+    def __init__(self, notebook, db, db_path=None):
         self.db = db
+        self.db_path = db_path
         self.frame = ttk.Frame(notebook)
         self._stack = [SETTING_ROOT]
         self._rows = []
@@ -91,15 +100,40 @@ class GeographyModule:
         ).pack(anchor="w", pady=(6, 0))
 
         ttk.Label(details_frame, text="Current object").pack(anchor="w", pady=(0, 4))
+
+        self.tile_world_frame = ttk.Frame(details_frame)
+        self.tile_world_status = ttk.Label(self.tile_world_frame, wraplength=420)
+        self.tile_world_status.pack(anchor="w", pady=(8, 4))
+        tile_buttons = ttk.Frame(self.tile_world_frame)
+        tile_buttons.pack(anchor="w")
+        self.attach_tile_world_button = ttk.Button(
+            tile_buttons,
+            text="Attach tile world…",
+            command=self._attach_tile_world,
+        )
+        self.attach_tile_world_button.pack(side=tk.LEFT)
+        self.detach_tile_world_button = ttk.Button(
+            tile_buttons,
+            text="Detach",
+            command=self._detach_tile_world,
+        )
+        self.detach_tile_world_button.pack(side=tk.LEFT, padx=(6, 0))
+
         self.details = tk.Text(
             details_frame, wrap=tk.WORD, font=("Georgia", 11), state=tk.DISABLED
         )
+        # Pack the tile-world controls before the expanding details pane so
+        # the buttons keep a visible cavity at the bottom of the column.
+        self.tile_world_frame.pack(side=tk.BOTTOM, fill=tk.X, pady=(4, 0))
         self.details.pack(fill=tk.BOTH, expand=True)
+
         self._desk_mode = "gm"
         self._refresh_exits()
 
-    def set_db(self, db):
+    def set_db(self, db, db_path=None):
         self.db = db
+        if db_path is not None:
+            self.db_path = db_path
         self._stack = [SETTING_ROOT]
         self._refresh_exits()
 
@@ -140,6 +174,7 @@ class GeographyModule:
         query = self.search_var.get().strip().casefold()
         if is_root:
             self._show_setting_details()
+            self._sync_tile_world_controls()
             nodes = get_geography_objects(self.db, self.kind_filter.get())
             nodes = self._filter_places(nodes)
             rows = [
@@ -152,6 +187,7 @@ class GeographyModule:
             ]
         else:
             self._show_node_details(current)
+            self._sync_tile_world_controls()
             rows = get_navigation_exits(self.db, current)
             rows = [
                 item
@@ -308,7 +344,81 @@ class GeographyModule:
                 lines.extend(
                     f"  {table['name']} ({table['roll_die']})" for table in tables
                 )
+        if shared_is_stripped(getattr(self, "_desk_mode", "gm")):
+            player_line = player_tile_world_status_line(self.db, object_id)
+            if player_line:
+                lines.extend(("", player_line))
         self._write_details("\n".join(lines))
+
+    def _bottle_path(self):
+        return campaign_db_path(self.db, self.db_path)
+
+    def _gm_tile_world_line(self, object_id):
+        try:
+            return gm_tile_world_status_line(self.db, self._bottle_path(), object_id)
+        except (OSError, ValueError):
+            return "No tile world attached"
+
+    def _sync_tile_world_controls(self):
+        from sakaki_gm.ui.desk_audience import shared_is_stripped
+
+        current = self._current_object_id()
+        show_gm = (
+            not shared_is_stripped(getattr(self, "_desk_mode", "gm"))
+            and current != SETTING_ROOT
+        )
+        if show_gm:
+            if self.tile_world_frame.winfo_manager() != "pack":
+                self.tile_world_frame.pack(
+                    side=tk.BOTTOM,
+                    fill=tk.X,
+                    pady=(4, 0),
+                    before=self.details,
+                )
+            self.tile_world_status.configure(text=self._gm_tile_world_line(current))
+            attached = get_location_tile_world(self.db, current) is not None
+            self.attach_tile_world_button.configure(state="normal")
+            self.detach_tile_world_button.configure(
+                state="normal" if attached else "disabled"
+            )
+        elif self.tile_world_frame.winfo_manager() == "pack":
+            self.tile_world_frame.pack_forget()
+
+    def _attach_tile_world(self):
+        from sakaki_gm.ui.desk_audience import shared_is_stripped
+
+        if shared_is_stripped(getattr(self, "_desk_mode", "gm")):
+            return
+        object_id = self._current_object_id()
+        if object_id == SETTING_ROOT:
+            return
+        chosen = filedialog.askdirectory(
+            title="Attach tile world",
+            parent=self.frame,
+        )
+        if not chosen:
+            return
+        try:
+            attach_tile_world(self.db, self._bottle_path(), object_id, chosen)
+        except Exception as exc:
+            messagebox.showerror("Attach tile world", str(exc), parent=self.frame)
+            return
+        self._refresh_exits()
+
+    def _detach_tile_world(self):
+        from sakaki_gm.ui.desk_audience import shared_is_stripped
+
+        if shared_is_stripped(getattr(self, "_desk_mode", "gm")):
+            return
+        object_id = self._current_object_id()
+        if object_id == SETTING_ROOT:
+            return
+        try:
+            detach_tile_world(self.db, self._bottle_path(), object_id)
+        except Exception as exc:
+            messagebox.showerror("Detach tile world", str(exc), parent=self.frame)
+            return
+        self._refresh_exits()
 
     def _open_selected(self, _event=None):
         selected = self.exits.selection()

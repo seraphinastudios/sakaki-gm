@@ -708,3 +708,18 @@ def migrate(db):
             )
         db.execute("PRAGMA user_version = 26")
         db.commit()
+
+    if version < 27:
+        # Pointer from one place to a copied Tilewright source tree beside the bottle.
+        # IF NOT EXISTS: remigration tests rewind user_version while tables remain.
+        cur.executescript("""
+        CREATE TABLE IF NOT EXISTS location_tile_worlds (
+            object_id TEXT PRIMARY KEY
+                REFERENCES objects(object_id) ON DELETE CASCADE,
+            backend TEXT NOT NULL CHECK (backend = 'tilewright'),
+            source_relpath TEXT NOT NULL,
+            attached_at TEXT NOT NULL
+        );
+        """)
+        db.execute("PRAGMA user_version = 27")
+        db.commit()

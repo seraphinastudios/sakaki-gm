@@ -42,7 +42,12 @@ def _join_prefills_from_session(session) -> dict[str, Any]:
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    args = parse_launch_args(argv if argv is not None else sys.argv[1:])
+    raw = list(argv) if argv is not None else sys.argv[1:]
+    if raw and raw[0] in {"consult-referee", "consult_referee"}:
+        from sakaki_gm.referee import consult_main
+
+        raise SystemExit(consult_main(raw[1:]))
+    args = parse_launch_args(raw)
     if is_headless_server(args):
         # No Tk — dedicated server wrappers / --server stay headless.
         from sakaki_gm.headless_server import run_headless_server

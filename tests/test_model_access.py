@@ -1,4 +1,4 @@
-"""Which models may be used: offline only, Grok only, or both.
+"""Which models may be used: offline ones, Grok, OpenAI, or several of them.
 
 Nothing here reaches a network. ``sent`` records each request where it would
 leave the program, for both HTTP libraries the app uses.
@@ -8,16 +8,23 @@ import json
 import sys
 import urllib.request
 import urllib.response
+from base64 import b64encode
 from email.message import Message
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import openai
 import pytest
 
 from sakaki_gm import llm_config
-from sakaki_gm.llm_client import complete, list_models, test_connection as check_connection
+from sakaki_gm.db import get_db
+from sakaki_gm.llm_client import (
+    _openai_respond, complete, list_models, test_connection as check_connection,
+)
 from sakaki_gm.llm_config import (
     GROK_BASE_URL,
+    MODEL_ACCESS_MODES,
+    OPENAI_BASE_URL,
     chat_extra_body,
     get_model,
     list_model_choices,
@@ -33,6 +40,7 @@ from sakaki_gm.llm_config import (
 from sakaki_gm.local_net import NotLocalError, local_openai_client
 from sakaki_gm.model_capability_tests import run_capability_tests
 from sakaki_gm.model_net import ModelNotAllowedError, model_openai_client
+from sakaki_gm.referee import consult_main
 
 OFFLINE_URL = "http://127.0.0.1:11434/v1"
 OFFLINE = {
@@ -43,6 +51,24 @@ GROK = {
     "id": "grok", "label": "Grok", "provider": "spacexai",
     "base_url": GROK_BASE_URL, "model": "grok-4.7", "api_key": "xai-key",
 }
+OPENAI = {
+    "id": "openai", "label": "OpenAI", "provider": "openai",
+    "base_url": OPENAI_BASE_URL, "model": "gpt-6.2-sol", "api_key": "openai-key",
+}
+ENTRIES = [OFFLINE, GROK, OPENAI]
+ALLOWED = {
+    "offline": ["home"],
+    "grok": ["grok"],
+    "both": ["home", "grok"],
+    "openai": ["openai"],
+    "offline_openai": ["home", "openai"],
+    "all": ["home", "grok", "openai"],
+}
+EVERY_CHOICE = [
+    pytest.param(access, entry, entry["id"] in ids, id=f"{access}-{entry['id']}")
+    for access, ids in ALLOWED.items()
+    for entry in ENTRIES
+]
 CALLS = {
     "list": list_models,
     "test": check_connection,
@@ -53,8 +79,19 @@ CALLS = {
 
 @pytest.fixture
 def sent(monkeypatch):
-    """Every request as (address, authorization header)."""
-    requests = []
+    """Every request as (address, authorization header), and the chat bodies.
+
+    ``answer`` may be set to a function that returns (status, JSON) for a chat
+    request, or None for the usual answer.
+    """
+
+    class Requests(list):
+        answer = None
+
+    requests = Requests()
+    requests.bodies = []
+    requests.headers = []
+    http = sys.modules[openai.DefaultHttpxClient.__mro__[1].__module__.split(".")[0]]
 
     class Reply(io.BytesIO):
         status = 200
@@ -63,9 +100,22 @@ def sent(monkeypatch):
         requests.append((request.full_url, request.get_header("Authorization")))
         return Reply(b'{"data": [{"id": "m"}]}')
 
-    def openai_send(_self, request, **_kwargs):
+    def openai_send(_self, request):
         requests.append((str(request.url), request.headers.get("Authorization")))
-        http = sys.modules[type(request).__module__.split(".")[0]]
+        requests.bodies.append(json.loads(request.content))
+        requests.headers.append({name.lower(): value for name, value in request.headers.items()})
+        special = requests.answer() if requests.answer else None
+        if special:
+            return http.Response(special[0], request=request, json=special[1])
+        if request.url.path.endswith("/responses"):
+            return http.Response(200, request=request, json={
+                "id": "x", "object": "response", "created_at": 0, "model": "m",
+                "output": [{
+                    "id": "y", "type": "message", "role": "assistant",
+                    "status": "completed",
+                    "content": [{"type": "output_text", "text": "{}", "annotations": []}],
+                }],
+            })
         return http.Response(200, request=request, json={
             "id": "x", "object": "chat.completion", "created": 0, "model": "m",
             "choices": [{
@@ -75,8 +125,9 @@ def sent(monkeypatch):
         })
 
     monkeypatch.setattr(urllib.request.OpenerDirector, "open", urllib_open)
-    monkeypatch.setattr(openai.DefaultHttpxClient, "send", openai_send)
+    monkeypatch.setattr(http.HTTPTransport, "handle_request", openai_send)
     monkeypatch.setenv("XAI_API_KEY", "environment-key")
+    monkeypatch.setenv("OPENAI_API_KEY", "openai-environment-key")
     return requests
 
 
@@ -87,23 +138,13 @@ def _config(tmp_path, **content):
 
 
 def _settings(tmp_path, access, entry):
-    path = _config(tmp_path, model_access=access, models=[OFFLINE, GROK])
+    path = _config(tmp_path, model_access=access, models=ENTRIES)
     cfg = load_config(path)
-    return request_settings(cfg, get_model(cfg, entry["id"]))
+    return request_settings(cfg, get_model(cfg, entry["id"]), path)
 
 
 @pytest.mark.parametrize("call", CALLS)
-@pytest.mark.parametrize(
-    "access, entry, allowed",
-    [
-        ("offline", OFFLINE, True),
-        ("offline", GROK, False),
-        ("grok", OFFLINE, False),
-        ("grok", GROK, True),
-        ("both", OFFLINE, True),
-        ("both", GROK, True),
-    ],
-)
+@pytest.mark.parametrize("access, entry, allowed", EVERY_CHOICE)
 def test_choice_decides_what_is_sent(tmp_path, sent, access, entry, allowed, call):
     settings = _settings(tmp_path, access, entry)
     if not allowed:
@@ -116,6 +157,238 @@ def test_choice_decides_what_is_sent(tmp_path, sent, access, entry, allowed, cal
     for url, authorization in sent:
         assert url.startswith(entry["base_url"] + "/")
         assert authorization == "Bearer " + entry["api_key"]
+
+
+def test_every_choice_is_covered():
+    assert list(ALLOWED) == list(MODEL_ACCESS_MODES)
+
+
+@pytest.mark.parametrize("access, entry, allowed", EVERY_CHOICE)
+def test_the_choice_holds_for_turns_with_tools(tmp_path, sent, access, entry, allowed):
+    """OpenAI's Responses API has a client of its own; the others keep Chat Completions."""
+    path = tmp_path / "campaign.db"
+    get_db(path).close()
+    settings = {**_settings(tmp_path, access, entry), "thinking": "off"}
+
+    def ask():
+        return complete(settings, "system", "PLAYER ACTION\nLook", tool_db_path=path, model_profiles={})
+
+    if not allowed:
+        for call in (ask, lambda: _openai_respond(settings)):
+            with pytest.raises(ModelNotAllowedError):
+                call()
+        assert sent == []
+        return
+    assert ask() == "{}"
+    route = "/responses" if entry is OPENAI else "/chat/completions"
+    assert sent == [(entry["base_url"] + route, "Bearer " + entry["api_key"])]
+
+
+def _take_back(tmp_path, entry):
+    """Save a choice that no longer allows ``entry``."""
+    path = tmp_path / "config.json"
+    cfg = load_config(path)
+    cfg["model_access"] = "grok" if entry is OFFLINE else "offline"
+    save_config(cfg, path)
+
+
+def _lookup_call(entry):
+    """A model's answer that asks for a lookup."""
+    name, arguments = "search_documents", '{"query": "crown"}'
+    if entry is OPENAI:
+        return {
+            "id": "x", "object": "response", "created_at": 0, "model": "m",
+            "output": [
+                {"id": "r", "type": "reasoning", "summary": [], "encrypted_content": "sealed"},
+                {"id": "f", "type": "function_call", "call_id": "c", "name": name,
+                 "arguments": arguments, "status": "completed"},
+            ],
+        }
+    return {
+        "id": "x", "object": "chat.completion", "created": 0, "model": "m",
+        "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {
+            "role": "assistant", "content": None,
+            "tool_calls": [{"id": "c", "type": "function",
+                            "function": {"name": name, "arguments": arguments}}],
+        }}],
+    }
+
+
+@pytest.mark.parametrize("taken_back", [False, True])
+@pytest.mark.parametrize("entry", ENTRIES, ids=lambda entry: entry["id"])
+def test_a_choice_taken_back_stops_between_lookups(tmp_path, sent, entry, taken_back):
+    path = tmp_path / "campaign.db"
+    db = get_db(path)
+    db.execute("INSERT INTO notes (title, content) VALUES ('Crown', 'The crown is cursed.')")
+    db.commit()
+    db.close()
+    settings = _settings(tmp_path, "all", entry)
+
+    def answer():
+        if len(sent) > 1:
+            return None
+        if taken_back:
+            _take_back(tmp_path, entry)
+        return 200, _lookup_call(entry)
+
+    sent.answer = answer
+
+    def ask():
+        return complete(
+            settings, "system", "PLAYER ACTION\nLook", tool_db_path=path,
+            model_profiles={model_profile_key(entry): ["tool_use", "structured_json"]},
+        )
+
+    if not taken_back:
+        assert ask() == "{}"
+        assert len(sent) == 2 and "cursed" in json.dumps(sent.bodies[1])
+        return
+    with pytest.raises(ModelNotAllowedError):
+        ask()
+    assert len(sent) == 1 and "cursed" not in json.dumps(sent.bodies)
+
+
+@pytest.mark.parametrize("status", [400, 500])
+@pytest.mark.parametrize("entry", ENTRIES, ids=lambda entry: entry["id"])
+def test_a_choice_taken_back_stops_every_second_attempt(tmp_path, sent, entry, status):
+    """400 is asked again without JSON mode, 500 by the openai library itself."""
+    settings = _settings(tmp_path, "all", entry)
+
+    def answer():
+        _take_back(tmp_path, entry)
+        return status, {"error": {"message": "no"}}
+
+    sent.answer = answer
+    with pytest.raises(ModelNotAllowedError):
+        complete(settings, "system", "user")
+    assert len(sent) == 1
+
+
+def test_a_choice_taken_back_stops_the_capability_tests(tmp_path, sent):
+    settings = _settings(tmp_path, "all", OPENAI)
+    sent.answer = lambda: _take_back(tmp_path, OPENAI)
+    with pytest.raises(ModelNotAllowedError):
+        run_capability_tests(settings)
+    assert len(sent) == 1
+
+
+def test_openai_is_asked_to_store_nothing(tmp_path, sent):
+    path = tmp_path / "campaign.db"
+    get_db(path).close()
+    settings = _settings(tmp_path, "all", OPENAI)
+    sent.answer = lambda: (200, _lookup_call(OPENAI)) if len(sent) == 1 else None
+    complete(settings, "system", "PLAYER ACTION\nLook", tool_db_path=path, model_profiles={})
+    first, second = sent.bodies
+    for body in (first, second):
+        assert body["store"] is False
+        assert body["include"] == ["reasoning.encrypted_content"]
+    # The reasoning goes back as it came, without empty fields added.
+    assert second["input"][1:3] == _lookup_call(OPENAI)["output"]
+    complete(settings, "system", "user")
+    assert sent.bodies[-1]["store"] is False
+    # Other servers may refuse a field they do not know.
+    for entry in (OFFLINE, GROK):
+        complete(_settings(tmp_path, "all", entry), "system", "user")
+        assert "store" not in sent.bodies[-1]
+
+
+def test_an_openai_model_that_does_not_reason_still_answers(tmp_path, sent):
+    path = tmp_path / "campaign.db"
+    get_db(path).close()
+    settings = _settings(tmp_path, "all", OPENAI)
+    refusal = {"error": {"message": "Encrypted content is not supported with this model."}}
+    sent.answer = lambda: (
+        (400, refusal) if "include" in sent.bodies[-1]
+        else (200, _lookup_call(OPENAI)) if len(sent) == 2 else None)
+    complete(settings, "system", "PLAYER ACTION\nLook", tool_db_path=path, model_profiles={})
+    assert ["include" in body for body in sent.bodies] == [True, False, False]
+    assert all(body["store"] is False for body in sent.bodies)
+    # Any other refusal is shown, not tried again.
+    sent.bodies.clear()
+    sent.answer = lambda: (400, {"error": {"message": "no such model"}})
+    with pytest.raises(openai.BadRequestError):
+        complete(settings, "system", "PLAYER ACTION\nLook", tool_db_path=path, model_profiles={})
+    assert len(sent.bodies) == 1
+
+
+@pytest.mark.parametrize("content", [None, "{broken", "[]"])
+def test_an_unreadable_choice_allows_nothing_new(tmp_path, sent, content):
+    settings = _settings(tmp_path, "openai", OFFLINE)
+    path = Path(settings["config_path"])
+    path.unlink() if content is None else path.write_text(content, encoding="utf-8")
+    for call in CALLS.values():
+        with pytest.raises(ModelNotAllowedError):
+            call(settings)
+    assert sent == []
+
+
+def test_a_local_address_with_a_password_uses_it(tmp_path, sent):
+    address = OFFLINE["base_url"].replace("//", "//me:p%40ss@")
+    complete({**_settings(tmp_path, "offline", OFFLINE), "base_url": address}, "system", "user")
+    assert sent.headers[-1]["authorization"] == "Basic " + b64encode(b"me:p@ss").decode()
+
+
+def test_capability_tests_fit_each_service(tmp_path, sent):
+    for entry in ENTRIES:
+        run_capability_tests(_settings(tmp_path, "all", entry))
+        limits = {"temperature", "max_tokens"} & set(sent.bodies[-1])
+        assert limits == (set() if entry is OPENAI else {"temperature", "max_tokens"})
+
+
+def test_the_librarys_environment_headers_stay_out(tmp_path, sent, monkeypatch):
+    monkeypatch.setenv("OPENAI_ORG_ID", "org-id")
+    monkeypatch.setenv("OPENAI_PROJECT_ID", "project-id")
+    monkeypatch.setenv("OPENAI_ADMIN_KEY", "admin-key")
+    monkeypatch.setenv(
+        "OPENAI_CUSTOM_HEADERS",
+        "Authorization: Bearer gateway-secret\nX-Gateway: gateway-secret\n"
+        "Host: elsewhere.example\nUser-Agent: gateway-secret\nOpenAI-Project: gateway-secret\n"
+        "X-Stainless-Gateway: gateway-secret\nX-Stainless-Raw-Response: gateway-secret",
+    )
+    path = tmp_path / "campaign.db"
+    get_db(path).close()
+    account = {"openai-organization": "org-id", "openai-project": "project-id"}
+    for entry in ENTRIES:
+        settings = _settings(tmp_path, "all", entry)
+        complete(settings, "system", "user")
+        complete(settings, "system", "PLAYER ACTION\nLook", tool_db_path=path, model_profiles={})
+        if entry is OFFLINE:
+            # As the web table uses it, with a changed copy of the client.
+            local_openai_client(settings).with_options(max_retries=0).chat.completions.create(
+                model="m", messages=[]
+            )
+        for headers in sent.headers:
+            assert "secret" not in str(headers) and "admin" not in str(headers)
+            assert headers["authorization"] == "Bearer " + entry["api_key"]
+            assert headers["host"] == entry["base_url"].split("/")[2]
+            assert {k: v for k, v in headers.items() if k.startswith("openai-")} == (
+                account if entry is OPENAI else {}
+            )
+        sent.headers.clear()
+
+
+@pytest.mark.parametrize("access, entry, allowed", EVERY_CHOICE)
+def test_the_choice_holds_for_the_consult_command(
+    tmp_path, sent, monkeypatch, capsys, access, entry, allowed
+):
+    monkeypatch.setattr(llm_config, "CONFIG_PATH", _config(
+        tmp_path, model_access=access, default_model_id=entry["id"],
+        models=[{**one, "thinking": "off"} for one in ENTRIES],
+    ))
+    code = consult_main(["--campaign", str(tmp_path / "campaign.db"), "--action", "I look around."])
+    out, err = capsys.readouterr()
+    if not allowed:
+        assert (code, out, sent) == (1, "", [])
+        assert "Models allowed" in err and entry["api_key"] not in err
+        return
+    assert code == 0 and json.loads(out)["possible"] is True
+    assert sent == [(entry["base_url"] + "/chat/completions", "Bearer " + entry["api_key"])]
+    fields = {"reasoning_effort", "enable_thinking", "chat_template_kwargs"} & set(sent.bodies[0])
+    assert fields == {
+        "home": {"reasoning_effort"},
+        "grok": {"enable_thinking", "chat_template_kwargs"},
+        "openai": set(),
+    }[entry["id"]]
 
 
 @pytest.mark.parametrize("access", [None, "", "online", True, ["both"]])
@@ -136,14 +409,15 @@ def test_new_settings_are_offline_only(tmp_path):
     assert [entry["provider"] for entry in cfg["models"]] == ["openai_compatible"]
 
 
-def test_environment_key_goes_to_grok_only(tmp_path, sent):
-    for entry in (OFFLINE, GROK):
-        settings = {**_settings(tmp_path, "both", entry), "api_key": ""}
+def test_environment_keys_go_to_their_own_service_only(tmp_path, sent):
+    for entry in ENTRIES:
+        settings = {**_settings(tmp_path, "all", entry), "api_key": ""}
         for call in CALLS.values():
             call(settings)
     assert {(url.split("/v1/")[0], key) for url, key in sent} == {
         ("http://127.0.0.1:11434", "Bearer local"),
         ("https://api.x.ai", "Bearer environment-key"),
+        ("https://api.openai.com", "Bearer openai-environment-key"),
     }
 
 
@@ -153,8 +427,8 @@ def test_grok_without_any_key_says_so(monkeypatch):
         resolve_api_key({"provider": "spacexai"})
 
 
-@pytest.mark.parametrize("access", ["offline", "both"])
-@pytest.mark.parametrize("url", [GROK_BASE_URL, "https://1.1.1.1/v1"])
+@pytest.mark.parametrize("access", ["offline", "both", "all"])
+@pytest.mark.parametrize("url", [GROK_BASE_URL, OPENAI_BASE_URL, "https://1.1.1.1/v1"])
 def test_an_offline_entry_is_no_way_out(tmp_path, sent, monkeypatch, access, url):
     monkeypatch.setattr(
         "sakaki_gm.local_net.require_local_url.__kwdefaults__",
@@ -185,6 +459,37 @@ def test_grok_is_only_used_at_its_own_address(sent, url):
     assert sent == []
 
 
+@pytest.mark.parametrize(
+    "url",
+    [OFFLINE_URL, GROK_BASE_URL, "http://api.openai.com/v1", "https://api.openai.com.example/v1", ""],
+)
+def test_openai_is_only_used_at_its_own_address(sent, url):
+    settings = {**OPENAI, "base_url": url, "model_access": "all"}
+    for call in (list_models, _openai_respond, model_openai_client):
+        with pytest.raises(RuntimeError):
+            call(settings)
+    assert sent == []
+
+
+def test_an_openai_entry_moved_elsewhere_turns_offline_and_loses_its_key():
+    for url in ("http://10.0.0.5/v1", GROK_BASE_URL):
+        for before_choice in (False, True):
+            entry = normalize_model_entry({**OPENAI, "base_url": url}, before_choice=before_choice)
+            assert (entry["provider"], entry["api_key"]) == ("openai_compatible", "")
+    entry = normalize_model_entry({**OPENAI, "base_url": ""})
+    assert (entry["provider"], entry["base_url"]) == ("openai", OPENAI_BASE_URL)
+
+
+@pytest.mark.parametrize("saved_provider", ["openai", "openai_compatible"])
+def test_openai_saved_before_the_choice_loads_but_stays_off(tmp_path, saved_provider):
+    path = _config(tmp_path, models=[{**OPENAI, "provider": saved_provider}])
+    for _ in range(2):  # as loaded, and again after saving
+        cfg = load_config(path)
+        assert {key: get_model(cfg)[key] for key in OPENAI} == OPENAI
+        assert cfg["model_access"] == "offline"
+        save_config(cfg, path)
+
+
 def test_a_grok_entry_moved_elsewhere_turns_offline_and_loses_its_key():
     entry = normalize_model_entry({**GROK, "base_url": "http://10.0.0.5/v1"})
     assert (entry["provider"], entry["api_key"]) == ("openai_compatible", "")
@@ -193,15 +498,17 @@ def test_a_grok_entry_moved_elsewhere_turns_offline_and_loses_its_key():
     assert (entry["provider"], entry["base_url"]) == ("spacexai", GROK_BASE_URL)
 
 
-def test_the_local_client_refuses_grok_settings(sent):
+@pytest.mark.parametrize("entry", [GROK, OPENAI])
+def test_the_local_client_refuses_online_settings(sent, entry):
     # The table's story teller uses this client directly.
-    for url in (GROK_BASE_URL, OFFLINE_URL):
+    for url in (entry["base_url"], OFFLINE_URL):
         with pytest.raises(NotLocalError):
-            local_openai_client({**GROK, "base_url": url, "model_access": "both"})
+            local_openai_client({**entry, "base_url": url, "model_access": "all"})
 
 
-def test_grok_does_not_follow_redirects(monkeypatch):
-    settings = {**GROK, "model_access": "both"}
+@pytest.mark.parametrize("entry", [GROK, OPENAI])
+def test_online_services_do_not_follow_redirects(monkeypatch, entry):
+    settings = {**entry, "model_access": "all"}
     client = model_openai_client(settings)
     assert client._client.follow_redirects is False
     client.close()
@@ -209,7 +516,7 @@ def test_grok_does_not_follow_redirects(monkeypatch):
     asked = []
 
     class Redirecting(urllib.request.HTTPSHandler):
-        """Stands in for Grok's server and answers with a redirect."""
+        """Stands in for the service's server and answers with a redirect."""
 
         def https_open(self, request):
             asked.append(request.full_url)
@@ -226,29 +533,68 @@ def test_grok_does_not_follow_redirects(monkeypatch):
     for call in (list_models, check_connection):
         with pytest.raises(RuntimeError, match="HTTP 302"):
             call(settings)
-    assert asked == [GROK_BASE_URL + "/models"] * 2
+    assert asked == [entry["base_url"] + "/models"] * 2
 
 
-@pytest.mark.parametrize("access", ["offline", "grok", "both"])
-def test_ask_gm_carries_the_choice(tmp_path, monkeypatch, access):
+@pytest.fixture
+def desk(tmp_path, monkeypatch):
+    """The desk's Ask GM and consult code on a real campaign, without a window."""
     pytest.importorskip("tkinter")
     from sakaki_gm.ui import main_window
 
-    used = []
-    monkeypatch.setattr(main_window, "build_messages", lambda *_a, **_k: ("system", "user"))
-    monkeypatch.setattr(
-        main_window, "complete", lambda settings, *_a, **_k: used.append(settings) or "{}"
-    )
-    monkeypatch.setattr(
-        main_window.threading, "Thread",
-        lambda target, daemon: type("Now", (), {"start": staticmethod(target)}),
-    )
-    window = MagicMock(_ask_busy=False)
-    window.config_path = _config(tmp_path, model_access=access, models=[GROK])
+    class Finished(main_window.threading.Thread):
+        def start(self):
+            super().start()
+            self.join()
+
+    monkeypatch.setattr(main_window.threading, "Thread", Finished)
+    window = MagicMock(_ask_busy=False, _pending_consult=None)
+    window.db_path = tmp_path / "campaign.db"
+    window.db = get_db(window.db_path)
+    window._desk_seat.return_value = None
     window.action_entry.get.return_value = "Look around"
     window.desk_mode_var.get.return_value = "gm"
-    main_window.MainWindow.ask_gm(window)
-    assert [(s["provider"], s["model_access"]) for s in used] == [("spacexai", access)]
+    window.root.after.side_effect = lambda _delay, call: call()
+    for name in ("ask_gm", "_ask_tell_story", "consult_referee_desk"):
+        method = getattr(main_window.MainWindow, name)
+        setattr(window, name, method.__get__(window))
+    yield window
+    window.db.close()
+
+
+def _failure(window):
+    return [type(call.args[0]) for call in window._ask_failed.call_args_list]
+
+
+@pytest.mark.parametrize("access, entry, allowed", EVERY_CHOICE)
+def test_the_choice_holds_at_the_desk(tmp_path, sent, desk, access, entry, allowed):
+    desk.config_path = _config(
+        tmp_path, model_access=access, models=ENTRIES, default_model_id=entry["id"]
+    )
+    for ask, finished in (
+        (desk.ask_gm, desk._ask_check_finished),
+        (lambda: desk._ask_tell_story(None), desk._ask_finished),
+        (desk.consult_referee_desk, desk._consult_finished),
+    ):
+        ask()
+        assert finished.called is allowed
+    assert _failure(desk) == ([] if allowed else [ModelNotAllowedError] * 3)
+    assert len(sent) == (3 if allowed else 0)
+    for url, authorization in sent:
+        assert url.startswith(entry["base_url"] + "/")
+        assert authorization == "Bearer " + entry["api_key"]
+
+
+def test_the_story_obeys_a_choice_changed_after_the_check(tmp_path, sent, desk):
+    desk.config_path = _config(tmp_path, model_access="all", models=[OPENAI])
+    desk.ask_gm()
+    assert len(sent) == 1
+    cfg = load_config(desk.config_path)
+    cfg["model_access"] = "grok"
+    save_config(cfg, desk.config_path)
+    desk._ask_tell_story(None)
+    assert len(sent) == 1
+    assert _failure(desk) == [ModelNotAllowedError]
 
 
 @pytest.mark.parametrize("saved_provider", ["spacexai", "SpaceXAI", "openai_compatible"])
@@ -307,6 +653,7 @@ def test_grok_uses_tools_when_unlabeled_or_fully_labeled():
         ("offline", ["Home (qwen)", "[Online, off] Grok (grok-4.7)"]),
         ("grok", ["[off] Home (qwen)", "[Online] Grok (grok-4.7)"]),
         ("both", ["Home (qwen)", "[Online] Grok (grok-4.7)"]),
+        ("offline_openai", ["Home (qwen)", "[Online, off] Grok (grok-4.7)"]),
     ],
 )
 def test_model_lists_mark_online_and_disallowed(tmp_path, access, labels):
@@ -326,7 +673,7 @@ def screen(tmp_path, monkeypatch):
     except tk.TclError as exc:
         pytest.skip(f"no display: {exc}")
     root.withdraw()
-    path = _config(tmp_path, models=[OFFLINE, GROK])
+    path = _config(tmp_path, models=ENTRIES)
     monkeypatch.setattr(llm_config, "CONFIG_PATH", path)
     monkeypatch.setattr(module.messagebox, "showinfo", lambda *_args: None)
     app = type("App", (), {"config_path": path, "root": root})()
@@ -357,6 +704,32 @@ def test_screen_asks_before_allowing_grok(screen, monkeypatch):
     assert len(answers) == 2
 
 
+def test_screen_names_the_service_that_was_off(screen, monkeypatch):
+    asked = []
+    monkeypatch.setattr(
+        screen.messagebox, "askyesno", lambda *args: asked.append(args) or True
+    )
+    _choose(screen, "both")
+    assert asked[0][0] == "Allow Grok" and "OpenAI" not in asked[0][1]
+    # Grok was allowed before, so only OpenAI is asked about.
+    assert _choose(screen, "all") == "all"
+    assert asked[1][0] == "Allow OpenAI" and "xAI" not in asked[1][1]
+    assert OPENAI_BASE_URL in asked[1][1]
+    _choose(screen, "openai")
+    _choose(screen, "offline")
+    assert len(asked) == 2
+    _choose(screen, "all")
+    assert asked[2][0] == "Allow Grok and OpenAI"
+
+
+def test_screen_does_not_turn_grok_into_openai_unasked(screen, monkeypatch):
+    monkeypatch.setattr(screen.messagebox, "askyesno", lambda *_args: True)
+    _choose(screen, "grok")
+    monkeypatch.setattr(screen.messagebox, "askyesno", lambda *_args: False)
+    for access in ("openai", "offline_openai", "all"):
+        assert _choose(screen, access) == "grok"
+
+
 def test_screen_shows_which_model_is_online(screen, monkeypatch):
     monkeypatch.setattr(screen.messagebox, "askyesno", lambda *_args: True)
     assert screen.place_hint.get().startswith("Offline")
@@ -370,6 +743,22 @@ def test_screen_shows_which_model_is_online(screen, monkeypatch):
     assert screen.model_entry_var.get() == "[Online] Grok (grok-4.7)"
 
 
+@pytest.mark.parametrize("field, other", [("model", "llama3.1:8b"), ("base_url", "http://10.0.0.5/v1")])
+def test_screen_labels_do_not_follow_a_typed_name(screen, field, other):
+    key = model_profile_key(OFFLINE)
+    for name in ("tool_use", "structured_json"):
+        screen.model_capabilities[name].set(True)
+    screen.save_llm()
+    getattr(screen, field).set(other)
+    # Save is pressed while the field still has the focus.
+    screen.save_llm()
+    profiles = load_config(screen.main_app.config_path)["model_profiles"]
+    assert profiles[key] == ["tool_use", "structured_json"]
+    assert profiles[model_profile_key({**OFFLINE, field: other})] == []
+    getattr(screen, field).set(OFFLINE[field])
+    assert screen.model_capabilities["tool_use"].get() is True
+
+
 def test_screen_never_carries_a_key_to_another_server(screen):
     def pick(provider):
         screen.provider.set(provider)
@@ -380,6 +769,12 @@ def test_screen_never_carries_a_key_to_another_server(screen):
     assert pick("openai_compatible") == ("gateway-key", OFFLINE_URL)
     # Typing Grok's address first does not hand it the gateway's key.
     screen.base_url.set(GROK_BASE_URL)
+    assert pick("spacexai") == ("", GROK_BASE_URL)
+    screen.api_key.set("typed-xai-key")
+    assert pick("openai") == ("", OPENAI_BASE_URL)
+    assert "OPENAI_API_KEY" in screen.key_hint.get()
+    assert screen.place_hint.get().startswith("ONLINE: runs at OpenAI")
+    screen.api_key.set("typed-openai-key")
     assert pick("spacexai") == ("", GROK_BASE_URL)
     screen.api_key.set("typed-xai-key")
     assert pick("openai_compatible") == ("", OFFLINE_URL)

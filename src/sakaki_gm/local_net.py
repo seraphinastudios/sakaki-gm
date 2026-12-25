@@ -1,15 +1,17 @@
 """Keep offline-model and table traffic inside the house.
 
 Every request to an offline model server or a campaign table goes through this
-module. The one online provider, Grok, is handled in model_net.py.
+module. The online services, Grok and OpenAI, are handled in model_net.py.
 The server must resolve only to loopback or private addresses, and
 environment proxies and redirects are not followed, because either could carry
 the request somewhere else.
 """
 import ipaddress
+import os
 import socket
 import urllib.request
-from urllib.parse import urlsplit
+from base64 import b64encode
+from urllib.parse import unquote, urlsplit
 
 
 class NotLocalError(RuntimeError):
@@ -81,19 +83,77 @@ def open_local(request, timeout):
     return opener.open(request, timeout=timeout)
 
 
-def local_openai_client(settings: dict, **options):
-    """An OpenAI-style client that can only reach a local server."""
-    from sakaki_gm.llm_config import is_online_model, resolve_api_key
+def openai_client(
+    api_key, base_url, *, trust_env, organization=False, before_request=None, **options
+):
+    """An OpenAI-style client that sends only the headers chosen here.
 
-    if is_online_model(settings):
-        # Its key must not reach a local server, whatever the address says.
-        raise NotLocalError("Grok is online. Choose an offline model here.")
-    base_url = require_local_url(settings.get("base_url"))
+    The openai library adds headers of its own from the environment:
+    OPENAI_CUSTOM_HEADERS, which can even replace the key, OPENAI_ORG_ID and
+    OPENAI_PROJECT_ID. They go to whatever server the client uses, so each
+    request's headers are written anew, and the last two are sent only with
+    ``organization``. ``before_request`` runs before every request, also before
+    the library's own retries, and may raise to stop it.
+    """
     from openai import DefaultHttpxClient, OpenAI
 
-    return OpenAI(
-        api_key=resolve_api_key(settings),
+    class Client(OpenAI):
+        def _prepare_options(self, options):
+            if before_request is not None:
+                before_request()
+            return super()._prepare_options(options)
+
+    authorization = f"Bearer {api_key}"
+    address = urlsplit(str(base_url))
+    if address.username or address.password:  # http://name:password@server
+        name, password = unquote(address.username or ""), unquote(address.password or "")
+        authorization = "Basic " + b64encode(f"{name}:{password}".encode()).decode()
+
+    def write_headers(request):
+        # The library reads this note of its own when the answer comes.
+        raw = request.headers.get("X-Stainless-Raw-Response")
+        headers = {
+            **({"X-Stainless-Raw-Response": raw} if raw in ("true", "stream", "raw") else {}),
+            "Host": request.url.netloc.decode("ascii"),
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "Content-Length": str(len(request.read())),
+            "User-Agent": "sakaki-gm",
+            "Authorization": authorization,
+        }
+        if organization:
+            for name, variable in (
+                ("OpenAI-Organization", "OPENAI_ORG_ID"),
+                ("OpenAI-Project", "OPENAI_PROJECT_ID"),
+            ):
+                if os.environ.get(variable):
+                    headers[name] = os.environ[variable]
+        request.headers.clear()
+        request.headers.update(headers)
+
+    return Client(
+        api_key=api_key,
         base_url=base_url,
-        http_client=DefaultHttpxClient(trust_env=False, follow_redirects=False),
+        http_client=DefaultHttpxClient(
+            trust_env=trust_env,
+            follow_redirects=False,
+            event_hooks={"request": [write_headers]},
+        ),
         **options,
+    )
+
+
+def local_openai_client(settings: dict, **options):
+    """An OpenAI-style client that can only reach a local server."""
+    from sakaki_gm.llm_config import online_service, resolve_api_key
+
+    service = online_service(settings)
+    if service:
+        # Its key must not reach a local server, whatever the address says.
+        raise NotLocalError(
+            f"{service.name} is online. Choose an offline model here."
+        )
+    base_url = require_local_url(settings.get("base_url"))
+    return openai_client(
+        resolve_api_key(settings), base_url, trust_env=False, **options
     )

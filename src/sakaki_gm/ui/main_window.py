@@ -21,6 +21,16 @@ from sakaki_gm.campaigns import (
     set_active,
 )  # campaign_name used for session campaign switches
 from sakaki_gm.db import get_db
+from sakaki_gm.ask_turn import (
+    acting_character_name,
+    bind_story_writes_to_actor,
+    build_check_messages,
+    build_story_messages,
+    check_belongs_to_actor,
+    parse_check_declaration,
+    seat_is_gm,
+    story_proposals_without_checks,
+)
 from sakaki_gm.gm import (
     apply_proposals,
     apply_updates,
@@ -29,8 +39,14 @@ from sakaki_gm.gm import (
     format_clipboard,
     parse_reply,
     proposal_summary_lines,
+    settle_roll_check,
 )
 from sakaki_gm.llm_client import complete
+from sakaki_gm.referee import (
+    consult_referee,
+    consult_roll_proposals,
+    format_consult_text,
+)
 from sakaki_gm.llm_config import (
     AI_ASSIST_MODES,
     CONFIG_PATH,
@@ -67,6 +83,7 @@ from sakaki_gm.ui.gm_tools import (
     run_request_roll,
     run_set_character_knowledge,
     run_set_turn_phase,
+    run_settled_roll_dialog,
     run_sync_awareness,
 )
 from sakaki_gm.ui.log_panel import LogPanel
@@ -101,6 +118,7 @@ class MainWindow:
         self._disconnect_prompted = False
         self._loading_campaigns = False
         self._ask_busy = False
+        self._pending_consult = None
         legacy = legacy_db if legacy_db is not None else None
         if legacy_db is None:
             from sakaki_gm.db import LEGACY_DB
@@ -226,7 +244,9 @@ class MainWindow:
         self.characters_module = CharactersModule(self.notebook, self.db, self)
         self.world_module = WorldModule(self.notebook, self.db)
         self.documents_module = DocumentsModule(self.notebook, self.db)
-        self.geography_module = GeographyModule(self.notebook, self.db)
+        self.geography_module = GeographyModule(
+            self.notebook, self.db, db_path=self.db_path
+        )
         self.items_module = ItemsModule(self.notebook, self.db)
         self.quests_module = QuestsModule(self.notebook, self.db)
         self.actors_module = ActorsModule(self.notebook, self.db)
@@ -341,6 +361,10 @@ class MainWindow:
         self.action_entry.bind("<Return>", lambda _event: self.ask_gm())
         self.ask_button = ttk.Button(bottom, text="Ask GM", command=self.ask_gm)
         self.ask_button.pack(side=tk.RIGHT, padx=5)
+        self.consult_button = ttk.Button(
+            bottom, text="Consult Referee", command=self.consult_referee_desk
+        )
+        self.consult_button.pack(side=tk.RIGHT, padx=5)
         self.copy_prompt_button = ttk.Button(
             bottom, text="Copy Prompt", command=self.copy_prompt
         )
@@ -611,7 +635,7 @@ class MainWindow:
         self.characters_module.set_db(new_db)
         self.world_module.set_db(new_db)
         self.documents_module.set_db(new_db)
-        self.geography_module.set_db(new_db)
+        self.geography_module.set_db(new_db, db_path=self.db_path)
         self.items_module.set_db(new_db)
         self.quests_module.set_db(new_db)
         self.actors_module.set_db(new_db)
@@ -721,7 +745,7 @@ class MainWindow:
         self.characters_module.set_db(self.db)
         self.world_module.set_db(self.db)
         self.documents_module.set_db(self.db)
-        self.geography_module.set_db(self.db)
+        self.geography_module.set_db(self.db, db_path=self.db_path)
         self.items_module.set_db(self.db)
         self.quests_module.set_db(self.db)
         self.actors_module.set_db(self.db)
@@ -1054,12 +1078,27 @@ class MainWindow:
         elif self.campaign_admin.winfo_ismapped():
             self.campaign_admin.pack_forget()
 
-        if surface_visible("copy_prompt", mode):
-            if not self.copy_prompt_button.winfo_ismapped():
-                self.copy_prompt_button.pack(
+        consult_packed = self.consult_button.winfo_manager() == "pack"
+        if surface_visible("consult_referee", mode):
+            if not consult_packed:
+                self.consult_button.pack(
                     side=tk.RIGHT, padx=5, before=self.ask_button
                 )
-        elif self.copy_prompt_button.winfo_ismapped():
+        elif consult_packed:
+            self.consult_button.pack_forget()
+
+        copy_packed = self.copy_prompt_button.winfo_manager() == "pack"
+        if surface_visible("copy_prompt", mode):
+            if not copy_packed:
+                before = (
+                    self.consult_button
+                    if self.consult_button.winfo_manager() == "pack"
+                    else self.ask_button
+                )
+                self.copy_prompt_button.pack(
+                    side=tk.RIGHT, padx=5, before=before
+                )
+        elif copy_packed:
             self.copy_prompt_button.pack_forget()
 
         self.location_entry.configure(
@@ -1086,6 +1125,7 @@ class MainWindow:
             self.ask_status_var.set(label)
             self.ask_button.configure(text="Asking…")
             self.ask_button.state(["disabled"])
+            self.consult_button.state(["disabled"])
             self.copy_prompt_button.state(["disabled"])
             self.action_entry.configure(state="disabled")
             self.root.config(cursor="watch")
@@ -1100,6 +1140,7 @@ class MainWindow:
             self.ask_status_var.set("")
             self.ask_button.configure(text=self._ask_button_label())
             self.ask_button.state(["!disabled"])
+            self.consult_button.state(["!disabled"])
             self.copy_prompt_button.state(["!disabled"])
             self.action_entry.configure(state="normal")
             self.root.config(cursor="")
@@ -1144,6 +1185,130 @@ class MainWindow:
         if hasattr(self, "settings_module"):
             self.settings_module.reload_desk_ai_controls()
 
+    def consult_referee_desk(self):
+        """Optional GM consult. Ask GM stays the play control."""
+        if self._ask_busy:
+            return
+        if normalize_desk_mode(self.desk_mode_var.get()) != "gm":
+            return
+        action = self.action_entry.get().strip()
+        if not action:
+            return
+        desk_seat = self._desk_seat()
+        seat_id = desk_seat["id"] if desk_seat else None
+        cfg = load_config(self.config_path)
+        entry = resolve_ask_model(cfg, desk_mode="gm")
+        settings = request_settings(cfg, entry, self.config_path)
+        assist = effective_ai_assist_mode(cfg, model_entry=entry)
+        model_name = str(settings.get("model") or "").strip()
+        self._set_ask_busy(True, model=model_name)
+        self.ask_status_var.set(
+            "Consulting Referee…"
+            + (f" ({model_name})" if model_name else "")
+        )
+        online_note = " (online model)" if is_online_model(entry) else ""
+        self.log_panel.add_entry(
+            "System",
+            f"Consulting the Referee{online_note} for a suggestion…",
+            visibility="gm",
+        )
+
+        db_path = self.db_path
+
+        def complete_fn(system, user, *, lookup, scratch):
+            return complete(
+                settings,
+                system,
+                user,
+                tool_db_path=db_path,
+                scratch=scratch,
+                assist_mode=assist,
+                lookup=False,
+            )
+
+        def work():
+            try:
+                # SQLite refuses the desk's connection in another thread.
+                db = get_db(db_path)
+                try:
+                    consult = consult_referee(
+                        db,
+                        action,
+                        complete_fn=complete_fn,
+                        seat_id=seat_id,
+                        assist_mode=assist,
+                    )
+                finally:
+                    db.close()
+            except Exception as exc:
+                self.root.after(0, lambda err=exc: self._ask_failed(err))
+                return
+            self.root.after(
+                0,
+                lambda result=consult, typed=action: self._consult_finished(
+                    result, typed
+                ),
+            )
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _consult_finished(self, consult, action: str):
+        self._set_ask_busy(False)
+        text = format_consult_text(consult)
+        self.log_panel.add_entry("System", text, visibility="gm")
+        use_checks = self._consult_choice_dialog(
+            text, can_use=bool(consult.possible and consult.checks)
+        )
+        if use_checks:
+            self._pending_consult = {
+                "action": action,
+                "consult": consult,
+            }
+            self.log_panel.add_entry(
+                "System",
+                "Suggested checks kept for the next Ask GM. "
+                "Ask GM still asks before any roll.",
+                visibility="gm",
+            )
+        else:
+            self._pending_consult = None
+            self.log_panel.add_entry(
+                "System",
+                "Referee suggestion skipped.",
+                visibility="gm",
+            )
+
+    def _consult_choice_dialog(self, text: str, *, can_use: bool) -> bool:
+        """Show the consult card. Skip leaves Ask GM unchanged."""
+        choice = {"use": False}
+        dialog = tk.Toplevel(self.root)
+        dialog.title("Referee consult")
+        dialog.transient(self.root)
+        dialog.grab_set()
+        body = tk.Text(dialog, width=72, height=16, wrap=tk.WORD, font=("Georgia", 11))
+        body.pack(fill=tk.BOTH, expand=True, padx=12, pady=(12, 6))
+        body.insert("1.0", text)
+        body.configure(state="disabled")
+        buttons = ttk.Frame(dialog)
+        buttons.pack(fill=tk.X, padx=12, pady=(0, 12))
+
+        def skip():
+            choice["use"] = False
+            dialog.destroy()
+
+        def use():
+            choice["use"] = True
+            dialog.destroy()
+
+        ttk.Button(buttons, text="Skip", command=skip).pack(side=tk.RIGHT, padx=4)
+        if can_use:
+            ttk.Button(
+                buttons, text="Use suggested checks", command=use
+            ).pack(side=tk.RIGHT, padx=4)
+        dialog.protocol("WM_DELETE_WINDOW", skip)
+        dialog.wait_window()
+        return bool(choice["use"])
+
     def ask_gm(self):
         if self._ask_busy:
             return
@@ -1155,29 +1320,21 @@ class MainWindow:
         self.documents_module.save_current(quiet=True)
         self.settings_module.save_system_prompt(quiet=True)
         desk_seat = self._desk_seat()
-        system, user = build_messages(
-            self.db,
-            action,
-            include_reference_material=False,
-            seat_id=desk_seat["id"] if desk_seat else None,
-        )
+        seat_id = desk_seat["id"] if desk_seat else None
         cfg = load_config(self.config_path)
         seat = normalize_desk_mode(self.desk_mode_var.get())
         # Players never select a model; resolve_ask_model ignores overrides.
         entry = resolve_ask_model(cfg, desk_mode=seat)
-        settings = request_settings(cfg, entry)
+        settings = request_settings(cfg, entry, self.config_path)
         assist = effective_ai_assist_mode(cfg, model_entry=entry)
-        if assist == "muse":
-            user = (
-                user
-                + "\n\nASSIST MODE: muse. Return vivid narration and advice only. "
-                "Do not change campaign state: updates must be {} and proposals "
-                "must be []. Do not claim you applied writes."
-            )
         tool_db_path = self.db_path
         model_name = str(settings.get("model") or "").strip()
         turn_scratch = ScratchContext()
         self._pending_ask_assist = assist
+        self._pending_ask_action = action
+        self._pending_ask_seat_id = seat_id
+        self._pending_ask_settings = settings
+        self._pending_ask_tool_db = tool_db_path
         self.log_panel.add_entry(self._ask_speaker(), action)
         self.action_entry.delete(0, tk.END)
         self._set_ask_busy(True, model=model_name)
@@ -1186,31 +1343,246 @@ class MainWindow:
         purpose_note = (
             f", purpose={purpose}" if assist == "muse" and purpose else ""
         )
+        pending = getattr(self, "_pending_consult", None)
+        use_consult = (
+            isinstance(pending, dict)
+            and pending.get("action") == action
+            and pending.get("consult") is not None
+        )
+        if use_consult:
+            self._pending_consult = None
+            consult = pending["consult"]
+            proposals = consult_roll_proposals(self.db, consult)
+            self.log_panel.add_entry(
+                "System",
+                "Using the Referee suggestion for checks. "
+                "Ask GM still asks before any roll.",
+                visibility="gm",
+            )
+            self.root.after(
+                0,
+                lambda items=proposals, scratch=turn_scratch: (
+                    self._ask_suggested_checks(items, scratch)
+                ),
+            )
+            return
+        self._pending_consult = None
         online_note = "online " if is_online_model(entry) else ""
         self.log_panel.add_entry(
             "System",
             f"Asking {online_note}model{role_note}"
             f"{' (' + model_name + ')' if model_name else ''}"
-            f"{purpose_note}…",
+            f"{purpose_note} whether a check is needed…",
         )
+        check_system, check_user = build_check_messages(
+            self.db, action, seat_id=seat_id
+        )
+        if assist == "muse":
+            check_user += (
+                "\n\nASSIST MODE: muse. Declare whether a check is needed. "
+                "Do not change campaign state."
+            )
+        lookup_for_check = seat_is_gm(self.db, seat_id)
 
         def work():
             try:
                 reply = complete(
                     settings,
-                    system,
-                    user,
+                    check_system,
+                    check_user,
                     tool_db_path=tool_db_path,
                     scratch=turn_scratch,
                     assist_mode=assist,
+                    lookup=lookup_for_check,
                 )
             except Exception as exc:
                 self.root.after(0, lambda err=exc: self._ask_failed(err))
                 return
             self.root.after(
                 0,
-                lambda text=reply, scratch=turn_scratch: self._ask_finished(
+                lambda text=reply, scratch=turn_scratch: self._ask_check_finished(
                     text, scratch
+                ),
+            )
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _ask_check_finished(self, reply, scratch=None):
+        declaration = parse_check_declaration(reply)
+        settled = None
+        gm_seat = normalize_desk_mode(self.desk_mode_var.get()) == "gm"
+        action = getattr(self, "_pending_ask_action", "") or ""
+        seat_id = getattr(self, "_pending_ask_seat_id", None)
+        actor_name = acting_character_name(self.db, action, seat_id=seat_id)
+        if declaration.need_check and declaration.proposal:
+            if not check_belongs_to_actor(declaration.proposal, actor_name):
+                named = declaration.proposal.get("character") or "someone else"
+                self.log_panel.add_entry(
+                    "System",
+                    f"Check named {named}, not the acting character "
+                    f"{actor_name or 'unknown'}. Check skipped.",
+                )
+                declaration = parse_check_declaration(
+                    '{"need_check": false, "check": null}'
+                )
+        if declaration.need_check and declaration.proposal:
+            summary = proposal_summary_lines([declaration.proposal])
+            body = "\n".join(f"• {line}" for line in summary)
+            if not messagebox.askyesno(
+                "Check needed",
+                "This action needs a check. The engine will roll it before "
+                "any story is written:\n\n"
+                f"{body}\n\n"
+                "Roll this check now?",
+                parent=self.root,
+            ):
+                self.log_panel.add_entry(
+                    "System",
+                    "Check declined; story will proceed with no settled roll.",
+                )
+            else:
+                settled = settle_roll_check(self.db, declaration.proposal)
+                if settled.get("ok"):
+                    self.log_panel.add_entry(
+                        "Dice",
+                        settled["public_line"],
+                        visibility="table",
+                    )
+                    if settled.get("target") is not None:
+                        self.log_panel.add_entry(
+                            "System",
+                            f"Settled check vs {settled['target']}.",
+                        )
+                    self.ask_status_var.set("Settled roll — confirm to tell the story")
+                    if not run_settled_roll_dialog(
+                        self.root, settled, gm_seat=gm_seat
+                    ):
+                        self._set_ask_busy(False)
+                        self.log_panel.add_entry(
+                            "System",
+                            "Story held. The settled roll stays.",
+                        )
+                        return
+                else:
+                    self.log_panel.add_entry(
+                        "System",
+                        settled.get("line") or "Check could not be settled.",
+                    )
+                    settled = None
+        self._ask_tell_story(settled, scratch=scratch)
+
+    def _ask_suggested_checks(self, proposals, scratch=None):
+        """Roll Referee-suggested checks. Human confirm stays."""
+        gm_seat = normalize_desk_mode(self.desk_mode_var.get()) == "gm"
+        action = getattr(self, "_pending_ask_action", "") or ""
+        seat_id = getattr(self, "_pending_ask_seat_id", None)
+        actor_name = acting_character_name(self.db, action, seat_id=seat_id)
+        settled_list = []
+        for proposal in proposals or []:
+            if not check_belongs_to_actor(proposal, actor_name):
+                named = proposal.get("character") or "someone else"
+                self.log_panel.add_entry(
+                    "System",
+                    f"Check named {named}, not the acting character "
+                    f"{actor_name or 'unknown'}. Check skipped.",
+                )
+                continue
+            summary = proposal_summary_lines([proposal])
+            body = "\n".join(f"• {line}" for line in summary)
+            if not messagebox.askyesno(
+                "Check needed",
+                "This action needs a check. The engine will roll it before "
+                "any story is written:\n\n"
+                f"{body}\n\n"
+                "Roll this check now?",
+                parent=self.root,
+            ):
+                self.log_panel.add_entry(
+                    "System",
+                    "Check declined; story will proceed with no settled roll.",
+                )
+                continue
+            settled = settle_roll_check(self.db, proposal)
+            if settled.get("ok"):
+                self.log_panel.add_entry(
+                    "Dice",
+                    settled["public_line"],
+                    visibility="table",
+                )
+                if settled.get("target") is not None:
+                    self.log_panel.add_entry(
+                        "System",
+                        f"Settled check vs {settled['target']}.",
+                    )
+                self.ask_status_var.set(
+                    "Settled roll — confirm to tell the story"
+                )
+                if not run_settled_roll_dialog(
+                    self.root, settled, gm_seat=gm_seat
+                ):
+                    self._set_ask_busy(False)
+                    self.log_panel.add_entry(
+                        "System",
+                        "Story held. The settled roll stays.",
+                    )
+                    return
+                settled_list.append(settled)
+            else:
+                self.log_panel.add_entry(
+                    "System",
+                    settled.get("line") or "Check could not be settled.",
+                )
+        if len(settled_list) == 1:
+            self._ask_tell_story(settled_list[0], scratch=scratch)
+        elif settled_list:
+            self._ask_tell_story(settled_list, scratch=scratch)
+        else:
+            self._ask_tell_story(None, scratch=scratch)
+
+    def _ask_tell_story(self, settled, *, scratch=None):
+        action = getattr(self, "_pending_ask_action", "") or ""
+        seat_id = getattr(self, "_pending_ask_seat_id", None)
+        settings = getattr(self, "_pending_ask_settings", None) or {}
+        assist = getattr(self, "_pending_ask_assist", None) or "manager"
+        tool_db_path = getattr(self, "_pending_ask_tool_db", self.db_path)
+        story_system, story_user = build_story_messages(
+            self.db, action, seat_id=seat_id, settled=settled
+        )
+        if assist == "muse":
+            story_user += (
+                "\n\nASSIST MODE: muse. Return vivid narration and advice only. "
+                "Do not change campaign state: updates must be {} and proposals "
+                "must be []. Do not claim you applied writes."
+            )
+        model_name = str(settings.get("model") or "").strip()
+        self.log_panel.add_entry(
+            "System",
+            "Telling the story from public text"
+            + (" and the settled roll" if settled else "")
+            + (" with an online model" if is_online_model(settings) else "")
+            + (f" ({model_name})" if model_name else "")
+            + "…",
+        )
+        turn_scratch = scratch or ScratchContext()
+
+        def work():
+            try:
+                reply = complete(
+                    settings,
+                    story_system,
+                    story_user,
+                    tool_db_path=tool_db_path,
+                    scratch=turn_scratch,
+                    assist_mode=assist,
+                    lookup=False,
+                )
+            except Exception as exc:
+                self.root.after(0, lambda err=exc: self._ask_failed(err))
+                return
+            self.root.after(
+                0,
+                lambda text=reply, held=turn_scratch: self._ask_finished(
+                    text, held
                 ),
             )
 
@@ -1283,13 +1655,34 @@ class MainWindow:
             else:
                 self.log_panel.add_entry("System", "Muse mode: narration only")
             return
-        if parsed.updates:
-            for line in apply_updates(self.db, parsed.updates):
+        action = getattr(self, "_pending_ask_action", "") or ""
+        seat_id = getattr(self, "_pending_ask_seat_id", None)
+        actor_name = acting_character_name(self.db, action, seat_id=seat_id)
+        kept_updates, bound_proposals, held_proposals, held_lines = (
+            bind_story_writes_to_actor(
+                self.db, parsed.updates, parsed.proposals, actor_name
+            )
+        )
+        for line in held_lines:
+            self.log_panel.add_entry("System", line)
+        if kept_updates:
+            for line in apply_updates(self.db, kept_updates):
                 self.log_panel.add_entry("System", line)
         else:
             self.log_panel.add_entry("System", "No state updates in the reply")
-        if parsed.proposals:
-            self._review_proposals(parsed.proposals, scratch=scratch)
+        review = list(bound_proposals)
+        desk = self._desk_seat()
+        if held_proposals and desk is not None and desk.get("role") == "gm":
+            review.extend(held_proposals)
+        kept, ignored = story_proposals_without_checks(review)
+        if ignored:
+            self.log_panel.add_entry(
+                "System",
+                "Ignored roll_check in the story reply. "
+                "Checks are settled before the story.",
+            )
+        if kept:
+            self._review_proposals(kept, scratch=scratch)
         self.characters_module.refresh()
         self.load_location()
         self.world_module.reload()

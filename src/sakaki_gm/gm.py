@@ -76,6 +76,8 @@ bottle stats and item property sets (no LLM math). check is skill, ability, or
 attack. skill needs skill+dc; ability needs ability+dc; attack needs
 item_object_id (owned weapon copy or archetype) and ac (or dc), optional
 proficient/advantage/disadvantage.
+Desk Ask GM declares a needed check first. The app rolls and settles that
+check before any story is written. Do not invent a die, hit, miss, or damage.
 narration is table-facing story only. Never echo app or prompt bookkeeping
 (seat, desk, controller, operator, muse, model, scene pack, payload, bottle,
 or similar). In-world wording is fine when the fiction itself uses it.
@@ -157,11 +159,11 @@ def build_messages(
     acting character short state, place plus routes, and a short log tail.
     Clipboard copy keeps the full bottle dump when the flag is True.
 
-    ``seat_id`` selects whose bound PC is the acting character when the action
-    does not name someone (multi-player: each player seat owns a character_id;
-    GM temporary lease uses the GM seat's character_id). Pass the *desk* seat,
-    not the shared campaign ``active_seat_id``, so multi-window tables keep
-    each Ask lens on the correct controller.
+    ``seat_id`` selects the acting character: the desk seat's bound character,
+    or the character the GM seat currently controls. Naming another person in
+    the action does not change who acts. Pass the *desk* seat, not the shared
+    campaign ``active_seat_id``, so multi-window tables keep each Ask lens on
+    the correct controller.
     """
     played = action.strip()
     if not played.startswith("[Play]"):
@@ -668,6 +670,11 @@ def note_gm_ask_for_actors(
 def _select_acting_character(
     db, action: str, *, seat_id: int | None = None
 ):
+    """Who acts this Ask: the seat's bound character, or the GM-controlled one.
+
+    ``action`` is unused for selection. Naming another person in the typed
+    line must not switch the actor.
+    """
     from sakaki_gm.campaign_roles import (
         campaign_role_tokens,
         is_playerish_campaign_role,
@@ -681,13 +688,9 @@ def _select_acting_character(
     if not rows:
         return None
     by_id = {int(row["id"]): row for row in rows}
-    action_cf = (action or "").casefold()
-    for row in rows:
-        name = (row["name"] or "").strip()
-        if len(name) >= 2 and name.casefold() in action_cf:
-            return row
 
-    # Multi-player: the seated controller's bound character is the default lens.
+    # Multi-player: the seated controller's bound character is the lens.
+    # GM temporary control stores that character on the GM seat.
     bound_id = None
     seat = get_seat(db, seat_id) if seat_id is not None else None
     if seat is None:
@@ -700,7 +703,7 @@ def _select_acting_character(
         if bound_id in by_id:
             return by_id[bound_id]
 
-    # Prefer an explicit protagonist, then any other playerish role.
+    # Unbound desk: prefer an explicit protagonist, then any other playerish role.
     # Tokenize roles so "pc" does not match inside "NPC".
     protagonists = [
         row
@@ -1495,17 +1498,58 @@ def _resolve_owned_weapon(db, character_id: int, item_object_id: str) -> dict | 
     return {"name": name, "object_id": object_id, "weapon": weapon}
 
 
-def _apply_roll_check(db, proposal: dict) -> str:
-    """LLM requests the check; bottle stats + gear resolve the roll locally."""
+def format_public_check_result(result: dict, *, character: str, label: str) -> str:
+    """Table-facing dice line: die, bonus, and outcome. The DC stays with the GM."""
+    d20 = result["d20"]
+    roll_bit = str(d20["value"])
+    if d20["mode"] != "normal":
+        roll_bit = f"{d20['value']} ({d20['mode']} {d20['rolls']})"
+    parts = [
+        f"{character}: {label}",
+        f"d20 {roll_bit} {result['bonus']:+d} = {result['total']}",
+    ]
+    if "success" in result:
+        parts.append("success" if result["success"] else "failure")
+    damage = result.get("damage")
+    if isinstance(damage, dict) and damage.get("total") is not None:
+        dtype = f" {damage['damage_type']}" if damage.get("damage_type") else ""
+        parts.append(f"damage {damage['total']}{dtype}")
+    return " — ".join(parts)
+
+
+def settle_roll_check(db, proposal: dict, *, rng=None) -> dict:
+    """Engine-owned roll. The model never supplies the die or the arithmetic.
+
+    Returns ``{"ok": bool, "line": str, "public_line": str, "result": dict|None,
+    "character": str, "label": str, "skip": str|None}``.
+    """
     name = proposal["character"]
     row = _character_row(db, name)
     if row is None:
-        return f"Skipped roll_check for unknown character: {name}"
+        skip = f"Skipped roll_check for unknown character: {name}"
+        return {
+            "ok": False,
+            "line": skip,
+            "public_line": skip,
+            "result": None,
+            "character": name,
+            "label": proposal.get("summary") or proposal.get("check") or "check",
+            "skip": skip,
+        }
     data = _character_data(row)
     kind = proposal["check"]
     target = proposal.get("dc", proposal.get("ac"))
     if target is None:
-        return f"Skipped roll_check for {name}: missing dc/ac"
+        skip = f"Skipped roll_check for {name}: missing dc/ac"
+        return {
+            "ok": False,
+            "line": skip,
+            "public_line": skip,
+            "result": None,
+            "character": name,
+            "label": proposal.get("summary") or kind,
+            "skip": skip,
+        }
     advantage = bool(proposal.get("advantage"))
     disadvantage = bool(proposal.get("disadvantage"))
     label = proposal.get("summary") or kind
@@ -1519,32 +1563,77 @@ def _apply_roll_check(db, proposal: dict) -> str:
                 skill_row = candidate
                 break
         if skill_row is None:
-            return f"Skipped roll_check: unknown skill {skill_name!r}"
+            skip = f"Skipped roll_check: unknown skill {skill_name!r}"
+            return {
+                "ok": False,
+                "line": skip,
+                "public_line": skip,
+                "result": None,
+                "character": name,
+                "label": label,
+                "skip": skip,
+            }
         details = skill_check_bonus(data, skill_row)
         if details is None:
-            return f"Skipped roll_check: cannot score skill {skill_name!r}"
+            skip = f"Skipped roll_check: cannot score skill {skill_name!r}"
+            return {
+                "ok": False,
+                "line": skip,
+                "public_line": skip,
+                "result": None,
+                "character": name,
+                "label": label,
+                "skip": skip,
+            }
         bonus = details["bonus"]
         label = proposal.get("summary") or f"{details['skill']} ({details['ability']})"
     elif kind == "ability":
         details = ability_check_bonus(data, proposal["ability"])
         if details is None:
-            return f"Skipped roll_check: bad ability {proposal['ability']!r}"
+            skip = f"Skipped roll_check: bad ability {proposal['ability']!r}"
+            return {
+                "ok": False,
+                "line": skip,
+                "public_line": skip,
+                "result": None,
+                "character": name,
+                "label": label,
+                "skip": skip,
+            }
         bonus = details["bonus"]
         label = proposal.get("summary") or f"{details['ability'].upper()} check"
     else:
         weapon_info = _resolve_owned_weapon(db, row["id"], proposal["item_object_id"])
         if weapon_info is None:
-            return (
+            skip = (
                 f"Skipped roll_check: {name} has no weapon "
                 f"{proposal['item_object_id']!r}"
             )
+            return {
+                "ok": False,
+                "line": skip,
+                "public_line": skip,
+                "result": None,
+                "character": name,
+                "label": label,
+                "skip": skip,
+            }
         details = attack_bonus(
             data,
             weapon_info["weapon"],
             proficient=bool(proposal.get("proficient", False)),
         )
         if details is None:
-            return f"Skipped roll_check: cannot score attack for {name}"
+            skip = f"Skipped roll_check: cannot score attack for {name}"
+            return {
+                "ok": False,
+                "line": skip,
+                "public_line": skip,
+                "result": None,
+                "character": name,
+                "label": label,
+                "skip": skip,
+            }
         bonus = details["bonus"]
         damage_expression = weapon_info["weapon"].get("damage")
         label = (
@@ -1559,6 +1648,7 @@ def _apply_roll_check(db, proposal: dict) -> str:
         advantage=advantage,
         disadvantage=disadvantage,
         damage_expression=damage_expression if kind == "attack" else None,
+        rng=rng,
     )
     # Persist last bottle-resolved check on the character for follow-up turns.
     history = data.get("check_results")
@@ -1578,7 +1668,24 @@ def _apply_roll_check(db, proposal: dict) -> str:
         "UPDATE characters SET data=? WHERE id=?",
         (json.dumps(data, ensure_ascii=False), row["id"]),
     )
-    return format_check_result(result, character=name, label=label)
+    db.commit()
+    return {
+        "ok": True,
+        "line": format_check_result(result, character=name, label=label),
+        "public_line": format_public_check_result(
+            result, character=name, label=label
+        ),
+        "result": result,
+        "character": name,
+        "label": label,
+        "skip": None,
+        "target": int(target),
+    }
+
+
+def _apply_roll_check(db, proposal: dict) -> str:
+    """LLM requests the check; bottle stats + gear resolve the roll locally."""
+    return settle_roll_check(db, proposal)["line"]
 
 
 def _apply_spend_use(db, proposal: dict) -> str:

@@ -151,6 +151,30 @@ class RequestRollDialog(tk.Toplevel):
         self.destroy()
 
 
+def format_settled_roll_text(settled: dict, *, gm_seat: bool) -> str:
+    """Desk text for a roll the engine already settled."""
+    if not settled or not settled.get("ok"):
+        return (settled or {}).get("line") or "The check could not be settled."
+    lines = [settled.get("public_line") or settled.get("line") or ""]
+    if gm_seat and settled.get("target") is not None:
+        lines.append(f"Number to beat: {settled['target']}")
+        if settled.get("line") and settled.get("line") != settled.get("public_line"):
+            lines.append(settled["line"])
+    lines.append("Tell the story from this settled result?")
+    return "\n".join(line for line in lines if line)
+
+
+def run_settled_roll_dialog(parent, settled: dict, *, gm_seat: bool) -> bool:
+    """Show the engine roll and ask whether to tell the story."""
+    return bool(
+        messagebox.askyesno(
+            "Settled roll",
+            format_settled_roll_text(settled, gm_seat=gm_seat),
+            parent=parent,
+        )
+    )
+
+
 def run_request_roll(parent, db) -> Optional[dict[str, Any]]:
     """Dialog → awaiting_roll for the player seat hotseat."""
     ensure_default_session(db)

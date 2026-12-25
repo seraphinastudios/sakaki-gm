@@ -74,6 +74,8 @@ Use **Backup** in the campaign header to create a timestamped SQLite snapshot of
 
 The **Geography** tab is a query view over objects classified with geographic kinds such as region, settlement, area, or point. Objects remain part of a shared object graph and may have other relationships; the geography view does not constrain them to map-only links or grid/hex geometry. Entering a container through a `contains` relationship also offers an inferred exit to its parent when both objects are navigable; it is labeled as inferred rather than treated as a recorded route. Contained items do not automatically become navigable exits.
 
+After the GM opens one place, **Attach tile world…** copies an authored Tilewright folder that contains `world.jsonc` to `{bottle-stem}-maps/{object_id}/` beside the campaign file and stores a pointer in the bottle. **Detach** removes that pointer and deletes the copied folder. The original folder stays where it was. **Backup** still snapshots only the `.db` file. If a restore leaves a pointer whose sidecar files are gone, Geography shows **Tile world files missing**. A player seat sees known places only, and on a known place only whether a tile world is attached.
+
 ## Web table (in progress)
 
 A browser table for several players, run by offline models. See the
@@ -89,26 +91,32 @@ to the home network, and `sakaki-table --help` shows the rest.
 
 ## Model
 
-Settings has two presets:
+Settings has three presets:
 
 - `openai_compatible`: a local server such as Ollama or a LiteLLM gateway. It starts at `http://127.0.0.1:11434/v1`. A key is optional.
 - `spacexai`: Grok, online at `https://api.x.ai/v1`, model `grok-4.7`. The address is fixed. Leave the key blank to use `XAI_API_KEY`, or type a key in the password field.
+- `openai`: OpenAI, online at `https://api.openai.com/v1`, model `gpt-6.2-sol`. The address is fixed; the model field stays editable. Leave the key blank to use `OPENAI_API_KEY`, or type a key in the password field. Ask GM tool turns use the Responses API; turns without tools stay on Chat Completions. Both ask OpenAI not to store the request for later retrieval (`store: false`); what else it keeps is up to its own terms.
 
 **Models allowed** in Settings chooses which of them may be used:
 
 - **Offline models only** (the default): nothing is sent outside your network.
 - **Grok only (online)**: offline models are not used.
-- **Offline models and Grok (online)**: both can be configured side by side. The default model answers, and the GM can switch it in the **Model** list above the action bar.
+- **Offline models and Grok (online)**: both can be used side by side.
+- **OpenAI only (online)**, **Offline models and OpenAI (online)**, and **Offline models, Grok and OpenAI (online)**: the same for OpenAI. Allowing Grok never allows OpenAI, or the other way round.
 
-When you ask Grok, campaign text goes to xAI, including the players' writing and story secrets. Settings asks before it allows Grok. Model lists mark Grok with `[Online]`, and a model that the choice does not allow with `[off]`. Such a model is refused before anything is sent. A changed choice applies from the next question; one already being answered finishes.
+Several models can be configured. The default model answers, and the GM can switch it in the **Model** list above the action bar.
 
-To add Grok, choose what is allowed, press **Add**, choose the `spacexai` preset and press **Save**. Grok entries from older settings are kept with their labels and keys, but stay off until you allow them. An old Grok entry with any address other than `api.x.ai` becomes an offline entry without its key.
+When you ask Grok, campaign text goes to xAI; when you ask an OpenAI model, it goes to OpenAI. That includes the players' writing and story secrets. Settings asks before it allows a service that was off, and names it. Model lists mark Grok and OpenAI models with `[Online]`, and a model that the choice does not allow with `[off]`. Such a model is refused before anything is sent. This holds for Ask GM, Consult Referee, the `consult-referee` command and the tests in Settings. A changed choice applies from the next request, also within one Ask GM: between the check and the story, and between the lookups of one answer. Only a request already sent finishes.
 
-An offline model's server must be on this machine or its private network: any other address is refused before anything is sent. The same goes for joining a table. If a server's name also has a public address, use its private IP address instead. Proxies and redirects are not followed. `XAI_API_KEY` is never sent to an offline server.
+To add an online model, choose what is allowed, press **Add**, choose the `spacexai` or `openai` preset and press **Save**. Grok and OpenAI entries from older settings are kept with their labels and keys, but stay off until you allow them. An old Grok or OpenAI entry with any address other than its own service's becomes an offline entry without its key.
 
-**Thinking** sends offline models `reasoning_effort` (`none` for Off, `medium` for On), which Ollama and LiteLLM both accept. Grok gets `enable_thinking` instead.
+An offline model's server must be on this machine or its private network: any other address is refused before anything is sent. The same goes for joining a table. If a server's name also has a public address, use its private IP address instead. Proxies and redirects are not followed. `XAI_API_KEY` is only sent to xAI and `OPENAI_API_KEY` only to OpenAI. `OPENAI_ORG_ID` and `OPENAI_PROJECT_ID` also go only to OpenAI, and `OPENAI_CUSTOM_HEADERS` is not used.
 
-**Test** checks the `/models` endpoint. **Ask GM** sends the action as a `[Play]` turn.
+**Thinking** sends offline models `reasoning_effort` (`none` for Off, `medium` for On), which Ollama and LiteLLM both accept. Grok gets `enable_thinking` instead. OpenAI models get neither, so the setting has no effect on them.
+
+**Test** checks the `/models` endpoint. **Ask GM** sends the action as a `[Play]` turn. If the action needs a check, the model declares it, the engine rolls and settles the result, the desk shows that settled roll, and only then is the story written. The story call sees public text and the settled result. Game Master notes, hidden people, and GM-private log lines stay off the story call; the GM seat can still read them on the desk. The model does not roll or do the arithmetic.
+
+The GM seat also has **Consult Referee**. That consult is optional: it suggests whether the action looks possible, which checks the dice might settle, a difficulty word, and a short ruling. It does not roll, write the bottle, or tell the story. Ask GM without consulting skips it. Bots can invoke the same consult with `python -m sakaki_gm consult-referee --campaign PATH --action "…"`. See `docs/referee-consult.md`.
 
 Choose **Model-initiated tools** for models verified to use lookup tools reliably, or **App-retrieved context** for models that cannot initiate tool calls. Existing configurations default to Model-initiated tools.
 

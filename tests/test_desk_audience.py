@@ -28,6 +28,9 @@ def test_gm_only_surfaces_are_classified():
     assert "actors" in gm_only
     assert "settings" in gm_only
     assert "documents" in gm_only
+    assert "consult_referee" in gm_only
+    assert surface_visible("consult_referee", "player") is False
+    assert surface_visible("consult_referee", "gm") is True
     assert "geography" not in gm_only  # shared; knowledge-filtered for players
     assert "items" in gm_only
     assert "skills" in gm_only
