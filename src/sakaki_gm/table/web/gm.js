@@ -12,7 +12,8 @@ const EDITED = {
   characters: "people and their numbers", log: "the story or whispers", notes: "notes",
   quests: "quests", world: "the world or the place", objects: "places and items",
   object_links: "places and items", table_facts: "secrets", table_public: "public texts",
-  table_scene: "who is present", table_turns: "the story", table_whispers: "whispers",
+  table_scene: "who is present", table_turns: "the story or whispers",
+  table_whispers: "the story or whispers",
   character_skills: "skills",
 };
 const WHERE = { visible: "In view", hidden: "Hidden here", away: "Somewhere else" };
