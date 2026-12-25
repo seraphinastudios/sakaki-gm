@@ -894,8 +894,8 @@ def resolve(scene: Scene, actor: Person, verdict: dict, rng: random.Random, then
     if verdict.get("spell"):
         run.cast(verdict["spell"])
     results = {check["id"]: roll(check) for check in verdict["checks"]}
-    if verdict.get("nobody_hit"):
-        run.add(actor, "no target", name=verdict["nobody_hit"])
+    for blow in verdict.get("dropped", ()):
+        run.add(scene.by_name(blow["character"]), "no target", name=blow["text"])
 
     def earned(item: dict) -> bool:
         if item["when"] == "always":
@@ -1046,12 +1046,12 @@ def dice_line(roll: dict) -> str:
         if roll["d20"] in (1, 20):
             how = "two failures" if roll["d20"] == 1 else "back up with 1 hit point"
         return f"{who}: {roll['label']} — d20 {roll['d20']} — {how}"
-    if roll["kind"] == "fight over":
+    if roll["kind"] in ("fight over", "no target"):
         return roll["label"]
     if roll["kind"] == "initiative":
         others = ", ".join(f"{name} {total}" for name, total in roll["totals"].items())
         return f"Initiative: {who} {roll['label']}, then {others}"
-    if roll["kind"] in ("over", "held", "yield", "no target"):
+    if roll["kind"] in ("over", "held", "yield"):
         return f"{who}: {roll['label']}"
     on = f" on {roll['target']}" if roll["kind"] != "attack" and roll["target"] else ""
     text = f"{who}: {roll['label']}{on} — {_shown(roll)}"

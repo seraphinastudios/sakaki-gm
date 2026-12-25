@@ -1272,7 +1272,7 @@ def test_a_corpse_is_not_its_living_namesake(tmp_path):
     result = read(db, raw, "I stab the dead guard to make sure.")
     assert result["checks"][0]["target"] == "Guard"
     result = read(db, raw, "I stab the guard.")
-    assert result["nobody_hit"] == "Guard is already down. In view: Odile, Guard 2."
+    assert result["dropped"][0]["refusal"] == "Guard is already down. In view: Odile, Guard 2."
 
 
 @pytest.mark.parametrize("action", [
@@ -1344,10 +1344,6 @@ SAY_WHO = "Nobody was hit: say who you attack. Still standing: Snikket, Goblin, 
     (verdict(involves=["attack"]), "I attack again."),
     (verdict(involves=["other"]), "I attack."),
     (verdict(), "I attack."),
-    (verdict(possible=False, reason="not possible here"), "I attack."),
-    (nobody(involves=["talk", "attack"]), "I shout and attack."),
-    (nobody(involves=["travel", "attack"], move={"place": "The mill", "when": "always", "check": "none"}),
-     "I attack and then run to the mill."),
 ])
 def test_an_attack_on_nobody_costs_no_turn_and_tells_no_story(tmp_path, raw, action):
     game, db, ids, seen = three(tmp_path, [raw])
@@ -1359,12 +1355,8 @@ def test_an_attack_on_nobody_costs_no_turn_and_tells_no_story(tmp_path, raw, act
     assert store._fingerprint(db) == before and order(db)[0] == "Tess*"
 
 
-@pytest.mark.parametrize("raw", [
-    verdict(checks=[attack(target="Snikket")]), nobody(), verdict(involves=["attack"]), verdict(),
-    verdict(possible=False, reason="not possible here"),
-])
-def test_an_attack_on_the_fallen_says_so(tmp_path, raw):
-    game, db, ids, _seen = three(tmp_path, [raw])
+def test_an_attack_on_the_fallen_says_so(tmp_path):
+    game, db, ids, _seen = three(tmp_path, [verdict(checks=[attack(target="Snikket")])])
     change(db, ids.snikket, hp_current=0)
     with pytest.raises(engine.TurnRefused) as refused:
         game.take_turn(ids.tess, {ids.tess}, "I stab Snikket.")
@@ -1410,7 +1402,7 @@ def test_the_fallen_out_of_view_are_not_named_either(tmp_path):
     store.set_present(db, ids.snikket, visible=False)
     change(db, ids.snikket, hp_current=0)
     result = read(db, verdict(checks=[attack()]), "I stab Snikket.")
-    assert result["nobody_hit"] == "Nobody was hit: there is nobody like that within reach."
+    assert result["dropped"][0]["refusal"] == "Nobody was hit: there is nobody like that within reach."
 
 
 def test_the_only_enemy_in_view_is_meant(tmp_path):
@@ -1419,14 +1411,70 @@ def test_the_only_enemy_in_view_is_meant(tmp_path):
     assert turn.outcome["rolls"][0]["target"] == "Snikket"
 
 
-@pytest.mark.parametrize("action", [
+BESIDE_THE_POINT = [
     "I stab the rope.", "I attack the goblin.", "I throw my dagger at the lamp.", "I smash the door.",
-    "I attack the door again.", "I hit the next door with my dagger.",
-])
-def test_the_referee_looks_again_when_something_is_named(tmp_path, action):
-    _game, db, _ids, _seen = three(tmp_path, [])
+    "I attack the door again.", "I punch her.", "I break the window with my dagger.",
+    "I burst through the door.", "I shout and attack.", "I kick the sword away from Snikket.",
+    "I cut a strip of cloth and tie up Snikket.", "I cut the purse from Snikket.",
+    "I smash the door behind Snikket.",
+]
+
+
+@pytest.mark.parametrize("goblins", [1, 3])
+@pytest.mark.parametrize("fallen", [False, True])
+@pytest.mark.parametrize("action", BESIDE_THE_POINT)
+def test_only_a_plain_attack_is_decided_without_the_referee(tmp_path, action, fallen, goblins):
+    _game, db, ids, _seen = three(tmp_path, [], goblins=goblins)
+    if fallen:
+        change(db, ids.snikket, hp_current=0)
     with pytest.raises(prompts.InvalidAnswer, match="visible target"):
         read(db, nobody(), action)
+    with pytest.raises(prompts.InvalidAnswer, match="needs one of kind"):
+        read(db, verdict(involves=["attack"]), action)
+    result = read(db, verdict(involves=["other"]), action)
+    assert result["possible"] and result["checks"] == result["dropped"] == []
+
+
+@pytest.mark.parametrize("goblins", [1, 3])
+@pytest.mark.parametrize("fallen", [False, True])
+@pytest.mark.parametrize("name, action", [
+    ("Fire Bolt", "I cast fire bolt to light the torch."),
+    ("Fire Bolt", "I burn the rope with fire bolt."),
+    ("Fire Bolt", "I cast fire bolt at the rope."),
+    ("Fire Bolt", "I cast fire bolt at the barrel next to Snikket."),
+    ("Shatter", "I cast shatter to break the window."),
+])
+def test_a_spell_at_a_thing_hits_nobody(tmp_path, name, action, fallen, goblins):
+    _game, db, ids, _seen = three(tmp_path, [], goblins=goblins)
+    change(db, ids.tess, **{"class": "Wizard", "level": 5, "spells": "Fire Bolt, Shatter"})
+    if fallen:
+        change(db, ids.snikket, hp_current=0)
+    elif "Snikket" in action:
+        pytest.skip("whoever stands and is named counts as the target")
+    result = read(db, spell(name), action)
+    assert result["possible"] and result["dropped"] == []
+    assert (result["spell"]["name"], result["spell"]["targets"]) == (name, [])
+
+
+def test_a_spell_at_the_fallen_keeps_its_slot(tmp_path):
+    _game, db, ids, _seen = three(tmp_path, [])
+    change(db, ids.tess, **{"class": "Wizard", "level": 5, "spells": "Hold Person"})
+    change(db, ids.snikket, hp_current=0)
+    result = read(db, spell("Hold Person", "Snikket"), "I cast hold person at Snikket.")
+    assert (result["spell"], result["possible"]) == (None, False)
+    assert result["dropped"][0]["refusal"] == (
+        "Snikket is already down. Still standing: Goblin, Goblin 2.")
+
+
+def test_friends_can_be_struck_and_healed(tmp_path):
+    _game, db, ids, _seen = three(tmp_path, [])
+    change(db, ids.tess, **{"class": "Cleric", "level": 5, "spells": "Cure Wounds"})
+    for hp in (20, 0):
+        change(db, ids.bram, hp_current=hp)
+        result = read(db, verdict(checks=[attack(target="Bram")]), "I stab Bram.")
+        assert result["checks"][0]["target"] == "Bram" and result["dropped"] == []
+        result = read(db, spell("Cure Wounds", "Bram"), "I heal Bram with cure wounds.")
+        assert result["spell"]["targets"] == ["Bram"] and result["dropped"] == []
 
 
 def test_the_rest_of_the_action_still_happens(tmp_path):
@@ -1436,31 +1484,34 @@ def test_the_rest_of_the_action_still_happens(tmp_path):
     before = store._fingerprint(db)
     turn = game.take_turn(ids.tess, {ids.tess}, "I stab Snikket and hide.")
     assert [r["kind"] for r in turn.outcome["rolls"]][:2] == ["skill", "no target"]
-    assert turn.dice[1] == "Tess: Snikket is already down. Still standing: Goblin, Goblin 2."
-    assert "Tess attacks nobody." in game.teller.told[0]
+    line = "Tess's blow at Snikket does not happen: Snikket is already down."
+    assert turn.dice[1] == line and line in game.teller.told[0]
     game.undo()
     assert store._fingerprint(db) == before and order(db)[0] == "Tess*"
 
 
-def test_a_potion_is_drunk_though_the_attack_has_no_target(tmp_path):
-    raw = nobody(potion={"name": "Potion of Healing", "drinker": "Tess"})
+def test_a_dropped_blow_says_whose_it_was(tmp_path, no_fight):
+    raw = verdict(checks=[
+        attack(target="Odile"), attack("Bram", "Longsword", "Snikket", id="c2")])
+    game, db, ids, _seen = brawl(tmp_path, [raw], 15, 1)
+    change(db, ids.snikket, hp_current=0)
+    turn = game.take_turn(
+        ids.tess, {ids.tess, ids.bram}, "I stab Odile, and Bram strikes at Snikket.")
+    assert turn.outcome["rolls"][0]["target"] == "Odile" and turn.outcome["rolls"][0]["success"]
+    assert turn.dice[1] == "Bram's blow at Snikket does not happen: Snikket is already down."
+    assert turn.dice[1] in game.teller.told[0] and "nobody" not in game.teller.told[0].split(
+        "WHAT HAPPENED\n")[1].casefold()
+
+
+def test_a_potion_is_drunk_though_the_blow_is_dropped(tmp_path):
+    raw = verdict(checks=[attack()], potion={"name": "Potion of Healing", "drinker": "Tess"})
     game, db, ids, _seen = three(tmp_path, [raw], 1, 1, 1, 2, 1, 2, 1, 2)
     give(db, ids.tess, ("Potion of Healing", 1))
     change(db, ids.tess, hp_current=5)
-    turn = game.take_turn(ids.tess, {ids.tess}, "I drink my potion of healing and attack.")
+    change(db, ids.snikket, hp_current=0)
+    turn = game.take_turn(ids.tess, {ids.tess}, "I drink my potion of healing and stab Snikket.")
     assert [r["kind"] for r in turn.outcome["rolls"]][:2] == ["heal", "no target"]
     assert "Potion of Healing" not in carried(db, ids.tess)
-
-
-def test_a_spell_without_a_target_keeps_its_slot(tmp_path):
-    _game, db, ids, _seen = three(tmp_path, [])
-    change(db, ids.tess, **{"class": "Wizard", "level": 5, "spells": "Fire Bolt, Hold Person"})
-    result = read(db, spell("Hold Person"), "I cast hold person.")
-    assert (result["spell"], result["nobody_hit"], result["possible"]) == (None, SAY_WHO, False)
-    change(db, ids.snikket, hp_current=0)
-    result = read(db, spell("Fire Bolt", "Snikket"), "I cast fire bolt at Snikket.")
-    assert result["nobody_hit"] == "Snikket is already down. Still standing: Goblin, Goblin 2."
-    assert read(db, spell("Fire Bolt"), "I cast fire bolt at the rope.")["spell"]["targets"] == []
 
 
 def test_the_turn_can_be_taken_after_a_refusal_and_a_restart(tmp_path):

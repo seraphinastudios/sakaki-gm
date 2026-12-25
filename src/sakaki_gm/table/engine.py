@@ -136,9 +136,9 @@ class TurnEngine:
                     prompts.referee_schema(scene, mine),
                     lambda raw: prompts.read_verdict(raw, scene, actor, mine, action),
                 ).value
-                if verdict["nobody_hit"] and not verdict["possible"]:
+                if verdict["reason"] == rules.NOBODY_THERE:
                     # Nothing happened, so there is no story, and it is still their turn.
-                    raise TurnRefused(verdict["nobody_hit"])
+                    raise TurnRefused(verdict["dropped"][0]["refusal"])
                 if scene.fight or _strikes(verdict, scene):
                     # Enemies have turns of their own in a fight.
                     verdict["reaction"] = None
