@@ -899,7 +899,8 @@ STORYTELLER = """You are the Game Master of a D&D table. Tell what happens now, 
 words of plain prose, in the second person for the acting character.
 WHAT HAPPENED is settled. Tell exactly that: a success succeeds, a failure fails, a
 miss does no harm. Do not add attacks, injuries, deaths, treasure or numbers.
-In a fight, tell every blow in the given order, briefly, and leave the next move open.
+In a fight, tell every blow in the given order, briefly, and no other blow. Stop before
+the next one acts: what they do is not decided yet.
 Somebody unconscious neither acts nor speaks, whatever they tried.
 If a search finds nothing in WHAT HAPPENED, nothing is found.
 What the party already knows stays true.
@@ -1082,6 +1083,25 @@ def what_happened(outcome: dict, facts: list[str]) -> list[str]:
     return lines
 
 
+def _who_waits(scene: Scene, actor: Person, outcome: dict) -> list[str]:
+    """In a fight, models like to let everybody strike. Name those who did not."""
+    if not outcome.get("fight"):
+        return []
+    acted = {actor.name, *(roll["character"] for roll in outcome["rolls"])}
+    fighting = [scene.by_id(person_id) for person_id in outcome["fight"]["order"]]
+    idle = [
+        p.name for p in fighting
+        if p is not None and p.name not in acted and not p.down
+    ]
+    if not idle:
+        return []
+    return [
+        f"Not acting in this part: {', '.join(idle)}. They stand and wait: no blow, parry, "
+        "help or other deed of theirs.",
+        "End here, in 30 to 80 words, before anybody does anything else.",
+    ]
+
+
 def story_messages(
     scene: Scene, actor: Person, action: str, outcome: dict, facts: list[str],
     place: dict | None,
@@ -1090,7 +1110,8 @@ def story_messages(
     if scene.world_public:
         system += "\nTHE WORLD\n" + _cut(scene.world_public, 3000)
     background = _dump(_public_scene(scene, actor, outcome, place))
-    happened = "\n".join(f"- {line}" for line in what_happened(outcome, facts))
+    happened = "\n".join(
+        f"- {line}" for line in what_happened(outcome, facts) + _who_waits(scene, actor, outcome))
 
     def build(lines: list[dict]) -> str:
         recap = f"EARLIER\n{_cut(scene.recap, 2500)}\n\n" if scene.recap else ""

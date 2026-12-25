@@ -882,3 +882,12 @@ def test_the_gm_buttons(tmp_path):
     assert order(db) is None and published == [("changed", {})]
     with pytest.raises(engine.TurnRefused, match="no fight"):
         routes[("POST", "/api/gm/fight/skip", "gm")](request)
+
+
+def test_the_story_is_told_who_did_not_act(tmp_path):
+    game, db, ids, _seen = brawl(tmp_path, [verdict(checks=[attack()])], 2, 15, 5)
+    lurker = create_character(db, "Grimjaw", {}, "monster")
+    store.set_present(db, lurker, visible=False)
+    game.take_turn(ids.tess, {ids.tess}, "I stab Snikket.")
+    told = game.teller.told[0]
+    assert "Not acting in this part: Bram, Snikket." in told and "Grimjaw" not in told
