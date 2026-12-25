@@ -170,8 +170,12 @@ _SLOTS = (
 
 
 def level_of(data: dict) -> int:
+    """The level on the sheet, or what the class says, as in "Wizard 5"."""
     match = re.search(r"\d+", str(data.get("level") or ""))
-    return max(1, min(20, int(match[0]))) if match else 1
+    if match:
+        return max(1, min(20, int(match[0])))
+    numbers = re.findall(r"\d+(?![\de])", str(data.get("class") or data.get("char_class") or ""))
+    return max(1, min(20, sum(map(int, numbers))))
 
 
 def classes(data: dict) -> dict[str, int]:
@@ -203,7 +207,10 @@ def slots(data: dict) -> dict[int, int]:
     levels = classes(data)
     caster = sum(levels.get(name, 0) for name in _FULL)
     half = sum(levels.get(name, 0) for name in _HALF)
-    caster += half // 2 if caster or len(levels) > 1 else (half + 1) // 2
+    if sum(name in levels for name in (*_FULL, *_HALF)) > 1:
+        caster += half // 2
+    elif half > 1 or "artificer" in levels:
+        caster += (half + 1) // 2  # paladins and rangers start at level 2
     text = " ".join(str(data.get(k) or "") for k in ("class", "subclass", "archetype", "features"))
     if re.search(r"eldritch knight|arcane trickster", text, re.IGNORECASE):
         third = max(levels.get("fighter", 0), levels.get("rogue", 0))

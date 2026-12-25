@@ -58,10 +58,11 @@ class Turn:
     machine: str
 
 
-def _strikes(verdict: dict) -> bool:
+def _strikes(verdict: dict, scene) -> bool:
     spell = verdict["spell"]
     return bool(spell and spell["targets"] and spells.harms(spell["name"])) or any(
-        check["kind"] == "attack" or check["inflicts"] != "none" for check in verdict["checks"]
+        rules.hostile_act(check["kind"], check["inflicts"], scene.by_name(check["target"]))
+        for check in verdict["checks"]
     )
 
 
@@ -87,6 +88,8 @@ class TurnEngine:
         self.emit = emit
         self.rng = rng or random.SystemRandom()
         self.snapshots = store.Snapshots(db, db_path)
+        # The ids of all characters with a seat, set by the table before each turn.
+        self.played: set[int] | None = None
         self._busy = threading.Lock()
 
     # -- a turn --
@@ -107,17 +110,17 @@ class TurnEngine:
         with self._one_at_a_time():
             if self.pending():
                 raise TurnRefused("The last turn still waits for its story.")
-            scene = store.load_scene(self.db)
+            scene = store.load_scene(self.db, self.played)
             actor = scene.by_id(actor_id)
             mine = {p.name for p in scene.people if p.party and p.id in set(controls)}
             if actor is None or actor.name not in mine:
                 raise TurnRefused("That is not your character.")
+            for name in mine:
+                scene.by_name(name).player = True  # whatever their role says
             if actor.dead:
                 raise TurnRefused(f"{actor.name} is dead.")
             if scene.fight:
                 now = combat.current(scene)
-                if not actor.player:
-                    raise TurnRefused(f"In a fight {actor.name} acts without being told.")
                 if now not in (None, actor):
                     raise TurnRefused(f"It is {now.name}'s turn. {actor.name} has to wait.")
             if rules.Tally(scene.people).helpless(actor):
@@ -133,7 +136,7 @@ class TurnEngine:
                     prompts.referee_schema(scene, mine),
                     lambda raw: prompts.read_verdict(raw, scene, actor, mine, action),
                 ).value
-                if scene.fight or _strikes(verdict):
+                if scene.fight or _strikes(verdict, scene):
                     # Enemies have turns of their own in a fight.
                     verdict["reaction"] = None
                 outcome = rules.resolve(scene, actor, verdict, self.rng, combat.carry_on)
@@ -145,10 +148,12 @@ class TurnEngine:
         with self._one_at_a_time():
             if self.pending():
                 raise TurnRefused("The last turn still waits for its story.")
-            scene = store.load_scene(self.db)
+            scene = store.load_scene(self.db, self.played)
             if scene.fight is None:
                 raise TurnRefused("There is no fight.")
-            person = combat.current(scene) or next(p for p in scene.people if p.party)
+            # Whom the pages show, even if a seat changed since the last turn.
+            shown = combat.current(store.load_scene(self.db))
+            person = scene.by_id(shown.id) if shown else next(p for p in scene.people if p.party)
             verdict = prompts.no_verdict(f"The Game Master passed over {person.name}.")
             outcome = combat.pass_turn(scene, self.rng, person)
             # When nothing happens before the next player, no model is needed.
@@ -161,7 +166,7 @@ class TurnEngine:
             if self.pending():
                 raise TurnRefused("Finish or drop the waiting turn first.")
             with self.db:
-                store.put_fight(self.db, None)
+                store.no_fight(self.db)
 
     def resume(self) -> Turn:
         """Tell the story of a stored turn, with the dice it already has."""
@@ -296,6 +301,8 @@ class TurnEngine:
                     "VALUES (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), ?, ?, 'table')",
                     (speaker, message),
                 )
+            if store.load_scene(db).fight is None:
+                store.no_fight(db)  # also when the GM ended it by hand
             # Counted from what is there now; the GM may have changed it meanwhile.
             tally = rules.replay(store.load_scene(db), outcome)
             for person_id in tally.touched:
@@ -321,7 +328,8 @@ class TurnEngine:
             for name, person_id in ids.items():
                 store.keep_label(db, person_id, name)
             for roll in outcome["rolls"]:
-                hostile = roll["kind"] in ("attack", "burst", "resist") or roll.get("inflicts")
+                target = scene.by_id(ids.get(roll["target"]))
+                hostile = rules.hostile_act(roll["kind"], roll.get("inflicts", ""), target)
                 if hostile and not roll["reaction"]:
                     db.execute(
                         "UPDATE table_scene SET attacked=1 WHERE character_id=?",
@@ -341,7 +349,7 @@ class TurnEngine:
             if "fight" in outcome:
                 store.put_fight(db, outcome["fight"])
             if store.load_scene(db).fight is None:
-                store.put_fight(db, None)
+                store.no_fight(db)
             db.execute(
                 "UPDATE table_turns SET status='done', story=?, model=?, machine=? WHERE id=?",
                 (story, told.model, told.machine, row["id"]),

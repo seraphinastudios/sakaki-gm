@@ -60,8 +60,8 @@ left behind waits where they were, unless the story says that they went away.
   player of a fallen character can also act, which makes that save. A stable one wakes
   with 1 hit point the next time their player acts.
 - Any healing brings them back, and so does the GM who sets their hit points.
-- Everybody else dies at 0 and stays dead. Somebody without hit points on the sheet
-  has 9.
+- Everybody else dies at 0 and stays dead. Without hit points on the sheet they have
+  9. A party member without hit points on the sheet cannot be hurt, so fill them in.
 - An item with "potion" (or elixir, draught, vial, flask) and "healing" in its name
   heals: 2d4+2, or more for greater, superior and supreme ones. It is used up.
 
@@ -76,7 +76,10 @@ full caster. The lowest free slot is used unless the player names a level.
 - An unknown spell, or one without a slot left, is refused. Cantrips are free.
 - Any other spell of the campaign's catalog can be cast too. It uses its slot, and the
   story tells what it does, but it hurts and heals nobody.
-- The player's own words count for more than the referee's `spell` field.
+- The player's own words count for more than the referee's `spell` field. Everyday
+  words such as "fear" or "aid" are only a spell when they are what is cast.
+- Concentration ends with the last condition it holds up. Spells that hurt again every
+  round, such as Moonbeam or Witch Bolt, strike once here and need no concentration.
 - A short rest spends hit dice as far as they are useful. A long rest restores hit
   points and slots, ends conditions and gives half the hit dice back. Nobody rests
   while an enemy is in view.
@@ -95,7 +98,7 @@ rounds, a struggle (Athletics or Acrobatics), the end of concentration, or a spe
 undone or a long rest.
 
 A shove, a grab, sand in the eyes or a threat is a check that causes a condition, not
-an attack. An enemy at half hit points or less can be talked into giving up; one who is
+an attack. Threatening a bystander neither starts a fight nor makes them an enemy. An enemy at half hit points or less can be talked into giving up; one who is
 better off is only shaken for a round.
 
 ## Fights
@@ -108,7 +111,10 @@ better off is only shaken for a round.
   enemies and allies without a player strike with their hardest weapon at whoever just
   hurt them, or at anybody standing. The dying make their saves, the stunned lose
   their turn. One story tells it all.
-- The fight ends when one side is down, out of view or has given up. Leaving the place
+- An ally with a seat gets turns like any player. The table sets `engine.played`, the
+  ids of all characters with a seat, before each turn.
+- The fight ends when one side is down, out of view or has given up, or when every
+  character with a player is dead. Leaving the place
   costs a blow from every enemy, and the whole party goes. A player gives up by saying
   so ("I surrender"); enemies then leave them alone until they strike again.
 - `engine.skip_turn()` passes over somebody who is away, and `engine.end_fight()` calls

@@ -635,6 +635,25 @@ def test_a_turn_nobody_typed(play):
     ready(table)
 
 
+def test_an_ally_with_a_seat_gets_a_turn_in_the_first_round(play):
+    # Tess misses; Bram 15, Snikket 5.
+    table, ids, _gm, player = play(Script([verdict(checks=[attack()])]), 2, 15, 5)
+    zoey, _ = player("Zoey", ids.tess)
+    player("Avery", ids.bram)
+
+    def prepare(engine):
+        store.set_present(engine.db, ids.snikket)
+        with engine.db:
+            engine.db.execute("UPDATE characters SET campaign_role='ally' WHERE id=?", (ids.bram,))
+
+    table.call(prepare)
+    act(zoey, ids.tess, "I stab Snikket.")
+    ready(table)
+    fight = wait_for(lambda: zoey.ask("GET", "/api/state")[1]["fight"])
+    assert [entry["name"] for entry in fight["order"] if entry["now"]] == ["Bram"]
+    assert table.call(lambda engine: engine.played) == {ids.tess, ids.bram}
+
+
 def test_a_seat_gets_other_characters_and_keeps_its_page(play):
     table, ids, gm, player = play(Script([verdict()]))
     page, _ = player("Zoey", ids.tess)

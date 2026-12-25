@@ -199,6 +199,16 @@ _INFLICTS = {
     "surrender": frozenset({"Intimidation", "Persuasion", "CHA check"}),
 }
 INFLICTS = tuple(_INFLICTS)
+# Done with words alone. A bystander who is threatened does not become an enemy.
+_BY_WORDS = ("frightened", "surrender")
+
+
+def hostile_act(kind: str, inflicts: str, target: Person | None) -> bool:
+    """Whether something done to ``target`` is a blow in a fight, or starts one."""
+    return kind in ("attack", "burst", "resist") or bool(
+        inflicts and inflicts != "none"
+        and (inflicts not in _BY_WORDS or (target is not None and target.hostile))
+    )
 
 
 def _test(rng, person: Person, check: dict, edge: int, blessed: bool) -> tuple[str, dict]:
@@ -222,7 +232,7 @@ def _test(rng, person: Person, check: dict, edge: int, blessed: bool) -> tuple[s
 
 # What the story and the dice line need to know about a change.
 FALLS, DIES, HURT_WHILE_DOWN, ALREADY_DOWN = "falls", "dies", "hurt while down", "already down"
-WAKES, STABLE = "wakes", "stable"
+WAKES, STABLE, TOO_LATE = "wakes", "stable", "too late"
 
 # Somebody without numbers on the sheet can still be fought.
 PLAIN_HP = 9
@@ -337,7 +347,9 @@ class Tally:
 
     def _heal(self, person: Person, change: dict) -> str:
         hp = self.hp[person.id]
-        if hp is None or self.dead(person) or change["amount"] <= 0:
+        if self.dead(person):
+            return TOO_LATE
+        if hp is None or change["amount"] <= 0:
             return ""
         was_down = hp <= 0
         most = self.hp_max(person)
@@ -418,7 +430,21 @@ class Tally:
 
     def _keep(self, person: Person, keep) -> None:
         self.touched.add(person.id)
-        self.state[person.id]["conditions"] = [c for c in self.conditions(person) if keep(c)]
+        before = self.conditions(person)
+        self.state[person.id]["conditions"] = [c for c in before if keep(c)]
+        for c in before:
+            by = c.get("by")
+            # Nothing is left to concentrate on. The GM may have deleted the caster.
+            if c.get("focus") and by in self.people and not keep(c) and not self.holds(by):
+                self.touched.add(by)
+                self.state[by].pop("focus", None)
+
+    def holds(self, caster_id: int) -> bool:
+        """Whether a spell somebody concentrates on still has hold of anybody."""
+        return any(
+            c.get("focus") and c.get("by") == caster_id
+            for person in self.people.values() for c in self.conditions(person)
+        )
 
     def _focus(self, person: Person, change: dict) -> str:
         """Nobody concentrates on two spells at once."""
@@ -460,6 +486,7 @@ class Tally:
             if most is not None and self.hp[person.id] is not None:
                 self.hp[person.id] = max(most, self.hp[person.id])
             regained = -max(1, spells.level_of(person.data) // 2)
+            self._keep(person, lambda c: False)
             for key in ("saves", "stable", "conditions"):
                 state.pop(key, None)
             self._lose_focus(person)
@@ -490,6 +517,12 @@ def effects(person: Person) -> list[str]:
 
 def _settle(tally: Tally, entry: dict) -> None:
     """The first change of a roll is the one the story tells."""
+    if "changes" not in entry:
+        # A turn that waited for its story while the table was updated.
+        entry["changes"] = [{
+            "who": entry["damage_to"], "do": "damage", "amount": entry["damage"],
+            "critical": entry.get("critical", False),
+        }] if entry.get("damage_to") is not None else []
     ends = [tally.apply(change) for change in entry["changes"]]
     entry["end"] = ends[0] if ends else ""
     entry["target_falls"] = entry["end"] == FALLS
@@ -643,6 +676,11 @@ class Run:
                 cures = [{"who": target.id, "do": "cure", "names": list(facts["cures"])}]
                 self.add(caster, "effect", target=target, name=name, gives=facts["gives"],
                          changes=given(target) or cures)
+        if facts["keeps"] and facts["gives"] and not self.tally.holds(caster.id):
+            # Everybody resisted, so there is nothing to concentrate on.
+            change = {"who": caster.id, "do": "lose focus"}
+            self.tally.apply(change)
+            self.outcome["ticks"].append(change)
 
     def harm(self, person: Person, kind: str, target: Person, damage: int, damage_type: str,
              also: list[dict] = (), **more) -> dict:
@@ -980,7 +1018,8 @@ def dice_line(roll: dict) -> str:
     who = roll["character"]
     if roll["kind"] == "heal":
         to = "" if roll["target"] == who else f" for {roll['target']}"
-        return f"{who}: {roll['label']}{to} — {roll['amount']} hit points back"
+        back = "too late" if roll.get("end") == TOO_LATE else f"{roll['amount']} hit points back"
+        return f"{who}: {roll['label']}{to} — {back}"
     damage = f"{roll['damage']} {roll.get('damage_type', '')} damage".replace("  ", " ")
     if roll["kind"] == "cast":
         return f"{who}: casts {roll['name']}" + (f" (level {roll['slot']} slot)" if roll["slot"] else "")
