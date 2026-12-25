@@ -1339,7 +1339,7 @@ SAY_WHO = "Nobody was hit: say who you attack. Still standing: Snikket, Goblin, 
 
 @pytest.mark.parametrize("raw, action", [
     (nobody(), "I attack."),
-    (nobody(), "I swing my dagger wildly!"),
+    (nobody(), "I attack with my dagger!"),
     (nobody(), "I attack the nearest enemy with my dagger."),
     (verdict(involves=["attack"]), "I attack again."),
     (verdict(involves=["other"]), "I attack."),
@@ -1405,9 +1405,10 @@ def test_the_fallen_out_of_view_are_not_named_either(tmp_path):
     assert result["dropped"][0]["refusal"] == "Nobody was hit: there is nobody like that within reach."
 
 
-def test_the_only_enemy_in_view_is_meant(tmp_path):
+@pytest.mark.parametrize("action", ["I attack!", "I attack with my dagger."])
+def test_the_only_enemy_in_view_is_meant(tmp_path, action):
     game, db, ids, _seen = three(tmp_path, [nobody()], 2, 2, 1, goblins=1)
-    turn = game.take_turn(ids.tess, {ids.tess}, "I attack!")
+    turn = game.take_turn(ids.tess, {ids.tess}, action)
     assert turn.outcome["rolls"][0]["target"] == "Snikket"
 
 
@@ -1416,7 +1417,8 @@ BESIDE_THE_POINT = [
     "I attack the door again.", "I punch her.", "I break the window with my dagger.",
     "I burst through the door.", "I shout and attack.", "I kick the sword away from Snikket.",
     "I cut a strip of cloth and tie up Snikket.", "I cut the purse from Snikket.",
-    "I smash the door behind Snikket.",
+    "I smash the door behind Snikket.", "I attack Molly.", "I attack my ally.", "I hit the dagger.",
+    "I attack with Molly.",
 ]
 
 

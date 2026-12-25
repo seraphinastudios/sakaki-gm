@@ -1000,7 +1000,7 @@ _THROW = re.compile(
 
 _CORPSE = re.compile(r"\b(?:dead|corpse|body)\b", re.IGNORECASE)
 _ANYBODY = frozenset(
-    "i we now again and with at nearest closest enemy enemies foe foes monster monsters".split())
+    "i we now again and at nearest closest enemy enemies foe foes monster monsters".split())
 
 
 def _anybody(scene: Scene, actor: Person, action: str) -> list[str]:
@@ -1008,10 +1008,13 @@ def _anybody(scene: Scene, actor: Person, action: str) -> list[str]:
 
     Empty for every other action: then the referee has to know what is meant.
     """
-    words = _words(action)
-    weapons = {word for weapon in actor.weapons for word in _words(weapon)}
-    if not any(map(_BLOW.fullmatch, words)) or not all(
-        w in _ANYBODY or w in weapons or w.endswith("ly") or _BLOW.fullmatch(w) for w in words
+    blow, _, weapon = action.casefold().partition(" with ")
+    words = _words(blow)
+    weapons = {word for name in actor.weapons for word in _words(name)}
+    if (
+        not any(map(_BLOW.fullmatch, words))
+        or not all(w in _ANYBODY or _BLOW.fullmatch(w) for w in words)
+        or not weapons.issuperset(_words(weapon))
     ):
         return []
     return [p.name for p in scene.visible if p.hostile and not p.down]
