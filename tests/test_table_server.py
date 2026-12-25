@@ -633,3 +633,135 @@ def test_a_turn_nobody_typed(play):
     table.play(fails)
     wait_for(lambda: "odd" in table.trouble)
     ready(table)
+
+
+def test_a_seat_gets_other_characters_and_keeps_its_page(play):
+    table, ids, gm, player = play(Script([verdict()]))
+    page, _ = player("Zoey", ids.tess)
+    seat = gm.ask("GET", "/api/gm/seats")[1]["seats"][0]["id"]
+    seen = page.events()
+    where = "/api/gm/seats/characters"
+    assert page.ask("POST", where, {"seat": seat, "characters": [ids.bram]})[0] == 401
+    assert gm.ask("POST", where, {"seat": seat, "characters": ["1"]})[0] == 400
+    assert gm.ask("POST", where, {"seat": 99, "characters": []})[0] == 400
+    assert gm.ask("POST", where, {"seat": seat, "characters": [ids.bram]})[0] == 200
+    wait_for(lambda: any(kind == "changed" for kind, _ in seen))
+    assert [c["id"] for c in page.ask("GET", "/api/state")[1]["mine"]] == [ids.bram]
+    assert act(page, ids.bram)[0] == 202
+    ready(table)
+
+
+def test_an_undone_character_leaves_its_seat(play):
+    table, ids, _gm, player = play(Script([verdict()]))
+    page, _ = player("Zoey", ids.tess)
+    act(page, ids.tess)
+    ready(table)
+
+    def join(engine):
+        with engine.db:
+            return engine.db.execute(
+                "INSERT INTO characters (name, data, campaign_role) VALUES ('Nell', '{}', 'player')"
+            ).lastrowid
+
+    nell = table.call(join)
+    table.seats.set_characters(1, [ids.tess, nell])
+    table.undo(lose_edits=True)
+    assert table.seats.get(1).characters == [ids.tess]
+    # The next person gets the same number, but not the old player.
+    assert table.call(join) == nell and table.seats.get(1).characters == [ids.tess]
+    assert Seats(table.seats.path).get(1).characters == [ids.tess]
+
+
+def test_a_pause_during_a_turn_shows(play):
+    class Slow(Script):
+        go = threading.Event()
+
+        def ask_json(self, *args, **options):
+            self.go.wait(5)
+            return super().ask_json(*args, **options)
+
+    table, ids, _gm, player = play(Slow([verdict()]))
+    page, _ = player("Zoey", ids.tess)
+    assert page.ask("GET", "/api/state")[1]["paused"] is False
+    act(page, ids.tess)
+    table.pause(True)
+    state = page.ask("GET", "/api/state")[1]
+    assert (state["status"], state["paused"]) == ("thinking", True)
+    Slow.go.set()
+    wait_for(lambda: table.status == "paused")
+
+
+def test_parts_end_with_the_table(tmp_path):
+    from table_campaign import campaign
+    _db, path, _ids = campaign(tmp_path)
+    table, seen = Table(path, Script([])), []
+    table.at_stop(lambda: 1 / 0)
+    table.at_stop(lambda: seen.append(table.call(lambda engine: engine.pending())))
+    table.stop()
+    assert seen == [None]
+
+
+def locked(path, how):
+    other = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+    other.execute(f"BEGIN {how}")
+    return other
+
+
+def hurry(table):
+    table.call(lambda engine: engine.db.execute("PRAGMA busy_timeout=100").fetchall())
+
+
+@pytest.mark.parametrize("how", ["IMMEDIATE", "EXCLUSIVE"])
+def test_a_told_story_is_saved_when_the_lock_ends(play, monkeypatch, how):
+    monkeypatch.setattr(host, "LOOK_AGAIN", 0.2)
+
+    class Locked(Script):
+        """Another program takes the file while the story is told."""
+
+        def tell(self, *args, **options):
+            if not self.told:
+                self.other = locked(self.path, how)
+            return super().tell(*args, **options)
+
+    script = Locked([verdict()], ["Once.", "Twice."])
+    table, ids, gm, player = play(script, retry_after=(0.2,) * 20)
+    script.path = table.campaign
+    hurry(table)
+    page, _ = player("Zoey", ids.tess)
+    act(page, ids.tess)
+    wait_for(lambda: table.trouble)
+    time.sleep(0.3)
+    script.other.rollback()
+    wait_for(lambda: table.status == "ready" and table.read(store.load_scene).lines)
+    assert len(script.referee) == 1
+
+
+def test_nobody_begins_while_the_table_looks_again(play, monkeypatch):
+    table, ids, _gm, player = play(Script([verdict()]))
+    page, _ = player("Zoey", ids.tess)
+    looking, go = threading.Event(), threading.Event()
+    look = table._look_for_waiting_turn
+
+    def slow(engine):
+        looking.set()
+        go.wait(5)
+        look(engine)
+
+    monkeypatch.setattr(table, "_look_for_waiting_turn", slow)
+    table.start(table._look_again)
+    assert looking.wait(5)
+    assert act(page, ids.tess)[0] == 409
+    go.set()
+    ready(table)
+    assert act(page, ids.tess, request="r2")[0] == 202
+    ready(table)
+
+
+def test_looking_at_a_locked_file_ends(play, monkeypatch):
+    table, _ids, _gm, _player = play(Script([]))
+    monkeypatch.setattr(host, "READ_SECONDS", 0.3)
+    other = locked(table.campaign, "EXCLUSIVE")
+    with pytest.raises(sqlite3.OperationalError, match="locked"):
+        table.read(store.load_scene)
+    other.rollback()
+    assert table.read(store.load_scene).people
