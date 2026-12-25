@@ -40,6 +40,9 @@ def _arguments(argv):
     parser.add_argument("--public-url", default="", metavar="https://NAME",
                         help="the address of a tunnel that ends on this machine and checks who "
                              "may come in; links use it")
+    parser.add_argument("--gm-url", default="", metavar="https://NAME",
+                        help="with --public-url: an address of its own for the Game Master's page, "
+                             "which then does not exist under the players' address")
     parser.add_argument("--links-file", type=Path, metavar="FILE",
                         help="write the secret links into this private file instead of showing them")
     return parser, parser.parse_args(argv)
@@ -98,8 +101,13 @@ def main(argv=None) -> int:
     if not 0 < args.port < 65536:
         parser.error("--port must be between 1 and 65535.")
     args.public_url = args.public_url.casefold().removesuffix("/")
-    if args.public_url and not _is_public_url(args.public_url):
-        parser.error("--public-url needs https and a name without a port, such as https://table.example.com.")
+    args.gm_url = args.gm_url.casefold().removesuffix("/")
+    for option, url in (("--public-url", args.public_url), ("--gm-url", args.gm_url)):
+        if url and not _is_public_url(url):
+            parser.error(
+                f"{option} needs https and a name without a port, such as https://table.example.com.")
+    if args.gm_url and (not args.public_url or args.gm_url == args.public_url):
+        parser.error("--gm-url needs --public-url with another name.")
     if not args.campaign.exists():
         if not args.demo:
             parser.error(f"{args.campaign} does not exist. Add --demo for a small adventure.")
@@ -123,7 +131,7 @@ def main(argv=None) -> int:
         parser.error(f"{args.campaign} cannot be used as a campaign: {exc}")
     try:
         names = [*args.name, address]
-        server, app = make_server(table, address, args.port, names, args.public_url)
+        server, app = make_server(table, address, args.port, names, args.public_url, args.gm_url)
     except OSError as exc:
         table.stop()
         parser.error(f"Cannot listen on {address}:{args.port}: {exc}")
