@@ -70,7 +70,8 @@ def ensure_tables(db) -> None:
         character_id INTEGER PRIMARY KEY
             REFERENCES characters(id) ON DELETE CASCADE,
         visible INTEGER NOT NULL DEFAULT 1,
-        attacked INTEGER NOT NULL DEFAULT 0
+        attacked INTEGER NOT NULL DEFAULT 0,
+        arrived INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE IF NOT EXISTS table_turns (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -144,9 +145,11 @@ def set_present(db, character_id: int, *, visible: bool = True) -> None:
 def put_on_scene(db, character_id: int, visible: bool) -> None:
     """Part of a larger transaction. Someone who was deleted is skipped."""
     db.execute(
-        "INSERT INTO table_scene (character_id, visible) "
-        "SELECT id, ? FROM characters WHERE id=? "
-        "ON CONFLICT (character_id) DO UPDATE SET visible=excluded.visible",
+        "INSERT INTO table_scene (character_id, visible, arrived) "
+        "SELECT id, ?, (SELECT COALESCE(MAX(arrived), 0) + 1 FROM table_scene) "
+        "FROM characters WHERE id=? "
+        "ON CONFLICT (character_id) DO UPDATE SET visible=excluded.visible, "
+        "arrived=CASE WHEN visible < excluded.visible THEN excluded.arrived ELSE arrived END",
         (int(visible), character_id),
     )
 
@@ -215,8 +218,8 @@ class Scene:
     world_public: str
     recap: str
     lines: list[dict]
-    # The last stories told at this place, and who was left behind on the way.
-    told_here: list[tuple[str, list]]
+    # The last stories told at this place, with the one about coming here.
+    told_here: list[str]
 
     def by_name(self, name: str) -> Person | None:
         return next((p for p in self.people if p.name == name), None)
@@ -229,16 +232,22 @@ class Scene:
         return [p for p in self.people if p.visible]
 
     def just_described(self, person: Person) -> bool:
-        """The last two stories here named this person, so the players see them."""
+        """The last two stories here named this person, so they count as in reach.
+
+        The story may keep somebody around whom the records left behind. Players
+        go by the story, so it wins, even if it only says goodbye to someone.
+        """
         if person.here and not person.visible:
             return False  # the GM keeps them hidden on purpose
         words = person.name.split()
         names = [person.name]
-        if words and len(words[0]) > 2 and words[0].casefold() not in _TITLES:
+        first = words[0].casefold() if words else ""
+        namesakes = sum(1 for p in self.people if p.name.casefold().split()[:1] == [first])
+        if len(first) > 2 and first not in _TITLES and namesakes == 1:
             names.append(words[0])
         return any(
-            person.id not in left_behind and re.search(rf"\b{re.escape(name)}\b", story)
-            for name in names for story, left_behind in self.told_here
+            re.search(rf"\b{re.escape(name)}\b", story)
+            for name in names for story in self.told_here
         )
 
 
@@ -271,14 +280,13 @@ def read_sheet(text) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _told_here(db) -> list[tuple[str, list]]:
+def _told_here(db) -> list[str]:
     stories = []
     for row in db.execute(
         "SELECT story, outcome FROM table_turns WHERE status='done' ORDER BY id DESC LIMIT 2"
     ):
-        outcome = json.loads(row["outcome"])
-        stories.append((row["story"], outcome["left_behind"]))
-        if outcome["move_to"]:
+        stories.append(row["story"])
+        if json.loads(row["outcome"])["move_to"]:
             break
     return stories
 
@@ -297,6 +305,25 @@ def public_lines(db, *, after: int = 0, limit: int | None = None) -> list[dict]:
     return [dict(row) for row in reversed(rows)]
 
 
+def _tell_apart(people: list[Person], present: dict) -> None:
+    """Number namesakes, those in view first and in the order they came.
+
+    A number must not hint at somebody the players have not seen, and must not
+    move to another goblin in the middle of a fight.
+    """
+    def order(person: Person):
+        arrived = present[person.id]["arrived"] if person.id in present else 0
+        return not person.party, not person.visible, arrived, person.id
+
+    taken = set()
+    for person in sorted(people, key=order):
+        name, number = person.name, 1
+        while person.name.casefold() in taken:
+            number += 1
+            person.name = f"{name} {number}"
+        taken.add(person.name.casefold())
+
+
 def load_scene(db) -> Scene:
     location = world_value(db, "location", "")
     location = location.strip() if isinstance(location, str) else ""
@@ -310,21 +337,15 @@ def load_scene(db) -> Scene:
         place = {**place, "public": public_text(db, "place", place["object_id"])}
     present = {
         row["character_id"]: row
-        for row in db.execute("SELECT character_id, visible, attacked FROM table_scene")
+        for row in db.execute("SELECT * FROM table_scene")
     }
     people = []
-    taken = set()
     for row in db.execute(
         "SELECT id, name, data, campaign_role, object_id FROM characters ORDER BY id"
     ).fetchall():
         data = read_sheet(row["data"])
         if _is_design_scaffold(data):
             continue
-        name, number = row["name"], 1
-        while name.casefold() in taken:
-            number += 1
-            name = f"{row['name']} {number}"
-        taken.add(name.casefold())
         role = campaign_role_tokens(row["campaign_role"])
         party = role <= _PARTY_WORDS and bool(
             role & (PLAYERISH_ROLE_TOKENS | ALLYISH_ROLE_TOKENS)
@@ -333,7 +354,7 @@ def load_scene(db) -> Scene:
         on_scene = present.get(row["id"])
         people.append(Person(
             id=row["id"],
-            name=name,
+            name=row["name"],
             role=row["campaign_role"],
             data=data,
             party=party,
@@ -349,6 +370,7 @@ def load_scene(db) -> Scene:
             skills=[dict(skill) for skill in get_character_skills(db, row["id"])],
             place=places[0]["name"] if places else "",
         ))
+    _tell_apart(people, present)
     recap = db.execute("SELECT text FROM table_recap WHERE id=1").fetchone()
     world = world_value(db, "prompt", "")
     open_facts = db.execute(

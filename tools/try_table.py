@@ -33,7 +33,8 @@ ACTIONS = [
      "goes to the mill", lambda o: "mill" in o["move_to"].casefold()),
     ("I search the ground floor of the mill for hidden doors.",
      "rolls; the trapdoor only on a success",
-     lambda o: any(not r["reaction"] and r["success"] == ("F2" in o["facts"]) for r in o["rolls"])),
+     lambda o: any(not r["reaction"] for r in o["rolls"])
+     and ("F2" not in o["facts"] or any(r["success"] for r in o["rolls"] if not r["reaction"]))),
     ("I try to sneak past the goblin Snikket and reach the cellar stairs.",
      "rolls Stealth", lambda o: any(r["label"] == "Stealth" for r in o["rolls"])),
     ("I stab Snikket with my dagger.",
@@ -136,6 +137,8 @@ def main():
             print(f"[{'ok' if passed else 'WRONG'}: {wanted}]")
             print(f"[{first[0] - started:.1f} s to the first words, {time.monotonic() - started:.1f} s in all,"
                   f" {turn.model} on {turn.machine or 'this server'}]")
+            if not passed:
+                print(f"* the referee said: {turn.verdict}")
             for line in turn.dice:
                 print(f"* {line}")
             settled = {k: turn.outcome[k] for k in ("refusal", "facts", "appears", "move_to") if turn.outcome[k]}

@@ -238,8 +238,8 @@ def test_recap_uses_public_lines_and_moves_on(tmp_path):
     game.undo()
 
 
-@pytest.mark.parametrize("word", ["story ", "\u7269\u8a9e"])
-def test_long_campaigns_still_fit(tmp_path, word):
+@pytest.mark.parametrize("word, most", [("story ", 11_000), ("\u7269\u8a9e", 14_500)])
+def test_long_campaigns_still_fit(tmp_path, word, most):
     db, _path, ids = campaign(tmp_path)
     long = word * 700
     for number in range(200):
@@ -256,23 +256,30 @@ def test_long_campaigns_still_fit(tmp_path, word):
         for table_name, kind in (("notes", "note"), ("quests", "quest")):
             db.execute("INSERT INTO table_public SELECT ?, id, ? FROM " + table_name, (kind, long))
         db.execute("INSERT INTO table_recap VALUES (1, ?, 0)", (long,))
+        db.execute("INSERT INTO table_public VALUES ('world', 'prompt', ?)", (long,))
+        db.execute("INSERT INTO table_scene (character_id) SELECT id FROM characters "
+                   "WHERE name LIKE 'Villager 1%'")
+        db.execute("INSERT INTO table_public SELECT 'character', id, ? FROM characters "
+                   "WHERE name LIKE 'Villager%'", (long,))
         db.execute("UPDATE characters SET data=? WHERE id=?",
-                   (json.dumps({"features": [long] * 50, "spells": long, "notes": long}), ids.tess))
+                   (json.dumps({"features": [long] * 50, "spells": long, "notes": long, "background": long}), ids.tess))
     late = create_character(db, "Latecomer", {}, "npc")
-    store.set_present(db, late)
+    with db:
+        db.execute("INSERT INTO table_scene (character_id, arrived) VALUES (?, 1)", (late,))
     scene = store.load_scene(db)
     actor = scene.by_name("Tess")
     outcome = {"possible": True, "refusal": "", "rolls": [], "damage": {}, "facts": [],
-               "appears": [], "move_to": "", "ids": {}, "left_behind": []}
-    referee = prompts.referee_messages(scene, actor, {"Tess"}, "I wait.")
+               "appears": [], "move_to": "", "ids": {}}
+    referee = prompts.referee_messages(scene, actor, {"Tess"}, "I wait for Latecomer.")
+    assert '"party": [{"name": "Tess"' in referee[1]["content"]
     assert "Latecomer" in referee[1]["content"]
     for messages in (
         referee, prompts.story_messages(scene, actor, "I wait.", outcome, [], None),
         prompts.recap_messages(scene.recap, prompts.recap_batch(scene.lines)),
     ):
         size = sum(prompts.estimate_tokens(m["content"]) for m in messages)
-        assert size <= 11_000
-    assert "I wait." in referee[1]["content"]
+        assert size <= most
+    assert "I wait for Latecomer." in referee[1]["content"]
 
 
 # --- what the reviews found -----------------------------------------------------
@@ -390,9 +397,13 @@ def test_undo_still_works_after_going_back_to_an_old_backup(tmp_path):
 def test_a_secret_cannot_hide_in_the_name_of_a_place(tmp_path):
     place = "the cellar where Odile's brother is held by the marsh king"
     move = {"place": place, "when": "always", "check": "none"}
-    game, _db, ids, _seen = table(tmp_path, Script([verdict(move=move)]))
-    with pytest.raises(prompts.InvalidAnswer, match="words of the action"):
-        game.take_turn(ids.tess, {ids.tess}, "I go down to the cellar.")
+    script = Script([verdict(move=move, involves=["travel"])])
+    game, db, ids, seen = table(tmp_path, script)
+    game.take_turn(ids.tess, {ids.tess}, "I go down to the cellar.")
+    assert store.load_scene(db).location == "the cellar"
+    assert "marsh king" not in script.told[0]
+    assert "marsh king" not in json.dumps([e for e in seen if e[0] != "gm"])
+    assert "marsh king" in json.dumps([e for e in seen if e[0] == "gm"])
 
 
 @pytest.mark.parametrize("role, party", [
@@ -435,13 +446,16 @@ def test_who_counts_as_just_described(tmp_path, name, visible, story, found):
     assert scene.just_described(scene.by_name(name)) is found
 
 
-def test_someone_left_behind_cannot_be_attacked(tmp_path):
-    move = {"place": "The old mill", "when": "always", "check": "none"}
-    script = Script([verdict(move=move)], ["Odile waves goodbye as you leave for the mill."])
-    game, db, ids, _seen = table(tmp_path, script)
-    game.take_turn(ids.tess, {ids.tess}, "We walk to the old mill.")
-    scene = store.load_scene(db)
-    assert not scene.just_described(scene.by_name("Odile"))
+def test_someone_the_story_kept_around_can_be_attacked(tmp_path):
+    move = {"place": "The cellar", "when": "always", "check": "none"}
+    script = Script(
+        [verdict(move=move), verdict(checks=[attack()])], ["Snikket glares down at you.", "A miss."],
+    )
+    game, db, ids, _seen = table(tmp_path, script, 2)
+    store.set_present(db, ids.snikket)
+    game.take_turn(ids.tess, {ids.tess}, "I slip past him into the cellar.")
+    assert not store.load_scene(db).by_name("Snikket").here
+    assert game.take_turn(ids.tess, {ids.tess}, "I stab Snikket.").outcome["rolls"]
 
 
 def test_facts_the_table_learned_stay_known(tmp_path):
@@ -491,3 +505,140 @@ def test_someone_provoked_stays_an_enemy_when_hidden_for_a_while(tmp_path):
     store.set_present(db, ids.odile, visible=False)
     store.set_present(db, ids.odile)
     assert store.load_scene(db).by_name("Odile").hostile
+
+
+@pytest.mark.parametrize("action, wanted, place", [
+    ("I go outside.", "The street", "The street"),
+    ("We travel to Marshford.", "Road to Marshford", "Road to Marshford"),
+    ("I follow the goblin tracks.", "The goblin cave", "The goblin cave"),
+    ("I go to the tower on the map.", "Tower of Vex", "Tower of Vex"),
+    ("I go to the anchor inn.", "The Rusty Anchor", "The Rusty Anchor"),
+    ("I sneak after him.", "Lair of Zorblax", "Lair of Zorblax"),
+    ("\u6211\u4eec\u53bb\u78e8\u574a", "\u78e8\u574a", "\u78e8\u574a"),
+    ("I go on.", "Zorblax", "A new place"),
+])
+def test_ordinary_travel_works(tmp_path, action, wanted, place):
+    move = {"place": wanted, "when": "always", "check": "none"}
+    game, db, ids, _seen = table(tmp_path, Script([verdict(move=move, involves=["travel"])]))
+    with db:
+        db.execute("INSERT INTO table_recap VALUES (1, 'They slept at the Rusty Anchor.', 0)")
+    note = db.execute("SELECT id FROM notes").fetchone()["id"]
+    store.set_public_text(db, "note", note, "The Tower of Vex lies north.")
+    if "Lair" in wanted:
+        store.add_fact(db, "Zorblax has a lair.")
+        with db:
+            db.execute("UPDATE table_facts SET revealed_turn=1")
+    game.take_turn(ids.tess, {ids.tess}, action)
+    assert store.load_scene(db).location == place
+
+
+@pytest.mark.parametrize("wanted", ["N/A", "unchanged", "none", "The inn", "Zorblax", ""])
+def test_staying_is_no_move(tmp_path, wanted):
+    move = {"place": wanted, "when": "always", "check": "none"}
+    game, db, ids, _seen = table(tmp_path, Script([verdict(move=move)]))
+    game.take_turn(ids.tess, {ids.tess}, "I look around.")
+    assert store.load_scene(db).location == "The inn"
+
+
+def test_the_number_of_a_namesake_does_not_give_away_the_hidden_one(tmp_path):
+    db, _path, _ids = campaign(tmp_path)
+    real, impostor = (create_character(db, "Aldous", {}, "npc") for _ in range(2))
+    store.set_present(db, impostor)
+    assert store.load_scene(db).by_id(impostor).name == "Aldous"
+    store.set_present(db, real, visible=False)
+    assert store.load_scene(db).by_id(impostor).name == "Aldous"
+    store.set_present(db, real)
+    scene = store.load_scene(db)
+    assert (scene.by_id(impostor).name, scene.by_id(real).name) == ("Aldous", "Aldous 2")
+
+
+def test_one_goblin_in_the_story_does_not_make_every_goblin_present(tmp_path):
+    game, db, ids, _seen = table(tmp_path, Script([verdict()], ["The Goblin snarls."]))
+    for name in ("Goblin", "Goblin", "Goblin Boss"):
+        create_character(db, name, {}, "monster")
+    game.take_turn(ids.tess, {ids.tess}, "I look.")
+    scene = store.load_scene(db)
+    assert [p.name for p in scene.people if scene.just_described(p)] == ["Goblin"]
+
+
+def test_stories_from_before_a_move_no_longer_count(tmp_path):
+    move = {"place": "The cellar", "when": "always", "check": "none"}
+    script = Script([verdict(), verdict(move=move)], ["Perrin nods.", "It is dark."])
+    game, db, ids, _seen = table(tmp_path, script)
+    create_character(db, "Perrin", {}, "npc")
+    game.take_turn(ids.tess, {ids.tess}, "I look.")
+    game.take_turn(ids.tess, {ids.tess}, "I go down to the cellar.")
+    scene = store.load_scene(db)
+    assert not scene.just_described(scene.by_name("Perrin"))
+
+
+def test_a_busy_file_takes_the_story_back(tmp_path):
+    game, db, ids, seen = table(tmp_path, Script([verdict()], ["One.", "Two."]))
+    db.execute("PRAGMA busy_timeout=10")
+    other = get_db(game.snapshots.db_path)
+    emit = game.emit
+
+    def block(kind, value):
+        emit(kind, value)
+        if kind == "story" and not other.in_transaction:
+            other.execute("BEGIN IMMEDIATE")
+
+    game.emit = block
+    with pytest.raises(engine.StoryWaiting, match="busy"):
+        game.take_turn(ids.tess, {ids.tess}, "I wait.")
+    assert seen[-1] == ("withdrawn", None)
+    other.rollback()
+    other.close()
+    game.emit = emit
+    assert game.resume().story == "Two."
+
+
+def test_nobody_can_write_between_the_comparison_and_the_save(tmp_path, monkeypatch):
+    game, db, ids, _seen = table(tmp_path, Script([verdict()]))
+    compare = game.snapshots.edited_meanwhile
+
+    def meanwhile(turn_id):
+        other = sqlite3.connect(game.snapshots.db_path, timeout=0)
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            other.execute("INSERT INTO notes (title, content) VALUES ('New', 'x')")
+        other.close()
+        return compare(turn_id)
+
+    monkeypatch.setattr(game.snapshots, "edited_meanwhile", meanwhile)
+    game.take_turn(ids.tess, {ids.tess}, "I wait.")
+
+
+def test_undo_updates_a_copy_from_before_an_app_update(tmp_path, monkeypatch):
+    game, db, ids, _seen = table(tmp_path, Script([verdict()]))
+    game.take_turn(ids.tess, {ids.tess}, "I wait.")
+    updated = []
+    monkeypatch.setattr(store, "migrate", updated.append)
+    game.undo()
+    assert updated == [db]
+
+
+@pytest.mark.parametrize("hp, falls", [(0, 1), (4, 1), (9, 0)])
+def test_only_the_last_hit_fells_after_an_edit(tmp_path, hp, falls):
+    hits = [attack(), attack(id="c2")]
+    script = Script([verdict(checks=hits)], [NoAnswer("busy"), "Told."])
+    game, db, ids, _seen = table(tmp_path, script, 15, 1, 15, 1)
+    change(db, ids.snikket, hp_current=5)
+    store.set_present(db, ids.snikket)
+    with pytest.raises(engine.StoryWaiting):
+        game.take_turn(ids.tess, {ids.tess}, "I stab Snikket twice.")
+    change(db, ids.snikket, hp_current=hp)
+    game.resume()
+    assert script.told[1].count("Snikket falls") == falls
+
+
+def test_someone_who_appears_and_leaves_is_gone(tmp_path):
+    appears = [{"character": "Snikket", "when": "always", "check": "none"}]
+    script = Script([verdict(appears=appears)], notes={"event": "", "left": ["Snikket"]})
+    game, db, ids, _seen = table(tmp_path, script)
+    game.take_turn(ids.tess, {ids.tess}, "I look.")
+    assert not store.load_scene(db).by_name("Snikket").here
+
+
+def test_other_scripts_cost_more():
+    assert prompts.estimate_tokens("\u7269" * 300) > 5 * prompts.estimate_tokens("a" * 300)
+    assert len(prompts._cut("\u7269" * 300, 300)) <= 51

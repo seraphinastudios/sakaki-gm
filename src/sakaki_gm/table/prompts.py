@@ -40,8 +40,12 @@ class InvalidAnswer(ValueError):
 
 def estimate_tokens(text: str) -> int:
     """On the safe side, also for scripts where a character is a token or more."""
-    other = sum(1 for character in text if ord(character) > 0x2FF)
-    return (len(text) - other) // 3 + 2 * other + 1
+    return sum(map(_weight, text)) // 3 + 1
+
+
+def _weight(character: str) -> int:
+    """In thirds of a token."""
+    return 1 if ord(character) <= 0x2FF else 6
 
 
 def _dump(value) -> str:
@@ -49,8 +53,14 @@ def _dump(value) -> str:
 
 
 def _cut(text, limit: int) -> str:
+    """At most ``limit`` Latin letters, or what costs the same in other scripts."""
     text = str(text or "").strip()
-    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+    room = limit
+    for index, character in enumerate(text):
+        room -= _weight(character)
+        if room < 0:
+            return text[: max(0, index - 1)].rstrip() + "…"
+    return text
 
 
 def _limited(entries: list, tokens: int) -> list:
@@ -84,13 +94,14 @@ def _story_so_far(lines: list[dict]) -> str:
 
 def _sheet(person: Person, limit: int = 600) -> dict:
     """A party member's own sheet, which their player knows anyway."""
-    sheet = {"name": person.name}
+    sheet = {}
     for key in _SHEET_FIELDS:
         value = person.data.get(key)
         if value not in (None, "", [], {}):
             if not isinstance(value, (int, float)):
                 value = _cut(value if isinstance(value, str) else _dump(value), limit)
             sheet[key] = value
+    sheet = {"name": person.name, **dict(_limited(list(sheet.items()), 1500))}
     sheet["skills"] = [s["name"] for s in person.skills if s["proficient"] or s["expertise"]]
     sheet["carries"] = _limited([
         f"{item['name']} x{item['quantity']}" if item["quantity"] != 1 else item["name"]
@@ -127,20 +138,22 @@ appears: characters who come into view now, in the same way. Someone who guards 
 lives at a place appears when the party arrives there and could see them.
 move: where the party ends up if the action takes them to another place, in the same
 way. Sneaking or breaking in somewhere moves them only on "success". Staying at the
-same place, or going near something in it, is no move: leave place empty. Name the
+same place, or going near something in it, is no move: leave place empty. Plain
+walking is "always", also when they look around there. Name the
 place as the player or the story does; never put a secret into its name.
 ruling: one short sentence for the Game Master's notes.
 """
 
 
 def referee_messages(scene: Scene, actor: Person, controls: set[str], action: str) -> list[dict]:
+    named = set(_words(action))
     party = [
         {
             **_sheet(person, 400 if person is actor else 150),
             "hp": person.hp,
             "played_by_this_player": person.name in controls,
         }
-        for person in sorted(scene.people, key=lambda p: p is not actor) if person.party
+        for person in [actor, *(p for p in scene.people if p.party and p is not actor)]
     ]
     others = [
         {
@@ -155,14 +168,19 @@ def referee_messages(scene: Scene, actor: Person, controls: set[str], action: st
             "condition": condition(person.hp, person.hp_max),
             "gm_notes": _cut(person.data.get("notes"), 400),
         }
-        for person in sorted(scene.people, key=lambda p: (not p.visible, not p.here))
+        # Whoever the action names comes first, then those who are here.
+        for person in sorted(
+            scene.people,
+            key=lambda p: (not named.intersection(_words(p.name)), not p.visible, not p.here),
+        )
         if not person.party
     ]
     background = {
         "location": scene.location,
         "place_gm_notes": _cut((scene.place or {}).get("description"), 800),
         "exits": _limited(scene.exits, 200),
-        "party": _limited(party, 2200),
+        # Without the actor's sheet nobody can judge the action.
+        "party": party[:1] + _limited(party[1:], 1800),
         "others": _limited(others, 1600),
         "secrets": {
             key: f"{text} (needs a roll)" if key in scene.needs_roll else text
@@ -371,17 +389,24 @@ def read_verdict(
             verdict["appears"].append(
                 {"character": item["character"], "when": item["when"], "check": item.get("check")}
             )
-    move = _texts(raw.get("move"))
+    move = _move_condition(_texts(raw.get("move")), verdict["checks"], involves)
     place = " ".join(move.get("place", "").split())
     if clear(move) and not _same_place(place, scene.location):
-        _check_place(place, scene, action)
-        verdict["move"] = {"place": place, "when": move["when"], "check": move.get("check")}
+        safe = _safe_place(place, scene, action)
+        if not safe and "travel" in involves:
+            safe = "A new place"
+        if safe and not _same_place(safe, scene.location):
+            verdict["move"] = {
+                "place": safe, "wanted": _cut(place, 200),
+                "when": move["when"], "check": move.get("check"),
+            }
 
     # A model that skips a step leaves the story to make it up, so insist.
     if "attack" in involves and not attacks:
         raise InvalidAnswer('The action is an attack, so "checks" needs one of kind "attack".')
-    if "travel" in involves and not place:
-        raise InvalidAnswer('The action is travel, so "move" needs the place they go to.')
+    if "travel" in involves and not (place and clear(move)):
+        raise InvalidAnswer('The action is travel, so "move" needs the place they go to, '
+                            'and "when" they get there.')
 
     reaction = _texts(raw.get("reaction"))
     person, target = scene.by_name(reaction.get("character")), scene.by_name(reaction.get("target"))
@@ -399,31 +424,90 @@ def read_verdict(
     return verdict
 
 
+# Chinese and Japanese put no spaces between words, so there each sign counts.
+_WORD = re.compile(r"([\u2e80-\uffff]|[^\W_\u2e80-\uffff]+)(?:['’]s\b)?")
+
+
 def _words(text) -> list[str]:
     """Lower-case words without articles, and without a possessive s."""
-    words = re.findall(r"[^\W_]+", re.sub(r"['’]s\b", "", str(text or "").casefold()))
+    words = _WORD.findall(str(text or "").casefold())
     return [word for word in words if word not in ("the", "a", "an", "my")]
 
 
-def _check_place(place: str, scene: Scene, action: str) -> None:
-    """Players see this name, so it may only use words they have already seen."""
-    seen = {"of", "in", "at", "near", "by", "to", "outside", "inside", "under", "behind"}
+# Words that give nothing away: how places are called everywhere.
+_PLACE_WORDS = frozenset("""
+    of in on at near by to from into outside inside under behind above below over beyond
+    front back side edge end middle center entrance way north south east west northern
+    southern eastern western upper lower upstairs downstairs main small large old new
+    street road path trail track lane alley square market plaza bridge gate wall walls
+    town city village hamlet farm field fields yard courtyard garden stable stables
+    house home hut cottage cabin shop store smithy forge bakery mill inn tavern bar
+    counter temple shrine church chapel graveyard cemetery tower castle keep fort palace
+    ruin ruins dungeon crypt tomb cave cavern tunnel mine passage corridor hall hallway
+    room chamber bedroom kitchen cellar basement attic floor ground roof balcony stairs
+    stairway staircase door doorway window forest woods wood grove clearing swamp marsh
+    bog river stream creek lake shore bank beach coast sea harbor harbour port dock docks
+    pier ship boat island hill hills mountain mountains valley pass cliff camp campsite
+""".split())
+_STAYING = frozenset("none n na unchanged same current here nowhere".split())
+
+
+def _safe_place(place: str, scene: Scene, action: str) -> str:
+    """The name without any word the players have not seen.
+
+    The referee knows all secrets and players read this name, so it is never
+    passed on as it is. The GM page still shows what the referee wrote.
+    """
+    for name in scene.exits:
+        if _words(name) == _words(place):
+            return name
+    seen = set(_PLACE_WORDS)
     for text in (
-        action, scene.location, *scene.exits, *scene.known, *(p.name for p in scene.visible),
-        *(line["message"] for line in scene.lines), *(q["public"] for q in scene.quests),
-        (scene.place or {}).get("public", ""), scene.world_public,
+        action, scene.location, *scene.exits, *scene.known, scene.recap, scene.world_public,
+        (scene.place or {}).get("public", ""),
+        *(p.name for p in scene.visible), *(p.public for p in scene.visible),
+        *(line["message"] for line in scene.lines),
+        *(f"{q['name']} {q['public']}" for q in scene.quests if q["public"]),
+        *(f"{n['title']} {n['public']}" for n in scene.notes if n["public"]),
     ):
         seen.update(_words(text))
-    words = _words(place)
-    if len(words) > MAX_PLACE_WORDS or not seen.issuperset(words):
-        raise InvalidAnswer(
-            'The name in "move" must be short and use the words of the action or the story, '
-            f"or be one of the exits: {', '.join(scene.exits[:10]) or 'none are written down'}."
-        )
+    # A name, not a sentence: "the cellar where the king waits" ends at the cellar.
+    place = re.split(
+        r"[,;:.(]|\b(?:where|which|that|who|whose|with|is|are|was|were|because|holding)\b",
+        place, maxsplit=1, flags=re.IGNORECASE,
+    )[0]
+    place = _WORD.sub(
+        lambda m: m[0] if m[1].casefold() in seen | {"the", "a", "an", "my"} else "", place
+    )
+    kept = place.split()[:MAX_PLACE_WORDS]
+    loose = {"of", "in", "on", "at", "near", "by", "to", "from", "into", "the", "a", "an", "my"}
+    while kept and (kept[-1].casefold() in loose or not _WORD.search(kept[-1])):
+        kept.pop()
+    return " ".join(kept)[:60].strip()
+
+
+def _move_condition(move: dict, checks: list[dict], involves: list) -> dict:
+    """Walking somewhere works, unless a roll really stands in the way.
+
+    Models often tie the move to "success" without naming a check, or to the
+    Perception check for the look around. Nobody stays at the inn because they
+    saw nothing at the mill. A search is different: a door has to be found first.
+    """
+    if move.get("when") != "success":
+        return move
+    hurdles = [
+        check["id"] for check in checks
+        if "search" in involves or check["skill"] not in ("Perception", "Investigation", "Insight")
+    ]
+    if move.get("check") in hurdles:
+        return move
+    if any(check["id"] == move.get("check") for check in checks) or not hurdles:
+        return {**move, "when": "always", "check": "none"}
+    return {**move, "check": hurdles[0]}
 
 
 def _same_place(a: str, b: str) -> bool:
-    return _words(a) == _words(b) or _words(a) in ([], ["none"])
+    return _words(a) == _words(b) or _STAYING.issuperset(_words(a))
 
 
 def _really_missing(thing: str, actor: Person) -> None:
@@ -507,23 +591,24 @@ def _public_scene(scene: Scene, actor: Person, outcome: dict, place: dict | None
         hurt = outcome["damage"].get(str(person.id), 0)
         return condition(None if person.hp is None else person.hp - hurt, person.hp_max)
 
+    appeared = {outcome["ids"][name] for name in outcome["appears"]}
     here = [
         person for person in scene.people
         if not person.party
-        and ((person.visible and not moved) or person.name in outcome["appears"])
+        and ((person.visible and not moved) or person.id in appeared)
     ]
     return {
         "acting_character": {**_sheet(actor), "condition": after(actor)},
-        "companions": [
+        "companions": _limited([
             # An ally's bags are the GM's business; a player's are not.
             {"name": p.name, "condition": after(p)}
             | ({"carries": _sheet(p)["carries"][:15]} if p.player else {})
             for p in scene.people if p.party and p is not actor
-        ],
-        "also_here": [
+        ], 900),
+        "also_here": _limited([
             {"name": p.name, "known": _cut(p.public, 400), "condition": after(p)}
-            for p in here[:12]
-        ],
+            for p in here
+        ], 1200),
         "place": {
             "name": outcome["move_to"] or scene.location,
             "known": _cut((place or {}).get("public", ""), 800),

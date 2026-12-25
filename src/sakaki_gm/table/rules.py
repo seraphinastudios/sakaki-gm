@@ -134,7 +134,7 @@ def _attack(rng, attacker: Person, target: Person, weapon_name: str) -> dict:
         return result
     parsed = parse_damage_expression(damage)
     if parsed is None:
-        # "1 piercing" for a blowgun; a net has no damage at all.
+        # "1 piercing" for a blowgun; "special" for a net, which does no damage.
         flat = re.match(r"\s*(\d+)\s*(\w*)", str(damage))
         if flat:
             result["damage"] = max(0, int(flat[1]) + ability)
@@ -179,7 +179,6 @@ def resolve(scene: Scene, actor: Person, verdict: dict, rng: random.Random) -> d
         "move_to": "",
         # Names are for reading. A rename while the turn waits must not matter.
         "ids": {},
-        "left_behind": [],
     }
     if not verdict["possible"]:
         outcome["refusal"] = _SENTENCES[verdict["reason"]].format(name=actor.name)
@@ -243,12 +242,6 @@ def resolve(scene: Scene, actor: Person, verdict: dict, rng: random.Random) -> d
         if earned(item) and item["character"] not in outcome["appears"]:
             outcome["appears"].append(item["character"])
             outcome["ids"][item["character"]] = scene.by_name(item["character"]).id
-    if outcome["move_to"]:
-        outcome["left_behind"] = [
-            p.id for p in scene.people
-            if not p.party and p.name not in outcome["appears"]
-            and (p.visible or p.name in outcome["ids"])
-        ]
 
     reaction = verdict["reaction"]
     if reaction is not None:

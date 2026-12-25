@@ -151,7 +151,7 @@ backup is not available. So:
 Checked through the gateway on 2026-12-24: a cancelled request frees its slot, a
 response header names the machine that answered, and the 30B and the 14B both
 followed a strict JSON schema. Still to settle: whether the 8B
-referees well enough. If it doesn't, the table pauses and says why.
+referees a whole scene well enough. If it doesn't, the table pauses and says why.
 
 ## Joining and safety
 

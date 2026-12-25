@@ -239,15 +239,39 @@ def test_nobody_strikes_someone_who_is_already_down(tmp_path):
 
 
 def test_fleeing_leaves_the_attacked_behind(tmp_path):
-    db, _path, ids = campaign(tmp_path)
+    db, _path, _ids = campaign(tmp_path)
     scene = store.load_scene(db)
-    scene.told_here = [("Snikket watches you.", [])]
+    scene.told_here = ["Snikket watches you."]
     move = {"place": "The old mill", "when": "always", "check": "none"}
     tess = scene.by_name("Tess")
     result = prompts.read_verdict(
         verdict(checks=[attack()], move=move), scene, tess, {"Tess"}, "I stab him and run to the old mill.",
     )
     outcome = rules.resolve(scene, tess, result, Dice(2))
-    assert outcome["appears"] == [] and ids.snikket in outcome["left_behind"]
+    assert outcome["appears"] == []
     lines = prompts.what_happened(outcome, [])
     assert "attacks" in lines[0] and "goes to" in lines[1]
+
+
+@pytest.mark.parametrize("skill, involves, when, linked, arrives", [
+    ("Perception", ["travel", "look"], "success", "none", True),
+    ("Perception", ["travel", "look"], "success", "c1", True),
+    ("Perception", ["travel", "search"], "success", "c1", False),
+    ("Stealth", ["travel", "sneak"], "success", "c1", False),
+    ("Stealth", ["travel", "sneak"], "success", "none", False),
+    ("Stealth", ["sneak"], "failure", "c1", True),
+    (None, ["travel"], "success", "none", True),
+])
+def test_a_failed_roll_stops_a_move_only_when_it_stands_in_the_way(
+    tmp_path, skill, involves, when, linked, arrives,
+):
+    db, _path, _ids = campaign(tmp_path)
+    scene = store.load_scene(db)
+    tess = scene.by_name("Tess")
+    raw = verdict(
+        checks=[check(skill=skill)] if skill else [], involves=involves,
+        move={"place": "The old mill", "when": when, "check": linked},
+    )
+    result = prompts.read_verdict(raw, scene, tess, {"Tess"}, "We go to the old mill.")
+    outcome = rules.resolve(scene, tess, result, Dice(*([2] if skill else [])))
+    assert bool(outcome["move_to"]) is arrives

@@ -32,16 +32,19 @@ kept, and `resume()` tells the story later, also after a restart.
 - An item the character does carry is never "missing".
 - A fact or a person tied to a check appears only with that result. If the link is
   unclear, nothing is revealed. One action reveals at most three facts.
-- The name of a new place may only use words the players have already seen, or
-  the name of an exit.
-- Whoever the last two stories at this place named can be attacked, unless they
-  were left behind or the GM keeps them hidden.
+- Plain walking always gets there. Only a roll that stands in the way, such as
+  sneaking or climbing, can stop it.
+- The name of a new place keeps only words the players have already seen, common
+  words for places, and exits. The GM page also gets what the referee wrote.
+- Whoever the last two stories at this place named can be attacked, unless the GM
+  keeps them hidden.
 
 Bonuses, proficiency, damage and difficulty numbers come from the sheet and the 5e
 tables. Armor class is the number on the sheet; worn armor is not worked out. A 20
 always hits and doubles the dice; a 1 always misses.
 
-Two characters with the same name are called "Goblin" and "Goblin 2" at the table.
+Two characters with the same name are called "Goblin" and "Goblin 2" at the table,
+in the order they came into view.
 
 Not covered yet: initiative, conditions, death saves, healing, spell slots and
 advantage. Someone at 0 hit points cannot act until the GM changes that.
@@ -84,7 +87,8 @@ during or after the turn, it raises `ChangedSinceTurn` and names the tables;
 `Teller` takes a list of models. It moves to the next one when a model says
 nothing for 30 seconds, refuses or breaks off, and stays there for five minutes.
 It also moves on after two slow starts in a row, because one slow start may only be
-a model being loaded. A key that the server refuses stops it at once.
+a model being loaded. When several machines share a model's name, list that name
+twice: the second try can land on another machine. A key that the server refuses stops it at once.
 
 The texts of `NoAnswer` and `StoryWaiting` name models and errors. Show them to the
 GM only; the text of `TurnRefused` is fine for players.

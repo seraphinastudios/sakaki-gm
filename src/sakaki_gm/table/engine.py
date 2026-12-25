@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import random
+import sqlite3
 import threading
 from dataclasses import dataclass
 
@@ -198,12 +199,17 @@ class TurnEngine:
             )
         except NoAnswer as exc:
             raise StoryWaiting(str(exc)) from exc
-        with self.db:
-            self.db.execute(
-                "UPDATE table_turns SET outcome=?, story=?, model=?, machine=? WHERE id=?",
-                (json.dumps(outcome, ensure_ascii=False), told.value, told.model,
-                 told.machine, row["id"]),
-            )
+        try:
+            with self.db:
+                self.db.execute(
+                    "UPDATE table_turns SET outcome=?, story=?, model=?, machine=? WHERE id=?",
+                    (json.dumps(outcome, ensure_ascii=False), told.value, told.model,
+                     told.machine, row["id"]),
+                )
+        except sqlite3.OperationalError as exc:
+            # Another program holds the file. This story is lost, so take it back.
+            self.emit("withdrawn", None)
+            raise StoryWaiting(f"The campaign file is busy: {exc}") from exc
         return told
 
     @staticmethod
@@ -219,7 +225,7 @@ class TurnEngine:
                 continue
             for hit in hits:
                 hit["target_falls"] = False
-            hits[-1]["target_falls"] = 0 < person.hp <= amount
+            hits[-1]["target_falls"] = person.hp <= amount
 
     def _take_notes(self, scene, outcome, story: str) -> dict:
         """Suggestions only. The turn is saved without them when they fail."""
