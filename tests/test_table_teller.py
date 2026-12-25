@@ -22,7 +22,9 @@ def server():
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             asked.append(body)
-            queue = replies[body["model"]]
+            # The name as the test wrote it, not as the request sent it.
+            name = next(known for known in replies if known == body["model"])
+            queue = replies[name]
             reply = queue.pop(0) if len(queue) > 1 else queue[0]
             if isinstance(reply, int):
                 self.send_response(reply)
@@ -33,7 +35,7 @@ def server():
                 return
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
-            self.send_header("x-litellm-model-id", f"machine-of-{body['model']}")
+            self.send_header("x-litellm-model-id", f"machine-of-{name}")
             self.end_headers()
             for piece in reply:
                 if piece == "break":
