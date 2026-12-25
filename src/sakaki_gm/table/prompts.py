@@ -385,6 +385,7 @@ def _read_potion(raw: dict, scene: Scene, actor: Person, controls: set[str], act
 
 
 _CASTING = re.compile(r"\b(?:cast|casts|casting)\b", re.IGNORECASE)
+_HEALING = re.compile(r"\b(?:heals?|healing|cures?|mends?)\b", re.IGNORECASE)
 _ONLY_WORDS = frozenset({"talk", "look", "search"})
 
 
@@ -420,6 +421,9 @@ def _read_spell(raw: dict, scene: Scene, actor: Person, controls: set[str], acti
         ):
             return None, UNKNOWN_SPELL
         return None, ""
+    if not casting and _HEALING.search(action) and spells.facts(name)["how"] != "heal":
+        # "I call on the light to heal Bram" is not the cantrip Light.
+        name = next((n for n in known if spells.facts(n)["how"] == "heal"), name)
     caster, level = known[name], scene.spell_names[name]
     slot = 0
     if level:
@@ -484,11 +488,21 @@ _RESTING = re.compile(
     r"\b(?:rest|rests|resting|sleep|camp|nap|bed|night|breather|break|recover)\b", re.IGNORECASE)
 
 
+_LONG_REST = re.compile(
+    r"\blong rest\b|\b(?:make|set up|pitch) camp\b|\b(?:sleep|rest) (?:until|till|for the night)\b|"
+    r"\bgo to (?:sleep|bed)\b", re.IGNORECASE)
+_SHORT_REST = re.compile(
+    r"\bshort rest\b|\b(?:take|have) a (?:break|breather|rest)\b|"
+    r"\brest (?:for )?(?:an hour|a while|a bit)\b", re.IGNORECASE)
+
+
 def _read_rest(involves: list, action: str) -> str:
     """Only when the action itself speaks of rest: a chat by the fire heals nobody."""
-    asked = re.search(r"\b(short|long) rest\b", action, re.IGNORECASE)
-    if asked and "?" not in action:
-        return asked[1].casefold()
+    if "?" not in action and "talk" not in involves:
+        if _LONG_REST.search(action):
+            return "long"
+        if _SHORT_REST.search(action):
+            return "short"
     for kind in ("long", "short"):
         if f"{kind} rest" in involves and (_RESTING.search(action) or not action.isascii()):
             return kind
@@ -575,6 +589,9 @@ def read_verdict(
         checks = [c for c in checks if c.get("kind") == "skill" and c.get("skill") != "Arcana"]
     if len(checks) > MAX_CHECKS:
         raise InvalidAnswer(f'"checks" must be a list of at most {MAX_CHECKS}.')
+    checks = [
+        _no_blow(c, scene.by_name(c.get("character")) or actor, action) for c in checks
+    ]
     attacks = [c for c in checks if c.get("kind") == "attack"]
     if attacks and "attack" not in involves:
         raise InvalidAnswer(
@@ -785,6 +802,37 @@ def _really_missing(thing: str, actor: Person) -> None:
         # "a dagger" is a Silver Dagger, but a "dagger of fireballs" is not a Dagger.
         if wanted <= set(_words(item["name"])):
             raise InvalidAnswer(f"{actor.name} does carry: {item['name']}.")
+
+
+# Models like to answer these with a sword.
+_WRESTLING = {
+    "prone": re.compile(
+        r"\b(?:shove|trip|tackle|topple|(?:knock|push|sweep|throw|pull|wrestle)\b.*"
+        r"\b(?:down|over|feet|legs|ground|floor))\b", re.IGNORECASE),
+    "grappled": re.compile(r"\b(?:grab|grapple|wrestle|seize|pin)\b", re.IGNORECASE),
+    "blinded": re.compile(r"\b(?:sand|dirt|dust|ash|flour|ale|mud)\b.*\beyes?\b|\bblind\b",
+                          re.IGNORECASE),
+}
+_BLOW = re.compile(r"\b(?:stab|slash|swing|hit|strike|shoot|attack|punch|kick|cut|kill)\b",
+                   re.IGNORECASE)
+
+
+def _no_blow(check: dict, person: Person, action: str) -> dict:
+    """Shoving and grabbing are checks, also when the referee calls them an attack."""
+    if (
+        check.get("kind") != "attack" or _BLOW.search(action)
+        or _names_a_weapon([person], action)
+        or not any(s["name"] == "Athletics" and s["ability"] for s in person.skills)
+    ):
+        return check
+    name = next((name for name, words in _WRESTLING.items() if words.search(action)), None)
+    if name is None:
+        return check
+    difficulty = check.get("difficulty")
+    return {
+        **check, "kind": "skill", "skill": "Athletics", "inflicts": name,
+        "difficulty": difficulty if difficulty in DIFFICULTIES else "medium",
+    }
 
 
 def _read_check(check: dict, scene: Scene, arriving: set) -> dict | None:

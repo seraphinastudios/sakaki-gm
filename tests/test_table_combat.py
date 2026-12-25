@@ -826,3 +826,56 @@ def test_no_number_to_beat_in_a_whole_fight(tmp_path):
         lines = json.dumps([e for e in seen if e[0] != "gm"])
         assert "23" not in lines.replace("= 23", "") and "target_number" not in lines
     assert db.execute("SELECT COUNT(*) FROM table_turns").fetchone()[0] > 3
+
+
+# --- what the live runs found ----------------------------------------------------
+
+
+@pytest.mark.parametrize("action, inflicts", [
+    ("I try to knock Snikket off his feet with my shoulder.", "prone"),
+    ("I shove Snikket.", "prone"), ("I grab Snikket by the collar.", "grappled"),
+    ("I grab my dagger and stab Snikket.", None), ("I knock him down with my dagger.", None),
+    ("I attack Snikket.", None), ("I throw sand into Snikket's eyes.", "blinded"),
+])
+def test_a_shove_is_a_check_even_when_the_referee_picks_a_weapon(tmp_path, action, inflicts):
+    db, _path, ids = campaign(tmp_path)
+    store.set_present(db, ids.snikket)
+    found = read(db, verdict(checks=[attack()]), action)["checks"][0]
+    assert found["inflicts"] == (inflicts or "none")
+    assert found["kind"] == ("skill" if inflicts else "attack")
+
+
+def test_healing_by_light_is_healing(tmp_path):
+    db, _path, ids = campaign(tmp_path)
+    caster(db, ids.tess, "Light, Cure Wounds")
+    result = read(db, spell("Light", "Bram"), "I call on the light to heal Bram's wounds.")
+    assert (result["spell"]["name"], result["spell"]["targets"]) == ("Cure Wounds", ["Bram"])
+    assert read(db, spell("Light"), "I cast light and heal nobody.")["spell"]["name"] == "Light"
+
+
+@pytest.mark.parametrize("action, involves, rest", [
+    ("We make camp and sleep until morning.", ["travel"], "long"),
+    ("We rest for an hour.", [], "short"),
+    ("Let us take a breather.", ["other"], "short"),
+    ("I ask Odile whether we can go to sleep here.", ["talk"], ""),
+    ("I search the camp.", ["search"], ""),
+])
+def test_when_the_party_rests(tmp_path, action, involves, rest):
+    db, _path, _ids = campaign(tmp_path)
+    move = {"place": "The camp", "when": "always", "check": "none"}
+    assert read(db, verdict(involves=involves, move=move), action)["rest"] == rest
+
+
+def test_the_gm_buttons(tmp_path):
+    game, db, ids, _seen = brawl(tmp_path, [verdict(checks=[attack()])], 2, 15, 5, 1, 2)
+    game.take_turn(ids.tess, {ids.tess}, "I stab Snikket.")
+    routes, published = {}, []
+    combat.register(SimpleNamespace(
+        route=lambda method, path, handler, who: routes.update({(method, path, who): handler})))
+    table_ = SimpleNamespace(play=lambda work: work(game), call=lambda work: work(game),
+                             publish=lambda *event: published.append(event))
+    request = SimpleNamespace(table=table_)
+    assert routes[("POST", "/api/gm/fight/skip", "gm")](request) == {}
+    assert order(db)[0] == "Tess*"
+    assert routes[("POST", "/api/gm/fight/end", "gm")](request) == {}
+    assert order(db) is None and published == [("changed", {})]
