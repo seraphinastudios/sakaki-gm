@@ -34,6 +34,8 @@ through `Table` in `host.py`:
   seat's number. Safe from every thread. **Whatever goes to `"all"` is public.**
 - `table.watch(watcher)` calls `watcher(kind, data, to)` for every event. It must
   return at once.
+- `table.at_stop(work)` calls `work()` when the table stops, while the campaign is still
+  open. End threads of your own there, and return soon.
 - `table.trouble` says why no model answered last time, for the GM only.
 - `table.status` is one of the words below.
 - `table.data_dir` is a folder next to the campaign file, for the parts' own files.
@@ -119,6 +121,7 @@ page's security policy allows no inline scripts or styles.
   log yet: `{"who", "text", "dice": [lines], "story": "so far"}`.
 - `seq` is the number of the last event this state includes. Open the events first and
   ignore every event whose `id` is not greater, so that nothing is lost or shown twice.
+- `paused` is also true during a turn, when the table will pause after it.
 - `acting` is the character whose turn is being played, while that lasts.
 - `picture` and `scene_picture` are an address such as `/pictures/ab12…`, or null.
 - `effects` is a list of short words such as `poisoned`.
@@ -157,6 +160,7 @@ The server prints one secret link at the start: `GET /gm/<secret>` shows a butto
 | `GET /api/gm/events?secrets=0` | Server |
 | `GET /api/gm/seats`, `POST /api/gm/seats` `{name, characters}` gives `{link}` | Server |
 | `POST /api/gm/seats/link` `{seat}` gives a new `{link}` and ends the old session | Server |
+| `POST /api/gm/seats/characters` `{seat, characters}` replaces the seat's characters; link and session stay | Server |
 | `POST /api/gm/seats/remove` `{seat}` | Server |
 | `POST /api/gm/pause` `{paused}` | Server |
 | `POST /api/gm/finish`, `/drop`, `/undo` `{lose_edits}`, `/retell` | Server |
