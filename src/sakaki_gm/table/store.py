@@ -213,12 +213,9 @@ _NEARBY = frozenset(
     "inside outside in at of to by near entrance door doorway front yard main hall room "
     "ground floor building".split()
 )
-# Words of a waiting place that may be left out. Any other word, such as "cellar" or
-# "under", makes it a place of its own: not to meet somebody is the milder mistake.
-_LEFT_OUT = frozenset(
-    "in inside at main building old small little big great abandoned ruined "
-    "inn tavern house shop village town".split()
-)
+# Words of a waiting place that may be left out. Any other word, such as "cellar",
+# "inn" or "inside", makes it a place of its own: not to meet somebody is the milder mistake.
+_LEFT_OUT = frozenset("old small little big great".split())
 
 
 def same_area(place: str, home: str) -> bool:
