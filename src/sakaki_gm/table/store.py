@@ -70,8 +70,13 @@ def ensure_tables(db) -> None:
         character_id INTEGER PRIMARY KEY
             REFERENCES characters(id) ON DELETE CASCADE,
         visible INTEGER NOT NULL DEFAULT 1,
-        attacked INTEGER NOT NULL DEFAULT 0,
-        arrived INTEGER NOT NULL DEFAULT 0
+        attacked INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS table_labels (
+        character_id INTEGER PRIMARY KEY
+            REFERENCES characters(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        label TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS table_turns (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -140,18 +145,48 @@ def add_fact(db, text: str, *, needs_roll: bool = False) -> int:
 def set_present(db, character_id: int, *, visible: bool = True) -> None:
     with db:
         put_on_scene(db, character_id, visible)
+        person = load_scene(db).by_id(character_id)
+        if visible and person is not None:
+            keep_label(db, character_id, person.name)
 
 
 def put_on_scene(db, character_id: int, visible: bool) -> None:
     """Part of a larger transaction. Someone who was deleted is skipped."""
     db.execute(
-        "INSERT INTO table_scene (character_id, visible, arrived) "
-        "SELECT id, ?, (SELECT COALESCE(MAX(arrived), 0) + 1 FROM table_scene) "
-        "FROM characters WHERE id=? "
-        "ON CONFLICT (character_id) DO UPDATE SET visible=excluded.visible, "
-        "arrived=CASE WHEN visible < excluded.visible THEN excluded.arrived ELSE arrived END",
+        "INSERT INTO table_scene (character_id, visible) "
+        "SELECT id, ? FROM characters WHERE id=? "
+        "ON CONFLICT (character_id) DO UPDATE SET visible=excluded.visible",
         (int(visible), character_id),
     )
+
+
+def keep_label(db, character_id: int, label: str) -> None:
+    """Remember what the players call someone, so that numbers never move."""
+    row = db.execute("SELECT name FROM characters WHERE id=?", (character_id,)).fetchone()
+    # Not after a rename: the old label would hide the new name.
+    if row and re.fullmatch(re.escape(row["name"]) + r"( \d+)?", label):
+        db.execute(
+            "INSERT OR REPLACE INTO table_labels (character_id, name, label) VALUES (?, ?, ?)",
+            (character_id, row["name"], label),
+        )
+
+
+def release_labels(db) -> None:
+    """When the party moves on, whoever was gone already gives up their number."""
+    db.execute(
+        "DELETE FROM table_labels WHERE character_id NOT IN "
+        "(SELECT character_id FROM table_scene)"
+    )
+
+
+def free_name(name: str, taken: set[str]) -> str:
+    """``name``, or "name 2" and so on. Adds it to ``taken``."""
+    label, number = name, 1
+    while label.casefold() in taken:
+        number += 1
+        label = f"{name} {number}"
+    taken.add(label.casefold())
+    return label
 
 
 def set_absent(db, character_id: int) -> None:
@@ -175,6 +210,9 @@ class Person:
     visible: bool
     player: bool = False
     hostile: bool = False
+    # The name on the sheet, and whether the players know this person by ``name``.
+    sheet_name: str = ""
+    seen: bool = False
     public: str = ""
     items: list = field(default_factory=list)
     skills: list = field(default_factory=list)
@@ -226,6 +264,16 @@ class Scene:
 
     def by_id(self, person_id: int) -> Person | None:
         return next((p for p in self.people if p.id == person_id), None)
+
+    def use_names(self, ids: dict[str, int]) -> None:
+        """Call people what a stored turn called them."""
+        for name, person_id in ids.items():
+            person, other = self.by_id(person_id), self.by_name(name)
+            if person is None or person is other:
+                continue
+            if other is not None:
+                other.name = person.name
+            person.name = name
 
     @property
     def visible(self) -> list[Person]:
@@ -305,23 +353,23 @@ def public_lines(db, *, after: int = 0, limit: int | None = None) -> list[dict]:
     return [dict(row) for row in reversed(rows)]
 
 
-def _tell_apart(people: list[Person], present: dict) -> None:
-    """Number namesakes, those in view first and in the order they came.
+def _tell_apart(db, people: list[Person]) -> None:
+    """Number namesakes. Whoever the players know keeps their name.
 
     A number must not hint at somebody the players have not seen, and must not
     move to another goblin in the middle of a fight.
     """
-    def order(person: Person):
-        arrived = present[person.id]["arrived"] if person.id in present else 0
-        return not person.party, not person.visible, arrived, person.id
-
-    taken = set()
-    for person in sorted(people, key=order):
-        name, number = person.name, 1
-        while person.name.casefold() in taken:
-            number += 1
-            person.name = f"{name} {number}"
-        taken.add(person.name.casefold())
+    labels = {
+        row["character_id"]: row["label"]
+        for row in db.execute(
+            "SELECT character_id, label FROM table_labels JOIN characters "
+            "ON characters.id = character_id AND characters.name = table_labels.name"
+        )
+    }
+    taken = {label.casefold() for label in labels.values()}
+    for person in sorted(people, key=lambda p: (not p.party, not p.visible, p.id)):
+        person.seen = person.party or person.visible or person.id in labels
+        person.name = labels.get(person.id) or free_name(person.sheet_name, taken)
 
 
 def load_scene(db) -> Scene:
@@ -355,6 +403,7 @@ def load_scene(db) -> Scene:
         people.append(Person(
             id=row["id"],
             name=row["name"],
+            sheet_name=row["name"],
             role=row["campaign_role"],
             data=data,
             party=party,
@@ -370,7 +419,7 @@ def load_scene(db) -> Scene:
             skills=[dict(skill) for skill in get_character_skills(db, row["id"])],
             place=places[0]["name"] if places else "",
         ))
-    _tell_apart(people, present)
+    _tell_apart(db, people)
     recap = db.execute("SELECT text FROM table_recap WHERE id=1").fetchone()
     world = world_value(db, "prompt", "")
     open_facts = db.execute(

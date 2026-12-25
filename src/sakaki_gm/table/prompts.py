@@ -45,7 +45,7 @@ def estimate_tokens(text: str) -> int:
 
 def _weight(character: str) -> int:
     """In thirds of a token."""
-    return 1 if ord(character) <= 0x2FF else 6
+    return 1 if character < "\u0300" else 2 if character < "\u2e80" else 6
 
 
 def _dump(value) -> str:
@@ -393,8 +393,9 @@ def read_verdict(
     place = " ".join(move.get("place", "").split())
     if clear(move) and not _same_place(place, scene.location):
         safe = _safe_place(place, scene, action)
-        if not safe and "travel" in involves:
-            safe = "A new place"
+        if "travel" in involves and (not safe or _same_place(safe, scene.location)):
+            new = "A new place"
+            safe = "Another place" if _same_place(new, scene.location) else new
         if safe and not _same_place(safe, scene.location):
             verdict["move"] = {
                 "place": safe, "wanted": _cut(place, 200),
@@ -461,29 +462,40 @@ def _safe_place(place: str, scene: Scene, action: str) -> str:
     for name in scene.exits:
         if _words(name) == _words(place):
             return name
-    seen = set(_PLACE_WORDS)
-    for text in (
+    texts = [
         action, scene.location, *scene.exits, *scene.known, scene.recap, scene.world_public,
         (scene.place or {}).get("public", ""),
         *(p.name for p in scene.visible), *(p.public for p in scene.visible),
         *(line["message"] for line in scene.lines),
         *(f"{q['name']} {q['public']}" for q in scene.quests if q["public"]),
         *(f"{n['title']} {n['public']}" for n in scene.notes if n["public"]),
-    ):
-        seen.update(_words(text))
+    ]
+    if re.search(r"[\u2e80-\uffff]", place):
+        # Single signs are soon all known, so the whole name must have been seen.
+        return place if any(place in str(text or "") for text in texts) else ""
+    seen = _PLACE_WORDS.union(*map(_words, texts))
     # A name, not a sentence: "the cellar where the king waits" ends at the cellar.
     place = re.split(
-        r"[,;:.(]|\b(?:where|which|that|who|whose|with|is|are|was|were|because|holding)\b",
+        r"[,;:(]|\b(?:where|which|that|who|whose|with|is|are|was|were|because|holding)\b",
         place, maxsplit=1, flags=re.IGNORECASE,
     )[0]
     place = _WORD.sub(
-        lambda m: m[0] if m[1].casefold() in seen | {"the", "a", "an", "my"} else "", place
+        lambda m: m[0] if m[1].casefold() in seen | {"the", "a", "an", "my"} else "\n", place
     )
-    kept = place.split()[:MAX_PLACE_WORDS]
-    loose = {"of", "in", "on", "at", "near", "by", "to", "from", "into", "the", "a", "an", "my"}
-    while kept and (kept[-1].casefold() in loose or not _WORD.search(kept[-1])):
-        kept.pop()
-    return " ".join(kept)[:60].strip()
+    joining = {"of", "in", "on", "at", "near", "by", "to", "from", "into", "under", "behind"}
+    articles = {"the", "a", "an", "my"}
+
+    def tidy(piece: str) -> list[str]:
+        words = [word for word in piece.split() if _WORD.search(word)][:MAX_PLACE_WORDS]
+        while words and words[0].casefold() in joining:
+            words.pop(0)
+        while words and words[-1].casefold() in joining | articles:
+            words.pop()
+        return words
+
+    # The longest piece without a gap reads as a name; the rest would not.
+    best = max(map(tidy, place.split("\n")), key=lambda words: len(_words(" ".join(words))))
+    return " ".join(best)[:60].strip()
 
 
 def _move_condition(move: dict, checks: list[dict], involves: list) -> dict:
@@ -495,15 +507,17 @@ def _move_condition(move: dict, checks: list[dict], involves: list) -> dict:
     """
     if move.get("when") != "success":
         return move
+    looking = [] if "search" in involves else ["Perception", "Investigation", "Insight"]
     hurdles = [
         check["id"] for check in checks
-        if "search" in involves or check["skill"] not in ("Perception", "Investigation", "Insight")
+        if check["kind"] != "attack" and check["skill"] not in looking
     ]
-    if move.get("check") in hurdles:
+    fights = [check["id"] for check in checks if check["kind"] == "attack"]
+    if move.get("check") in hurdles + fights:
         return move
-    if any(check["id"] == move.get("check") for check in checks) or not hurdles:
-        return {**move, "when": "always", "check": "none"}
-    return {**move, "check": hurdles[0]}
+    if hurdles:
+        return {**move, "check": hurdles[0]}
+    return {**move, "when": "always", "check": "none"}
 
 
 def _same_place(a: str, b: str) -> bool:
@@ -734,7 +748,7 @@ questions. Leave out mood and description. Write plain sentences and nothing els
 
 def recap_batch(lines: list[dict]) -> list[dict]:
     """The oldest lines that fit in one call; the rest waits for the next."""
-    lines = [{**line, "message": _cut(line["message"], 3000)} for line in lines]
+    lines = [{**line, "message": _cut(line["message"], 6000)} for line in lines]
     return _limited(lines, 7000) or lines[:1]
 
 

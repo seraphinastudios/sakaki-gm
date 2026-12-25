@@ -265,7 +265,7 @@ def test_long_campaigns_still_fit(tmp_path, word, most):
                    (json.dumps({"features": [long] * 50, "spells": long, "notes": long, "background": long}), ids.tess))
     late = create_character(db, "Latecomer", {}, "npc")
     with db:
-        db.execute("INSERT INTO table_scene (character_id, arrived) VALUES (?, 1)", (late,))
+        db.execute("INSERT INTO table_scene (character_id) VALUES (?)", (late,))
     scene = store.load_scene(db)
     actor = scene.by_name("Tess")
     outcome = {"possible": True, "refusal": "", "rolls": [], "damage": {}, "facts": [],
@@ -642,3 +642,86 @@ def test_someone_who_appears_and_leaves_is_gone(tmp_path):
 def test_other_scripts_cost_more():
     assert prompts.estimate_tokens("\u7269" * 300) > 5 * prompts.estimate_tokens("a" * 300)
     assert len(prompts._cut("\u7269" * 300, 300)) <= 51
+
+
+def test_the_first_goblin_the_players_meet_is_called_goblin(tmp_path):
+    appears = [{"character": "Goblin 2", "when": "always", "check": "none"}]
+    script = Script([
+        verdict(checks=[attack(target="Goblin 2")], appears=appears),
+        verdict(checks=[attack(target="Goblin")]),
+    ])
+    game, db, ids, seen = table(tmp_path, script, 15, 1, 15, 1)
+    first, second = (
+        create_character(db, "Goblin", {"ac": 5, "hp_current": 9, "hp_max": 9}, "monster")
+        for _ in range(2)
+    )
+    for goblin in (first, second):
+        store.set_present(db, goblin, visible=False)
+    turn = game.take_turn(ids.tess, {ids.tess}, "I stab whatever jumps out.")
+    assert "attack on Goblin (" in turn.dice[0]
+    assert "Goblin 2" not in script.told[0] + json.dumps([e for e in seen if e[0] != "gm"])
+    assert store.load_scene(db).by_id(second).name == "Goblin"
+    game.take_turn(ids.tess, {ids.tess}, "I stab the goblin again.")
+    assert (data(db, first)["hp_current"], data(db, second)["hp_current"]) == (9, 1)
+
+
+def test_numbers_stay_when_a_goblin_runs(tmp_path):
+    hit = verdict(checks=[attack(target="Goblin 2")])
+    script = Script([hit, hit], ["Goblin runs away. Goblin 2 snarls."],
+                    {"event": "", "left": ["Goblin"]})
+    game, db, ids, _seen = table(tmp_path, script, 15, 1, 15, 1)
+    first, second = (
+        create_character(db, "Goblin", {"ac": 5, "hp_current": 9, "hp_max": 9}, "monster")
+        for _ in range(2)
+    )
+    for goblin in (first, second):
+        store.set_present(db, goblin)
+    game.take_turn(ids.tess, {ids.tess}, "I stab Goblin 2.")
+    assert store.load_scene(db).by_id(second).name == "Goblin 2"
+    game.take_turn(ids.tess, {ids.tess}, "I stab Goblin 2.")
+    assert (data(db, first)["hp_current"], data(db, second)["hp_current"]) == (9, 1)
+    assert not store.load_scene(db).by_id(first).here
+
+
+def test_numbers_start_again_somewhere_else(tmp_path):
+    def go(place, **more):
+        return verdict(move={"place": place, "when": "always", "check": "none"}, **more)
+
+    script = Script([go("The old mill"), go("The cellar"), verdict(
+        appears=[{"character": "Goblin", "when": "always", "check": "none"}])])
+    game, db, ids, _seen = table(tmp_path, script)
+    old = create_character(db, "Goblin", {}, "monster")
+    store.set_present(db, old)
+    game.take_turn(ids.tess, {ids.tess}, "We go to the old mill.")
+    assert store.load_scene(db).by_id(old).seen
+    game.take_turn(ids.tess, {ids.tess}, "We go to the cellar.")
+    assert not store.load_scene(db).by_id(old).seen
+
+
+def test_every_journey_goes_somewhere(tmp_path):
+    def go(place):
+        move = {"place": place, "when": "always", "check": "none"}
+        return verdict(move=move, involves=["travel"])
+
+    game, db, ids, _seen = table(tmp_path, Script([go("Zorblax"), go("Vexhold"), go("Quorn")]))
+    places = []
+    for _ in range(3):
+        game.take_turn(ids.tess, {ids.tess}, "I go on.")
+        places.append(store.load_scene(db).location)
+    assert places == ["A new place", "Another place", "A new place"]
+
+
+@pytest.mark.parametrize("wanted, name", [
+    ("Trapdoor to the crypt under the altar", "crypt"),
+    ("St. Cuthbert's shrine", "St. Cuthbert's shrine"),
+    ("Zorblax's cellar", "cellar"),
+    ("\u6cbc\u6cfd\u738b\u7684\u7262\u623f", ""),
+    ("", ""), ("!!!", ""), ("of the", ""),
+])
+def test_names_of_places_stay_names(tmp_path, wanted, name):
+    db, _path, _ids = campaign(tmp_path)
+    with db:
+        db.execute("INSERT INTO log (speaker, message, visibility) VALUES "
+                   "('GM', '\u6cbc \u6cfd \u738b \u7684 \u7262 \u623f', 'table')")
+    safe = prompts._safe_place(wanted, store.load_scene(db), "I visit St. Cuthbert.")
+    assert safe.removeprefix("the ") == name

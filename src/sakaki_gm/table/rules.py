@@ -15,7 +15,7 @@ from sakaki_gm.checks import (
     resolve_attack_ability_mod,
 )
 from sakaki_gm.skill_db import skill_bonus
-from sakaki_gm.table.store import Person, Scene
+from sakaki_gm.table.store import Person, Scene, free_name
 
 # The model picks a word; these are the standard 5e difficulty numbers.
 DIFFICULTIES = {"very easy": 5, "easy": 10, "medium": 15, "hard": 20, "very hard": 25}
@@ -254,7 +254,24 @@ def resolve(scene: Scene, actor: Person, verdict: dict, rng: random.Random) -> d
         in_view = person.visible or person.name in outcome["appears"]
         if provoked and in_view and not left_behind:
             roll(reaction, True)
+    _name_newcomers(scene, outcome)
     return outcome
+
+
+def _name_newcomers(scene: Scene, outcome: dict) -> None:
+    """The referee counts hidden goblins as well. The players' first is "Goblin"."""
+    taken = {person.name.casefold() for person in scene.people if person.seen}
+    names = {}
+    for name, person_id in outcome["ids"].items():
+        person = scene.by_id(person_id)
+        names[name] = name if person.seen else free_name(person.sheet_name, taken)
+    outcome["ids"] = {names[name]: person_id for name, person_id in outcome["ids"].items()}
+    outcome["appears"] = [names[name] for name in outcome["appears"]]
+    for entry in outcome["rolls"]:
+        entry["character"] = names.get(entry["character"], entry["character"])
+        if entry["kind"] == "attack":
+            entry["target"] = names[entry["target"]]
+            entry["label"] = f"attack on {entry['target']} ({entry['weapon']})"
 
 
 def dice_line(roll: dict) -> str:

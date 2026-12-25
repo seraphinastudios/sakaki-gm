@@ -261,6 +261,7 @@ def test_fleeing_leaves_the_attacked_behind(tmp_path):
     ("Stealth", ["travel", "sneak"], "success", "none", False),
     ("Stealth", ["sneak"], "failure", "c1", True),
     (None, ["travel"], "success", "none", True),
+    ("both", ["travel", "sneak"], "success", "c2", False),
 ])
 def test_a_failed_roll_stops_a_move_only_when_it_stands_in_the_way(
     tmp_path, skill, involves, when, linked, arrives,
@@ -269,9 +270,10 @@ def test_a_failed_roll_stops_a_move_only_when_it_stands_in_the_way(
     scene = store.load_scene(db)
     tess = scene.by_name("Tess")
     raw = verdict(
-        checks=[check(skill=skill)] if skill else [], involves=involves,
+        checks={None: [], "both": [check(), check(id="c2", skill="Perception")]}.get(
+            skill, [check(skill=skill)]), involves=involves,
         move={"place": "The old mill", "when": when, "check": linked},
     )
     result = prompts.read_verdict(raw, scene, tess, {"Tess"}, "We go to the old mill.")
-    outcome = rules.resolve(scene, tess, result, Dice(*([2] if skill else [])))
+    outcome = rules.resolve(scene, tess, result, Dice(*([2, 20] if skill == "both" else [2] if skill else [])))
     assert bool(outcome["move_to"]) is arrives

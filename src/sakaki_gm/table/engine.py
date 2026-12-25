@@ -46,6 +46,8 @@ class ChangedSinceTurn(RuntimeError):
 
 @dataclass
 class Turn:
+    """A played turn. ``outcome`` and ``verdict`` hold secrets: for the GM only."""
+
     id: int
     story: str
     dice: list[str]
@@ -165,6 +167,7 @@ class TurnEngine:
         row = self.db.execute("SELECT * FROM table_turns WHERE id=?", (turn_id,)).fetchone()
         verdict, outcome = json.loads(row["verdict"]), json.loads(row["outcome"])
         scene = store.load_scene(self.db)
+        scene.use_names(outcome["ids"])
         actor = scene.by_id(row["actor_id"])
         if actor is None:
             raise TurnRefused("The acting character no longer exists. Drop this turn.")
@@ -264,9 +267,12 @@ class TurnEngine:
                     (outcome["move_to"],),
                 )
                 # Whoever does not travel with the party stays behind.
+                store.release_labels(db)
                 db.execute("DELETE FROM table_scene")
             for name in outcome["appears"]:
                 store.put_on_scene(db, ids[name], True)
+            for name, person_id in ids.items():
+                store.keep_label(db, person_id, name)
             for roll in outcome["rolls"]:
                 if roll["kind"] == "attack" and not roll["reaction"]:
                     db.execute(

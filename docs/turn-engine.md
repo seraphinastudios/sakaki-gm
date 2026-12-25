@@ -44,7 +44,7 @@ tables. Armor class is the number on the sheet; worn armor is not worked out. A 
 always hits and doubles the dice; a 1 always misses.
 
 Two characters with the same name are called "Goblin" and "Goblin 2" at the table,
-in the order they came into view.
+in the order the players meet them, and keep that name until the party moves on.
 
 Not covered yet: initiative, conditions, death saves, healing, spell slots and
 advantage. Someone at 0 hit points cannot act until the GM changes that.
