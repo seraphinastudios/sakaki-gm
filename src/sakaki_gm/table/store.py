@@ -386,6 +386,18 @@ def _tell_apart(db, people: list[Person]) -> None:
         person.name = labels.get(person.id) or free_name(person.sheet_name, taken)
 
 
+def _is_place(target: dict, relation: str) -> bool:
+    """A place also contains people, bags and lost daggers. Those are no exits."""
+    kind = (target["object_type"] or "").casefold()
+    if kind in ("character", "item", "item_instance", "container"):
+        return False
+    # A route leads somewhere by its nature; what a place contains must say so.
+    geography = (target["geography_kind"] or "").casefold()
+    return relation != "contains" or kind in ("location", "room", "place") or (
+        geography not in ("", "unspecified")
+    )
+
+
 def load_scene(db) -> Scene:
     location = world_value(db, "location", "")
     location = location.strip() if isinstance(location, str) else ""
@@ -395,6 +407,7 @@ def load_scene(db) -> Scene:
         exits = sorted({
             row["target"]["name"]
             for row in get_navigation_exits(db, place["object_id"])
+            if _is_place(row["target"], row["relation"])
         })
         place = {**place, "public": public_text(db, "place", place["object_id"])}
     present = {
