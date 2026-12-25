@@ -393,14 +393,24 @@ function drawControls() {
 function drawFight() {
   const { fight, status, pending } = state;
   const busy = { disabled: PLAYING.includes(status) || Boolean(pending) };
-  const now = fight && fight.order.find((person) => person.now);
+  const next = () => state.fight && state.fight.order.find((person) => person.now);
+  const now = next(), who = now ? now.name : "everybody";
   put("fight", fight && group(`Fight, round ${fight.round}`,
     el("ol", { class: "order" }, fight.order.map((person) =>
       el("li", { "aria-current": person.now ? "true" : undefined }, person.name))),
     row(
-      now && button("Skip", () => sure(`Skip ${now.name}?`,
-        `${now.name} does nothing this round, and the fight goes on. For a player who is away.`,
-        "Skip", "fight/skip", {}), now.name, busy),
+      button("Skip", () => form({
+        title: `Skip ${who}?`, button: "Skip", danger: true, send: "fight/skip",
+        text: now ? `${who} does nothing this round, and the fight goes on. For a player who is away.`
+          : "Nobody of the party can act now. The fight goes on without them.",
+        shape: () => {
+          // They may have acted while this was open.
+          if (!state.fight || (next() || {}).id !== (now || {}).id) {
+            throw new Error("Somebody else's turn has come. Close this and look again.");
+          }
+          return {};
+        },
+      }), who, busy),
       button("End fight", () => sure("End the fight?",
         "The turn order is gone and nobody strikes any more. Wounds stay. For when they flee, "
         + "give up or talk.", "End the fight", "fight/end", {}), "", busy))));
@@ -461,7 +471,8 @@ const hurt = (person) => form({
     : { character: person.id, change: how === "-" ? -amount : amount }),
 });
 
-const afflict = (person, now) => form({
+/* Some conditions come from spells alone. The card shows them, but they are not set here. */
+const afflict = (person, all, now = all.filter((name) => state.conditions.includes(name))) => form({
   title: `Conditions of ${person.name}`, send: "conditions", button: "Change",
   text: "What you set here lasts until you, a spell or the rules end it.",
   fields: [{ name: "names", label: "Conditions", type: "checks", value: now,
@@ -504,7 +515,7 @@ const waiting = (person) => [
     help: "The party meets them when it gets there." },
   { name: "lurks", label: "Out of sight there", type: "check", value: person && person.lurks }];
 
-const SPELLS_HELP = "Their names. Only what is written here can be cast.";
+const SPELLS_HELP = "The names of what they can cast, besides a spellbook in the campaign.";
 
 function editPerson(person) {
   form({

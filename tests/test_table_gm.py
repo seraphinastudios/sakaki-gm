@@ -441,6 +441,22 @@ def test_conditions(play):
     assert next(p for p in people if p["id"] == ids.snikket)["conditions"] == ["blinded"]
 
 
+@needs_fights
+@pytest.mark.parametrize("leave", [
+    ("location", {"place": "Far road"}), ("scene", {"where": "away"}), ("people/remove", {})])
+def test_an_old_fight_does_not_come_back(play, leave):
+    post, snikket = play.app.post, play.ids.snikket
+    store.set_present(play.db, snikket)
+    play.engine.teller = Script([verdict(checks=[attack()])])
+    play.engine.rng = FirstHits(1)
+    play.engine.take_turn(play.ids.tess, [play.ids.tess], "I stab the goblin.")
+    assert play.app.get("/api/gm/state")["fight"]
+    path, body = leave
+    post(f"/api/gm/{path}", **{"id": snikket, "character": snikket, **body})
+    post("/api/gm/people", name="Wolf", role="enemy", preset="beast", where="visible")
+    assert play.app.get("/api/gm/state")["fight"] is None
+
+
 def test_unknown_conditions_are_refused(play):
     with pytest.raises(Refused):
         play.app.post("/api/gm/conditions", character=play.ids.tess, on=["cursed"])
@@ -586,8 +602,8 @@ def test_the_page_keeps_to_the_security_policy():
 def test_every_address_the_page_uses_exists(play):
     script = (WEB / "gm.js").read_text(encoding="utf-8")
     ours = {path.removeprefix("/api/gm/") for _method, path in play.app.routes}
-    server = {"events", "seats", "seats/link", "seats/characters", "seats/remove", "pause", "finish", "drop", "undo",
-              "retell", "fight/skip", "fight/end"}
+    server = {"events", "seats", "seats/link", "seats/characters", "seats/remove", "pause", "finish",
+              "drop", "undo", "retell", "fight/skip", "fight/end"}
     used = set(re.findall(r'(?:\b(?:post|get)\(|\bsend: )"([a-z/]+)"', script))
     assert used and used <= ours | server
     assert ours <= set(re.findall(r'"([a-z/]+)"', script))
