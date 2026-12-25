@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Python, Tk and a virtual display
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends python3-venv python3-tk xvfb
+      - name: Install the package
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install --disable-pip-version-check --editable '.[dev]'
+      - name: Run the tests
+        run: xvfb-run --auto-servernum .venv/bin/python -m pytest -q

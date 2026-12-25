@@ -5,6 +5,7 @@ from sakaki_gm.llm_config import (
     effective_ai_assist_mode,
     enabled_ai_tools,
     load_config,
+    model_profile_key,
     normalize_ai_assist_mode,
     normalize_enabled_ai_tools,
     purpose_forces_muse,
@@ -40,20 +41,21 @@ def test_enabled_ai_tools_defaults_and_filters():
 
 def test_muse_and_empty_tools_force_context_mode():
     strong = {
-        "provider": "spacexai",
-        "base_url": "https://api.x.ai/v1",
-        "model": "grok-4.7",
+        "provider": "openai_compatible",
+        "base_url": "http://127.0.0.1:11434/v1",
+        "model": "qwen3:14b",
         "rag_mode": "tools",
         "enabled_ai_tools": list(AI_TOOL_NAMES),
     }
-    assert resolve_ask_gm_mode(strong, {}, assist_mode="muse") == "context"
+    labels = {model_profile_key(strong): ["tool_use", "structured_json"]}
+    assert resolve_ask_gm_mode(strong, labels, assist_mode="muse") == "context"
     assert (
         resolve_ask_gm_mode(
-            {**strong, "enabled_ai_tools": []}, {}, assist_mode="manager"
+            {**strong, "enabled_ai_tools": []}, labels, assist_mode="manager"
         )
         == "context"
     )
-    assert resolve_ask_gm_mode(strong, {}, assist_mode="manager") == "tools"
+    assert resolve_ask_gm_mode(strong, labels, assist_mode="manager") == "tools"
 
 
 def test_model_purpose_muse_overrides_desk_manager(tmp_path):

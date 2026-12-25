@@ -17,15 +17,13 @@ def test_normalize_thinking_mode_aliases():
     assert normalize_thinking_mode("nope") == "default"
 
 
-def test_chat_extra_body_omits_default_and_sets_qwen_flags():
+def test_chat_extra_body_omits_default_and_sets_reasoning_effort():
     assert chat_extra_body({"thinking": "default"}) == {}
     assert chat_extra_body({"thinking": "off"}) == {
-        "enable_thinking": False,
-        "chat_template_kwargs": {"enable_thinking": False},
+        "reasoning_effort": "none",
     }
     assert chat_extra_body({"thinking": "on"}) == {
-        "enable_thinking": True,
-        "chat_template_kwargs": {"enable_thinking": True},
+        "reasoning_effort": "medium",
     }
 
 
@@ -52,7 +50,7 @@ def test_model_settings_persist_thinking(tmp_path):
         next(entry for entry in again["models"] if entry["id"] == "qwen-fast")
     )
     assert settings["thinking"] == "off"
-    assert chat_extra_body(settings)["enable_thinking"] is False
+    assert chat_extra_body(settings) == {"reasoning_effort": "none"}
 
 
 def test_strip_thinking_text_removes_qwen_blocks():
@@ -95,7 +93,4 @@ def test_complete_passes_thinking_extra_body():
         "user",
         create=fake_create,
     )
-    assert captured["extra_body"]["enable_thinking"] is False
-    assert (
-        captured["extra_body"]["chat_template_kwargs"]["enable_thinking"] is False
-    )
+    assert captured["extra_body"] == {"reasoning_effort": "none"}

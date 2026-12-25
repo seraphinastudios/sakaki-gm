@@ -76,10 +76,11 @@ The **Geography** tab is a query view over objects classified with geographic ki
 
 ## Model
 
-Settings has two presets:
+Settings has one preset, `openai_compatible`, for a local server such as Ollama or a LiteLLM gateway. It starts at `http://127.0.0.1:11434/v1`. A key is optional.
 
-- SpaceXAI: `https://api.x.ai/v1`, model `grok-4.7`. Leave the key blank to use `XAI_API_KEY`, or type a key in the password field.
-- OpenAI-compatible: `http://127.0.0.1:11434/v1` for a local server. A key is optional.
+This fork has no cloud provider. The model server must be on this machine or its private network: any other address is refused before anything is sent, and proxies and redirects are not followed. No API key is read from the environment.
+
+**Thinking** sends `reasoning_effort` (`none` for Off, `medium` for On), which Ollama and LiteLLM both accept.
 
 **Test** checks the `/models` endpoint. **Ask GM** sends the action as a `[Play]` turn.
 

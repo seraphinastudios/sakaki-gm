@@ -71,21 +71,14 @@ def test_scratch_round_budget_and_context_id_check():
     scratch.require_context_id(scratch.context_id)
 
 
-def test_resolve_ask_gm_mode_gates_local_vs_spacexai():
+def test_resolve_ask_gm_mode_needs_both_labels():
     local = {
         "provider": "openai_compatible",
         "base_url": "http://127.0.0.1:11434/v1",
         "model": "llama-8b",
         "rag_mode": "tools",
     }
-    strong = {
-        "provider": "spacexai",
-        "base_url": "https://api.x.ai/v1",
-        "model": "grok-4.7",
-        "rag_mode": "tools",
-    }
     key_local = model_profile_key(local)
-    key_strong = model_profile_key(strong)
 
     # Local defaults to app-retrieved until both tool labels exist.
     assert resolve_ask_gm_mode(local, {}) == "context"
@@ -98,20 +91,11 @@ def test_resolve_ask_gm_mode_gates_local_vs_spacexai():
         {key_local: ["tool_use", "structured_json"]},
     ) == "tools"
 
-    # SpaceXAI honors tools when unlabeled or fully labeled.
-    assert resolve_ask_gm_mode(strong, {}) == "tools"
-    assert resolve_ask_gm_mode(
-        strong,
-        {key_strong: ["tool_use", "structured_json", "chat"]},
-    ) == "tools"
-    assert resolve_ask_gm_mode(
-        strong,
-        {key_strong: ["chat", "vision"]},
-    ) == "context"
-
     # Explicit context mode always wins.
-    assert resolve_ask_gm_mode({**local, "rag_mode": "context"}, {}) == "context"
-    assert resolve_ask_gm_mode({**strong, "rag_mode": "context"}, {}) == "context"
+    assert resolve_ask_gm_mode(
+        {**local, "rag_mode": "context"},
+        {key_local: ["tool_use", "structured_json"]},
+    ) == "context"
 
     assert model_capabilities(local, {key_local: ["tool_use", "bogus"]}) == [
         "tool_use"
@@ -325,7 +309,7 @@ def test_complete_tools_path_stages_scratch_when_capable(tmp_path):
     assert len(calls) == 2
 
 
-def test_complete_spacexai_uses_tools_when_unlabeled(tmp_path):
+def test_complete_uses_tools_when_labeled(tmp_path):
     db_path = tmp_path / "campaign.db"
     db = get_db(db_path)
     create_character(db, "Serina", {"name": "Serina"})
@@ -363,19 +347,22 @@ def test_complete_spacexai_uses_tools_when_unlabeled(tmp_path):
             '{"narration":"Silver light.","updates":{}}'
         ))
 
+    settings = {
+        "provider": "openai_compatible",
+        "base_url": "http://127.0.0.1:11434/v1",
+        "model": "qwen3:14b",
+        "api_key": "test",
+        "rag_mode": "tools",
+    }
     reply = complete(
-        {
-            "provider": "spacexai",
-            "base_url": "https://api.x.ai/v1",
-            "model": "grok-4.7",
-            "api_key": "test",
-            "rag_mode": "tools",
-        },
+        settings,
         "system",
         "Look up the crown. Do not change campaign state.",
         create=create,
         tool_db_path=db_path,
-        model_profiles={},
+        model_profiles={
+            model_profile_key(settings): ["tool_use", "structured_json"]
+        },
     )
     assert "Silver light" in reply
     assert len(calls) == 2

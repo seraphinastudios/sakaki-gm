@@ -8,6 +8,7 @@ from sakaki_gm.llm_config import (
     AI_ASSIST_MODES,
     AI_TOOL_LABELS,
     AI_TOOL_NAMES,
+    DEFAULT_PROVIDER,
     MODEL_CAPABILITIES,
     RAG_MODES,
     PRESETS,
@@ -126,7 +127,7 @@ class SettingsModule:
         self.thinking_mode = tk.StringVar(
             value=THINKING_MODES.get(thinking, THINKING_MODES["default"])
         )
-        self.provider = tk.StringVar(value=current.get("provider") or "spacexai")
+        self.provider = tk.StringVar(value=current.get("provider") or DEFAULT_PROVIDER)
         self.base_url = tk.StringVar(value=current.get("base_url") or "")
         self.model = tk.StringVar(value=current.get("model") or "")
         self.api_key = tk.StringVar(value=current.get("api_key") or "")
@@ -247,7 +248,7 @@ class SettingsModule:
         )
         ttk.Label(
             llm,
-            text="Leave the key blank to use XAI_API_KEY. A local server does not need a key.",
+            text="Only servers on this machine or its private network are used. Leave the key blank if yours needs none.",
         ).grid(row=12, column=1, sticky="w", padx=10)
 
         ttk.Label(llm, text="Campaign RAG").grid(
@@ -548,7 +549,7 @@ class SettingsModule:
             "default",
         )
         return {
-            "provider": self.provider.get().strip() or "spacexai",
+            "provider": self.provider.get().strip() or DEFAULT_PROVIDER,
             "base_url": self.base_url.get().strip(),
             "model": self.model.get().strip(),
             "api_key": self.api_key.get(),
@@ -608,7 +609,7 @@ class SettingsModule:
         self.thinking_mode.set(
             THINKING_MODES.get(thinking, THINKING_MODES["default"])
         )
-        self.provider.set(entry.get("provider") or "spacexai")
+        self.provider.set(entry.get("provider") or DEFAULT_PROVIDER)
         self.base_url.set(entry.get("base_url") or "")
         self.model.set(entry.get("model") or "")
         self.api_key.set(entry.get("api_key") or "")
@@ -638,12 +639,12 @@ class SettingsModule:
             if isinstance(entry, dict)
         }
         model_id = allocate_model_id(existing_ids)
-        preset = PRESETS.get(self.provider.get()) or PRESETS["spacexai"]
+        preset = PRESETS.get(self.provider.get()) or PRESETS[DEFAULT_PROVIDER]
         entry = {
             "id": model_id,
             "label": f"Model {len(existing_ids) + 1}",
             "purpose": "",
-            "provider": self.provider.get().strip() or "spacexai",
+            "provider": self.provider.get().strip() or DEFAULT_PROVIDER,
             "base_url": preset["base_url"],
             "model": preset["model"],
             "api_key": "",
