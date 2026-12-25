@@ -138,9 +138,9 @@ def test_saved_cloud_entry_is_kept_but_refused(tmp_path):
         list_models(entry)
 
 
-def test_saved_cloud_key_without_an_address_is_dropped(tmp_path):
+def test_unknown_provider_key_without_an_address_is_dropped(tmp_path):
     path = tmp_path / "config.json"
-    path.write_text(json.dumps({"models": [{"id": "a", "provider": "spacexai", "api_key": "cloud"}]}))
+    path.write_text(json.dumps({"models": [{"id": "a", "provider": "othercloud", "api_key": "cloud"}]}))
     assert load_config(path)["models"][0]["api_key"] == ""
 
 

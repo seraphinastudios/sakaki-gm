@@ -76,11 +76,24 @@ The **Geography** tab is a query view over objects classified with geographic ki
 
 ## Model
 
-Settings has one preset, `openai_compatible`, for a local server such as Ollama or a LiteLLM gateway. It starts at `http://127.0.0.1:11434/v1`. A key is optional.
+Settings has two presets:
 
-This fork has no cloud provider. The model server must be on this machine or its private network: any other address is refused before anything is sent. The same goes for joining a table. If a server's name also has a public address, use its private IP address instead. Proxies and redirects are not followed. No API key is read from the environment.
+- `openai_compatible`: a local server such as Ollama or a LiteLLM gateway. It starts at `http://127.0.0.1:11434/v1`. A key is optional.
+- `spacexai`: Grok, online at `https://api.x.ai/v1`, model `grok-4.7`. The address is fixed. Leave the key blank to use `XAI_API_KEY`, or type a key in the password field.
 
-**Thinking** sends `reasoning_effort` (`none` for Off, `medium` for On), which Ollama and LiteLLM both accept.
+**Models allowed** in Settings chooses which of them may be used:
+
+- **Offline models only** (the default): nothing is sent outside your network.
+- **Grok only (online)**: offline models are not used.
+- **Offline models and Grok (online)**: both can be configured side by side. The default model answers, and the GM can switch it in the **Model** list above the action bar.
+
+When you ask Grok, campaign text goes to xAI, including the players' writing and story secrets. Settings asks before it allows Grok. Model lists mark Grok with `[Online]`, and a model that the choice does not allow with `[off]`. Such a model is refused before anything is sent. A changed choice applies from the next question; one already being answered finishes.
+
+To add Grok, choose what is allowed, press **Add**, choose the `spacexai` preset and press **Save**. Grok entries from older settings are kept with their labels and keys, but stay off until you allow them. An old Grok entry with any address other than `api.x.ai` becomes an offline entry without its key.
+
+An offline model's server must be on this machine or its private network: any other address is refused before anything is sent. The same goes for joining a table. If a server's name also has a public address, use its private IP address instead. Proxies and redirects are not followed. `XAI_API_KEY` is never sent to an offline server.
+
+**Thinking** sends offline models `reasoning_effort` (`none` for Off, `medium` for On), which Ollama and LiteLLM both accept. Grok gets `enable_thinking` instead.
 
 **Test** checks the `/models` endpoint. **Ask GM** sends the action as a `[Play]` turn.
 
