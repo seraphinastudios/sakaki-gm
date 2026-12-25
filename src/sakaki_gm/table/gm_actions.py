@@ -12,8 +12,7 @@ import re
 import uuid
 from types import SimpleNamespace
 
-from sakaki_gm.character_db import create_character, delete_character, get_character
-from sakaki_gm.character_db import update_character
+from sakaki_gm.character_db import create_character, delete_character, update_character
 from sakaki_gm.checks import ABILITY_NAMES, ability_modifier, parse_armor_ac
 from sakaki_gm.item_db import create_item, get_items, set_character_items
 from sakaki_gm.object_graph_db import create_object, create_object_link
@@ -22,7 +21,7 @@ from sakaki_gm.rules_5e_equipment import DEFAULT_5E_EQUIPMENT
 from sakaki_gm.skill_db import get_skills, set_character_skills
 from sakaki_gm.table import rules, store
 from sakaki_gm.table.server import Refused
-from sakaki_gm.table.state import part
+from sakaki_gm.table.state import _sheet, part
 
 LOG_LINES = 100
 SHORT, LONG = 80, 8000
@@ -108,7 +107,8 @@ def class_sheet(class_name: str, level: int, scores: dict | None = None) -> dict
     return {
         **scores, "class": class_name, "level": level,
         "proficiency_bonus": 3 if level >= 5 else 2,
-        "hp_current": hp, "hp_max": hp, "ac": ac + (2 if kit["shield"] else 0), "speed": 30,
+        "hp_current": hp, "hp_max": hp, "ac": ac + (2 if kit["shield"] else 0),
+        "speed": 40 if level >= {"Monk": 2, "Barbarian": 5}.get(class_name, 9) else 30,
     }
 
 
@@ -154,13 +154,15 @@ def _names(data: dict, key: str) -> list[str] | None:
     return list(dict.fromkeys(value))
 
 
-def _scores(data: dict) -> dict | None:
+def _scores(data: dict, *, some: bool = False) -> dict | None:
     value = data.get("abilities")
     if value is None:
         return None
-    if not isinstance(value, dict) or set(value) != set(ABILITY_NAMES):
+    if not isinstance(value, dict) or not (
+        set(value) <= set(ABILITY_NAMES) if some else set(value) == set(ABILITY_NAMES)
+    ):
         raise Refused("Give all six abilities, or none.")
-    return {key: _number(value, key, 1, 30) for key in ABILITY_NAMES}
+    return {key: _number(value, key, 1, 30) for key in value}
 
 
 def _id(data: dict, key: str = "id") -> int:
@@ -225,6 +227,8 @@ def _public_state(db, scene: store.Scene) -> dict:
         "location": scene.location,
         "exits": scene.exits,
         "place_text": (scene.place or {}).get("public", ""),
+        # Whether that text belongs to this very place and may be edited as such.
+        "place_recorded": _is_here(scene),
         "world_text": scene.world_public,
         "party": [person(p) for p in scene.people if p.party],
         "here": [person(p) for p in scene.visible if not p.party],
@@ -245,7 +249,7 @@ def _secret_state(db, scene: store.Scene) -> dict:
             "party": p.party, "player": p.player, "enemy": p.hostile,
             "where": "party" if p.party else "visible" if p.visible
                      else "hidden" if p.here else "away",
-            "place": p.place, "text": p.public,
+            "place": p.place, "lurks": p.lurks, "text": p.public,
             "class": str(p.data.get("class") or ""), "level": p.data.get("level"),
             "hp": p.hp, "hp_max": p.hp_max, "ac": rules.armor_class(p),
             "abilities": {key: p.data.get(key) for key in ABILITY_NAMES},
@@ -270,7 +274,7 @@ def _secret_state(db, scene: store.Scene) -> dict:
                     "status": q["status"], "text": q["public"]} for q in scene.quests],
         "world": {"prompt": scene.world, "text": scene.world_public},
         "place": {"id": scene.place["object_id"], "name": scene.place["name"],
-                  "description": scene.place["description"]} if _is_place(scene.place) else None,
+                  "description": scene.place["description"]} if _is_here(scene) else None,
         "places": [
             {"id": row["object_id"], "name": row["name"]}
             for row in db.execute(
@@ -318,9 +322,19 @@ def read_state(table, secrets: bool) -> dict:
 # Each takes the database and the request's data. ``db`` belongs to the table's thread.
 
 
-def _change_sheet(db, person_id: int, change) -> None:
+def _read_sheet(db, person_id: int) -> dict:
     row = db.execute("SELECT data FROM characters WHERE id=?", (person_id,)).fetchone()
-    data = store.read_sheet(row["data"])
+    try:
+        data = json.loads(row["data"])
+    except (TypeError, ValueError):
+        data = None
+    if not isinstance(data, dict):
+        raise Refused("This sheet cannot be read, so it is left alone.")
+    return data
+
+
+def _change_sheet(db, person_id: int, change) -> None:
+    data = _read_sheet(db, person_id)
     change(data)
     with db:
         db.execute("UPDATE characters SET data=? WHERE id=?",
@@ -339,23 +353,28 @@ def set_hp(db, data):
         change = _number(data, "change", -MOST_HP, MOST_HP)
         if person.hp is None:
             raise Refused("There are no hit points on this sheet yet.")
-        hp = person.hp + change
+        # More than the maximum, as with a blessing, is only ever lost.
+        hp = min(person.hp + change, max(person.hp, person.hp_max or person.hp + change))
     else:
         hp = _number(data, "hp", 0, MOST_HP)
-    most = person.hp_max
-    hp = max(0, hp if most is None else min(hp, most))
-    _change_sheet(db, person.id, lambda sheet: _put_hp(sheet, hp))
+        hp = hp if person.hp_max is None else min(hp, person.hp_max)
+    _change_sheet(db, person.id, lambda sheet: _put_hp(sheet, max(0, hp)))
 
 
 def set_location(db, data):
-    """The party moves on. Whoever does not come along stays behind, as in a turn."""
+    """The party moves on. As in a turn, the others stay behind and the party meets
+    whoever waits at the new place."""
     place = _text(data, "place", needed="Where does the party go?")
     along = _flag(data, "together")
+    old = store.load_scene(db).location
     with db:
         db.execute("INSERT OR REPLACE INTO world (key, value) VALUES ('location', ?)", (place,))
         if not along:
             store.release_labels(db)
-            db.execute("DELETE FROM table_scene")
+            store.stay_behind(db, old)
+    for person in store.load_scene(db).people:
+        if not person.here and store.same_area(place, person.place):
+            store.set_present(db, person.id, visible=not person.lurks)
 
 
 def set_scene(db, data):
@@ -399,12 +418,10 @@ def set_public(db, data):
     if kind == "world":
         ref = "prompt"
     elif kind == "place":
-        if ref is None:
-            ref = _place_here(db)
-        elif not isinstance(ref, str) or not _is_place(db.execute(
-            "SELECT object_type FROM objects WHERE object_id=?", (ref,)
-        ).fetchone()):
-            raise Refused("There is no such place.", status=404)
+        # A turn may have moved the party while this text was being written.
+        if _text(data, "here", LONG) != " ".join(store.load_scene(db).location.split()):
+            raise Refused("The party is somewhere else by now. Nothing was changed.", status=409)
+        ref = _place_here(db)
     elif kind in ("character", "quest", "note"):
         ref = _id(data, "ref")
         _must_exist(db, {"character": "characters", "quest": "quests", "note": "notes"}[kind], ref)
@@ -413,25 +430,40 @@ def set_public(db, data):
     store.set_public_text(db, kind, ref, text)
 
 
+def _is_here(scene: store.Scene) -> bool:
+    """The engine also takes "The inn" for "The inn's cellar". Its texts are the inn's."""
+    return _is_place(scene.place) and (
+        scene.place["name"].strip().casefold() == scene.location.strip().casefold())
+
+
+def _new_place(db, name: str, description: str = "") -> str:
+    taken = db.execute(
+        "SELECT object_type FROM objects WHERE trim(name)=? COLLATE NOCASE", (name,)
+    ).fetchone()
+    if taken:
+        raise Refused("There is already a place with this name." if _is_place(taken)
+                      else "Something else has this name already. Call the place differently.")
+    return create_object(db, f"place:{uuid.uuid4().hex}", name, "location", description)
+
+
 def _place_here(db) -> str:
     """The current place as an object, made now if nobody recorded it."""
     scene = store.load_scene(db)
-    if _is_place(scene.place):
+    if _is_here(scene):
         return scene.place["object_id"]
     if not scene.location:
         raise Refused("Say where the party is first.")
-    return create_object(db, f"place:{uuid.uuid4().hex}", scene.location, "location")
+    return _new_place(db, scene.location)
 
 
 def save_place(db, data):
-    """A new place, or new notes for one. ``exit`` links a new one with where they are."""
-    description = _text(data, "description", LONG)
-    text = _text(data, "text", LONG)
+    """A new place, or changes to one. ``exit`` links a new one with where they are."""
+    description, text = _text(data, "description", LONG), _text(data, "text", LONG)
     ref = data.get("id")
     if ref is None:
         name = _text(data, "name", needed="Give the place a name.")
         here = _place_here(db) if _flag(data, "exit") else None
-        ref = create_object(db, f"place:{uuid.uuid4().hex}", name, "location", description)
+        ref = _new_place(db, name, description)
         if here:
             create_object_link(db, "route", here, ref)
     else:
@@ -440,9 +472,12 @@ def save_place(db, data):
         ).fetchone()
         if not _is_place(row):
             raise Refused("There is no such place.", status=404)
-        with db:
-            db.execute("UPDATE objects SET description=? WHERE object_id=?", (description, ref))
-    store.set_public_text(db, "place", ref, text)
+        if "description" in data:
+            with db:
+                db.execute("UPDATE objects SET description=? WHERE object_id=?",
+                           (description, str(ref)))
+    if "text" in data:
+        store.set_public_text(db, "place", ref, text)
     return {"id": ref}
 
 
@@ -472,8 +507,10 @@ def remove_fact(db, data):
 
 
 def save_note(db, data):
-    title = _text(data, "title", needed="Give the note a title.")
-    content, text = _text(data, "content", LONG), _text(data, "text", LONG)
+    title, content = _text(data, "title"), _text(data, "content", LONG)
+    text = _text(data, "text", LONG)
+    if not title and ("title" in data or data.get("id") is None):
+        raise Refused("Give the note a title.")
     with db:
         if data.get("id") is None:
             note = db.execute(
@@ -481,8 +518,12 @@ def save_note(db, data):
         else:
             note = _id(data)
             _must_exist(db, "notes", note)
-            db.execute("UPDATE notes SET title=?, content=? WHERE id=?", (title, content, note))
-    store.set_public_text(db, "note", note, text)
+            if "title" in data:
+                db.execute("UPDATE notes SET title=? WHERE id=?", (title, note))
+            if "content" in data:
+                db.execute("UPDATE notes SET content=? WHERE id=?", (content, note))
+    if "text" in data:
+        store.set_public_text(db, "note", note, text)
     return {"id": note}
 
 
@@ -495,16 +536,27 @@ def remove_note(db, data):
 
 
 def save_a_quest(db, data):
-    name = _text(data, "name", needed="Give the quest a name.")
+    name, status = _text(data, "name"), _text(data, "status")
     description, text = _text(data, "description", LONG), _text(data, "text", LONG)
-    status = _text(data, "status") or "active"
     quest, people = None, []
-    if data.get("id") is not None:
+    if data.get("id") is None:
+        status = status or "active"
+    else:
         quest = _id(data)
         _must_exist(db, "quests", quest)
         people = [row["id"] for row in get_quest_characters(db, quest)]
+        old = db.execute("SELECT * FROM quests WHERE id=?", (quest,)).fetchone()
+        name = name if "name" in data else old["name"]
+        status = status if "status" in data else old["status"] or ""
+        description = description if "description" in data else old["description"] or ""
+    if not name:
+        raise Refused("Give the quest a name.")
+    if db.execute("SELECT 1 FROM quests WHERE name=? COLLATE NOCASE AND id IS NOT ?",
+                  (name, quest)).fetchone():
+        raise Refused("There is already a quest with this name.")
     quest = save_quest(db, quest, name, description, people, status)
-    store.set_public_text(db, "quest", quest, text)
+    if "text" in data:
+        store.set_public_text(db, "quest", quest, text)
     return {"id": quest}
 
 
@@ -516,9 +568,11 @@ def remove_quest(db, data):
 
 def save_world(db, data):
     prompt, text = _text(data, "prompt", LONG), _text(data, "text", LONG)
-    with db:
-        db.execute("INSERT OR REPLACE INTO world (key, value) VALUES ('prompt', ?)", (prompt,))
-    store.set_public_text(db, "world", "prompt", text)
+    if "prompt" in data:
+        with db:
+            db.execute("INSERT OR REPLACE INTO world (key, value) VALUES ('prompt', ?)", (prompt,))
+    if "text" in data:
+        store.set_public_text(db, "world", "prompt", text)
 
 
 # --- changes: people ----------------------------------------------------------------------
@@ -575,7 +629,9 @@ def add_player(db, data):
     if class_name not in CLASSES:
         raise Refused("Choose one of the classes.")
     level = _number(data, "level", 1, 5, 1)
-    if any(p.sheet_name.casefold() == name.casefold() for p in store.load_scene(db).people):
+    # Only among those the players know: the answer must not tell of anybody hidden.
+    if any(p.seen and p.sheet_name.casefold() == name.casefold()
+           for p in store.load_scene(db).people):
         raise Refused("Somebody already has this name.")
     kit = CLASSES[class_name]
     sheet = class_sheet(class_name, level, _scores(data))
@@ -619,24 +675,24 @@ def add_people(db, data):
         "ac": _number(data, "ac", 1, 40, ac), "notes": _text(data, "notes", LONG),
     }
     weapons = _known_weapons(_names(data, "weapons"), [weapon])
-    text = _text(data, "text", LONG)
+    text, home, lurks = _text(data, "text", LONG), _text(data, "place"), _flag(data, "lurks")
     ids = []
     for _ in range(_number(data, "count", 1, 8, 1)):
         ids.append(_make(db, name, sheet, role, weapons=weapons, text=text))
         if where != "away" and not _person(db, ids[-1]).party:
             store.set_present(db, ids[-1], visible=where == "visible")
+        elif where == "away":
+            store.set_home(db, ids[-1], home, hidden=lurks)
     return {"ids": ids}
 
 
 def edit_person(db, data):
     """Change what the form names and leave the rest of the sheet as it is."""
     person = _person(db, _id(data))
-    sheet = get_character(db, person.id)
-    for key in ("id", "campaign_role", "object_id"):
-        sheet.pop(key, None)
+    sheet = _read_sheet(db, person.id)
     name = _text(data, "name", needed="Give them a name.") if "name" in data else person.sheet_name
     role = None
-    if "role" in data and data["role"] != person.role:
+    if "role" in data:
         if person.player:
             raise Refused("A player's character stays a player's character.")
         role = _role(data)
@@ -644,22 +700,21 @@ def edit_person(db, data):
         sheet["ac"] = _number(data, "ac", 1, 40)
     if "hp_max" in data:
         most = _number(data, "hp_max", 1, MOST_HP)
-        now = person.hp
         sheet["max_hp" if "max_hp" in sheet and "hp_max" not in sheet else "hp_max"] = most
-        _put_hp(sheet, most if now is None else min(now, most))
-    if "level" in data:
-        sheet["level"] = _number(data, "level", 1, 20)
+        _put_hp(sheet, most if person.hp is None else min(person.hp, most))
     if data.get("abilities") is not None:
-        sheet |= _scores(data)
+        sheet |= _scores(data, some=True)
     if "notes" in data:
-        notes = _text(data, "notes", LONG)
-        # Older sheets keep a list here. Saving it unread must not turn it into text.
-        if notes != _as_text(sheet.get("notes")).strip():
-            sheet["notes"] = notes
-    text = _text(data, "text", LONG) if "text" in data else None
-    sheet["name"] = name
+        sheet["notes"] = _text(data, "notes", LONG)
+    text = _text(data, "text", LONG)
+    if "name" in data:
+        sheet["name"] = name
     update_character(db, person.id, name, sheet, role)
-    if text is not None:
+    if "place" in data or "lurks" in data:
+        store.set_home(
+            db, person.id, _text(data, "place") if "place" in data else person.place,
+            hidden=_flag(data, "lurks", person.lurks))
+    if "text" in data:
         store.set_public_text(db, "character", person.id, text)
 
 
@@ -677,7 +732,7 @@ def remove_person(db, data):
 def _seen_by_players(db) -> str:
     """Everything a player's page may show, to tell whether a change concerns them."""
     scene = store.load_scene(db)
-    sheets = [(p.id, p.data, p.items, p.skills) for p in scene.people if p.party]
+    sheets = [_sheet(p) for p in scene.people if p.player]
     return json.dumps([_public_state(db, scene), sheets], sort_keys=True, default=str)
 
 
