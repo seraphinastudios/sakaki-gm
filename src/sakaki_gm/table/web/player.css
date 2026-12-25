@@ -82,7 +82,7 @@ nav button[aria-current="true"] { color: var(--ink); box-shadow: inset 0 -2px va
 #ask { overflow-wrap: anywhere; }
 #who { max-width: 60%; padding: .3rem .5rem; }
 #writing { display: flex; align-items: flex-end; gap: .5rem; }
-#text { flex: 1; min-width: 0; resize: none; max-height: 30vh; font: 1.05rem/1.45 var(--story); }
+#text { flex: 1; min-width: 0; resize: none; max-height: calc(var(--height, 100dvh) * .3); font: 1.05rem/1.45 var(--story); }
 #reason { min-height: 1.35em; margin-top: .3rem; font-size: .85rem; line-height: 1.35; color: var(--quiet); }
 #act #problem { color: var(--bad); font-size: .95rem; margin-bottom: .4rem; }
 #act #problem:empty { display: none; }
@@ -168,11 +168,10 @@ dialog form { text-align: right; }
   #act { border-top: 0; padding-inline: 1.5rem; padding-bottom: 1rem; }
 }
 /* A phone on its side, or with its keyboard open */
-@media (max-height: 460px) {
-  .table > header { padding-block: .2rem 0; }
-  #place { font-size: 1rem; -webkit-line-clamp: 1; }
-  #scene { height: 30px; width: 42px; min-height: 0; }
-  nav button { min-height: 36px; }
-  #act { padding-block: .3rem; }
-  #asking { margin-bottom: .2rem; }
-}
+.short > header { padding-block: .2rem 0; }
+.short #place { font-size: 1rem; -webkit-line-clamp: 1; }
+.short #scene { height: 30px; width: 42px; min-height: 0; }
+.short nav button { min-height: 36px; }
+.short #fight { padding-block: 0; }
+.short #act { padding-block: .3rem; }
+.short #asking { margin-bottom: .2rem; }

@@ -12,11 +12,12 @@ const squeeze = (text) => String(text ?? "").split(/\s+/).filter(Boolean).join("
 const newestId = (lines) => (lines.length ? lines[lines.length - 1].id : 0);
 
 /* The server's last lines are the truth: an undone turn disappears here too. Older
-   lines stay only when nothing can be missing between them and the new ones. */
+   lines stay only when nothing can be missing between them and the new ones. An undo
+   gives numbers out again, so the line where they meet must also be the same one. */
 function mergeLog(old, fresh) {
   if (fresh.length < PAGE_OF_LOG) return { lines: fresh, more: false };
   const from = fresh[0].id;
-  const joined = old.some((line) => line.id >= from);
+  const joined = old.some((line) => line.id === from && line.text === fresh[0].text);
   const kept = joined ? old.filter((line) => line.id < from) : [];
   return { lines: [...kept, ...fresh], more: null };
 }
@@ -83,6 +84,8 @@ function fate(sent, state, live, now) {
   if (live && same(live.who, live.text)) return "wait";
   if (state.log.some((line) => line.id > sent.after && line.kind === "action"
       && same(line.who, line.text))) return "done";
+  // So much happened since that the log no longer reaches back: it was surely played.
+  if (sent.accepted && state.log.length >= PAGE_OF_LOG && state.log[0].id > sent.after) return "done";
   return state.status !== "ready" || now - sent.at < 4000 ? "wait" : "restore";
 }
 
@@ -125,6 +128,7 @@ function page() {
     spoken.append(make("p", "", text));
     while (spoken.childElementCount > 3) spoken.firstChild.remove();
   }
+  const holds = (log, whisper) => log.some((line) => line.kind === "whisper" && line.text === whisper);
   const some = (...nodes) => nodes.filter(Boolean);
 
   /* ---- Kept on this device: drafts and sent texts ---- */
@@ -216,7 +220,7 @@ function page() {
         if (state.status === "thinking" && !live.dice.length) nodes.pop();
       }
     }
-    for (const { text } of whispers) nodes.push(drawLine({ kind: "whisper", text }));
+    for (const text of whispers) nodes.push(drawLine({ kind: "whisper", text }));
     $("live").replaceChildren(...nodes);
     $("empty").hidden = !state || lines.length > 0 || nodes.length > 0;
   }
@@ -496,6 +500,7 @@ function page() {
       request: Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, "0")).join(""),
       character: me.id, who: me.name, text, after: newestId(state.log),
     };
+    const byButton = document.activeElement === $("send");
     sent.accepted = false;
     sent.at = Date.now();
     memory.set("sent", sent);
@@ -514,6 +519,7 @@ function page() {
         // The refusal may already have come and put the text back.
         if (memory.get("sent")?.request === sent.request) {
           memory.set("sent", { ...sent, accepted: true, at: Date.now() });
+          setTimeout(() => { if (heard < sent.at) checkStream(); }, 4000);
           const now = field.value;
           if (now.trim() === text) write("");
           else if (now.trimStart().startsWith(text)) write(now.trimStart().slice(text.length).trimStart());
@@ -531,8 +537,11 @@ function page() {
       load();
     }
     sending = false;
-    $("problem").textContent = trouble;
+    // A refusal can come before this answer, and its reason must stay.
+    if (trouble) $("problem").textContent = trouble;
     drawAct();
+    // The button cannot keep the focus while nothing can be sent.
+    if (byButton && $("send").disabled) (matchMedia("(pointer: fine)").matches ? field : story).focus({ preventScroll: true });
   }
 
   /* ---- The server ---- */
@@ -583,12 +592,11 @@ function page() {
     for (const { id, kind, data } of missed.filter((one) => one.id > fresh.seq)) {
       if (kind === "status") { state.status = data.status; state.acting = data.acting || ""; }
       else live = step(live, kind, data);
-      if (kind === "changed") loadAgain = true;
+      if (kind === "changed" || kind === "picture") loadAgain = true;
     }
     missed = [];
     current = true;
-    whispers = whispers.filter((one) => !fresh.log.some((line) =>
-      line.kind === "whisper" && line.id > one.after && line.text === one.text));
+    whispers = whispers.filter((text) => !holds(fresh.log, text));
 
     if (first) {
       field.readOnly = false;
@@ -620,6 +628,7 @@ function page() {
   let stream = null;
   let retry = 0;
   let wait = 1000;
+  let heard = 0;       // when the last event came
   let hiddenAt = 0;
 
   function lost() {
@@ -640,11 +649,16 @@ function page() {
     if (ended) return;
     clearTimeout(retry);
     stream?.close();
+    online = false;
     current = false;
     missed = [];
+    heard = Date.now();
+    drawAct();
     const mine = new EventSource("/api/events");
     stream = mine;
+    retry = setTimeout(() => { if (stream === mine) lost(); }, 15000);
     mine.addEventListener("open", async () => {
+      clearTimeout(retry);
       online = true;
       await load();
       if (stream === mine && online) {
@@ -662,6 +676,7 @@ function page() {
     for (const [kind, react] of Object.entries(reactions)) {
       mine.addEventListener(kind, (event) => {
         if (stream !== mine) return;
+        heard = Date.now();
         let data;
         try { data = JSON.parse(event.data) || {}; } catch { return; }
         const id = Number(event.lastEventId);
@@ -671,6 +686,26 @@ function page() {
       });
     }
   }
+
+  /* A stream can die without a word. Look at the state when it is quiet for long, and
+     open a new one when things happened that it did not tell. */
+  async function checkStream() {
+    if (!online || !current || ended || loading) return;
+    const mine = stream;
+    const since = heard;
+    const now = () => JSON.stringify([state.status, newestId(lines), live?.story, live?.text]);
+    const before = now();
+    await load();
+    if (stream !== mine || !online || now() === before) return;
+    setTimeout(() => { if (stream === mine && online && heard === since) connect(); }, 2000);
+  }
+  let lookedAt = 0;
+  setInterval(() => {
+    const last = Math.max(heard, lookedAt);
+    if (document.hidden || Date.now() - last < 25000) return;
+    lookedAt = Date.now();
+    checkStream();
+  }, 5000);
 
   async function checkSeat() {
     try {
@@ -737,10 +772,7 @@ function page() {
       drawAct();
     },
     whisper({ text }) {
-      keepingPlace(() => {
-        whispers.push({ text: text || "", after: newestId(lines) });
-        drawLive();
-      });
+      if (!holds(lines, text)) keepingPlace(() => { whispers.push(text); drawLive(); });
       say(`Whispered to you alone: ${text || ""}`);
       load();
     },
@@ -770,7 +802,7 @@ function page() {
     drawAct();
   });
   field.addEventListener("keydown", (event) => {
-    if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing || event.keyCode === 229) return;
     if (!matchMedia("(pointer: fine)").matches) return;
     event.preventDefault();
     send();
@@ -787,10 +819,14 @@ function page() {
   const seen = window.visualViewport;
   function fit() {
     if (seen.scale > 1.01) return;     // zoomed in by hand
+    body.classList.toggle("short", seen.height <= 460);
     document.documentElement.style.setProperty("--height", `${seen.height}px`);
     window.scrollTo(0, 0);
   }
-  if (seen) seen.addEventListener("resize", fit);
+  if (seen) {
+    seen.addEventListener("resize", fit);
+    fit();
+  }
 
   // A phone that slept may hold a dead connection that still looks open.
   document.addEventListener("visibilitychange", () => {

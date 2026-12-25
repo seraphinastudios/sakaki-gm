@@ -5,8 +5,10 @@ two invite links. Some words in an action play a certain case: refuse, waiting,
 withdraw, slow, busy, whisper, fight, picture, pause, undo.
 """
 
+import base64
 import itertools
 import json
+import os
 import queue
 import re
 import shutil
@@ -314,10 +316,16 @@ def test_every_id_the_code_asks_for_is_in_its_page():
 # ---- The page's own logic, run by node ----
 
 
+def program(*names):
+    found = next(filter(None, map(shutil.which, names)), None)
+    if not found:
+        assert not os.environ.get("CI"), f"CI must have one of {names}"
+        pytest.skip(f"{names[0]} is not installed")
+    return found
+
+
 def run(expression):
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("node is not installed")
+    node = program("node")
     code = (
         f"const p = require({json.dumps(str(WEB / 'player.js'))});"
         "const line = (id, kind = 'story', text = 'x', who = 'GM') => ({id, kind, who, text});"
@@ -367,6 +375,8 @@ def test_older_lines_stay_only_without_a_hole():
 
 
 def test_an_undone_turn_leaves_the_story():
+    again = "many(97, 146).map((l) => ({...l, text: 'new'}))"
+    assert run(f"p.mergeLog(many(51, 100), {again}).lines.map((l) => l.id)") == list(range(97, 147))
     assert run("p.mergeLog(many(1, 60), many(8, 57)).lines.map((l) => l.id)") == list(range(1, 58))
     assert run("p.mergeLog(many(1, 9), many(1, 5))") == {
         "lines": run("many(1, 5)"), "more": False}
@@ -405,8 +415,178 @@ def test_a_sent_text_comes_back_when_it_never_became_a_turn():
     assert run(f"p.fate({sent}, {{status: 'telling', log: {earlier}}}, null, 9000)") == "wait"
     assert run(f"p.fate({sent}, {{status: 'ready', log: {earlier}}}, null, 1000)") == "wait"
     assert run(f"p.fate({sent}, {{status: 'ready', log: {earlier}}}, null, 9000)") == "restore"
+    later = "many(80, 129)"
+    accepted = sent.replace("{", "{accepted: true, ")
+    assert run(f"p.fate({accepted}, {{status: 'ready', log: {later}}}, null, 9000)") == "done"
     playing = "{who: 'Tess', text: 'I hide'}"
     assert run(f"p.fate({sent}, {{status: 'ready', log: {earlier}}}, {playing}, 9000)") == "wait"
+
+
+# ---- The page itself, in a browser with a scripted server ----
+
+SCRIPTED = """
+const results = {};
+const $ = (id) => document.getElementById(id);
+const later = (ms) => new Promise((done) => setTimeout(done, ms));
+const streams = [];
+window.EventSource = class extends EventTarget {
+  constructor() {
+    super();
+    streams.push(this);
+    setTimeout(() => this.dispatchEvent(new Event("open")), 5);
+  }
+  close() { this.closed = true; }
+};
+const server = {
+  seq: 1, posts: [], loads: 0,
+  state: {seat: {id: 1, name: "Zoey"}, status: "ready", acting: "", live: null, location: "Inn",
+    exits: [], mine: [{id: 1, name: "Tess", hp: 5, hp_max: 5, abilities: {}}], party: [], here: [],
+    quests: [], handouts: [], known: [], seats: [], scene_picture: null, fight: null, log: []},
+  send(kind, data) {
+    this.seq += 1;
+    const event = new MessageEvent(kind, {data: JSON.stringify(data), lastEventId: String(this.seq)});
+    const stream = streams[streams.length - 1];
+    if (!stream.closed) stream.dispatchEvent(event);
+  },
+  answer: async () => ({}),
+  slow: 0,
+};
+const reply = (body, status = 200) => new Response(JSON.stringify(body), {status});
+window.fetch = async (address, options) => {
+  if (address === "/api/act") {
+    server.posts.push(JSON.parse(options.body));
+    return reply(await server.answer(), 202);
+  }
+  server.loads += 1;
+  const now = JSON.stringify({...server.state, seq: server.seq});
+  await later(server.slow || 1);
+  return new Response(now);
+};
+const write = (text) => { $("text").value = text; $("text").dispatchEvent(new Event("input")); };
+const count = (text) => $("story").textContent.split(text).length - 1;
+window.addEventListener("load", async () => {
+  try {
+    await later(100);
+    await scenario();
+  } catch (error) { results.error = String(error.stack); }
+  const out = document.createElement("pre");
+  out.id = "results";
+  out.textContent = btoa(unescape(encodeURIComponent(JSON.stringify(results))));
+  document.body.append(out);
+});
+"""
+
+
+def browse(tmp_path, scenario, seconds=8):
+    """Plays a scenario in headless Chrome, whose clock runs ahead of the real one."""
+    chrome = program("google-chrome", "chromium", "chromium-browser", "chrome")
+    page = (WEB / "player.html").read_text(encoding="utf-8").replace(
+        '<script src="/static/player.js"', '<script src="/test.js"></script><script src="/static/player.js"')
+    files = {"/": (page, "text/html"),
+             "/test.js": (f"{SCRIPTED}\nasync function scenario() {{ {scenario} }}", "text/javascript")}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            text, kind = files.get(self.path, ("", "text/plain"))
+            if self.path.startswith("/static/"):
+                file = WEB / Path(self.path).name
+                text, kind = file.read_text(encoding="utf-8"), TYPES[file.suffix]
+            self.send_response(200)
+            self.send_header("Content-Type", f"{kind}; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(text.encode())
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        done = subprocess.run(
+            [chrome, "--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run",
+             "--disable-dev-shm-usage", f"--user-data-dir={tmp_path / 'chrome'}", "--window-size=500,800",
+             f"--virtual-time-budget={seconds * 1000}", "--dump-dom",
+             f"http://127.0.0.1:{server.server_address[1]}/"],
+            capture_output=True, text=True, timeout=60)
+    finally:
+        server.shutdown()
+        server.server_close()
+    found = re.search(r'<pre id="results">([^<]*)</pre>', done.stdout)
+    assert found, done.stderr[-2000:]
+    results = json.loads(base64.b64decode(found[1]))
+    assert "error" not in results, results["error"]
+    return results
+
+
+def test_a_refusal_that_comes_before_the_answer_keeps_its_reason(tmp_path):
+    seen = browse(tmp_path, """
+      server.answer = async () => {
+        server.send("refused", {text: "Tess is down."});
+        await later(200);
+        return {};
+      };
+      write("I run");
+      $("send").click();
+      await later(500);
+      Object.assign(results, {problem: $("problem").textContent, text: $("text").value,
+        kept: localStorage.getItem("table.1.sent"), draft: localStorage.getItem("table.1.draft")});
+    """)
+    assert seen == {"problem": "Tess is down.", "text": "I run", "kept": None, "draft": '"I run"'}
+
+
+def test_a_lost_answer_repeats_the_same_request(tmp_path):
+    seen = browse(tmp_path, """
+      server.answer = async () => { throw new Error("lost"); };
+      write("I run");
+      $("send").click();
+      await later(300);
+      results.text = $("text").value;
+      server.answer = async () => ({});
+      $("send").click();
+      await later(300);
+      results.after = $("text").value;
+      results.same = server.posts.length === 2 && server.posts[0].request === server.posts[1].request;
+    """)
+    assert seen == {"text": "I run", "after": "", "same": True}
+
+
+def test_events_during_a_load_are_neither_lost_nor_doubled(tmp_path):
+    seen = browse(tmp_path, """
+      server.send("action", {who: "Tess", text: "I run"});
+      server.state = {...server.state, status: "telling", acting: "Tess",
+        live: {who: "Tess", text: "I run", dice: ["a die"], story: "One "}};
+      server.slow = 200;
+      server.send("changed", {});
+      await later(50);
+      server.send("story", {text: "two "});
+      server.send("picture", {});
+      server.state.scene_picture = "/pictures/ab";
+      server.state.live = {...server.state.live, story: "One two "};
+      await later(1000);
+      server.send("story", {text: "three"});
+      server.send("whisper", {text: "psst"});
+      server.state.log = [{id: 1, kind: "whisper", who: "GM", text: "psst"}];
+      await later(1000);
+      Object.assign(results, {story: document.querySelector("#live .told").textContent,
+        dice: count("a die"), whispers: count("psst"), picture: $("scene").hidden});
+    """)
+    assert seen["dice"] == seen["whispers"] == 1
+    assert seen["picture"] is False
+    assert seen["story"] == "One two "  # the last state replaced the piece it did not know
+
+
+def test_a_stream_that_died_in_silence_is_replaced(tmp_path):
+    seen = browse(tmp_path, """
+      server.send = () => {};
+      write("I run");
+      $("send").click();
+      await later(500);
+      server.state = {...server.state, log: [
+        {id: 1, kind: "action", who: "Tess", text: "I run"}, {id: 2, kind: "story", who: "GM", text: "You ran."}]};
+      await later(9000);
+      Object.assign(results, {story: count("You ran."), streams: streams.length, text: $("text").value});
+    """, seconds=14)
+    assert seen == {"story": 1, "streams": 2, "text": ""}
 
 
 # ---- The real server gives what the page and the fake server expect ----
