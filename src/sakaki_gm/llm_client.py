@@ -530,15 +530,22 @@ def _openai_create(settings: dict, **options):
 
 
 def _openai_respond(settings: dict):
+    from openai import BadRequestError
+
     client = model_openai_client(settings)
+    # Nothing is stored there, so the reasoning comes back encrypted for the
+    # next round of the turn.
+    extra = {"include": ["reasoning.encrypted_content"]}
 
     def respond(**kwargs):
-        # Nothing is stored there, so the reasoning comes back encrypted for
-        # the next round of the turn.
-        return client.responses.create(
-            include=["reasoning.encrypted_content"],
-            **_openai_safe_kwargs(kwargs),
-        )
+        kwargs = _openai_safe_kwargs(kwargs)
+        try:
+            return client.responses.create(**extra, **kwargs)
+        except BadRequestError as exc:
+            if not extra or "encrypted" not in str(exc).casefold():
+                raise
+            extra.clear()  # a model that does not reason has nothing to encrypt
+            return client.responses.create(**kwargs)
 
     return respond
 

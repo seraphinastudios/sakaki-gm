@@ -41,6 +41,10 @@ def _checked_service(settings: dict) -> OnlineService | None:
     path = settings.get("config_path")
     saved = load_config(path) if path else settings
     access = normalize_model_access(saved.get("model_access"))
+    # A file that cannot be read says "offline", which may be more than was allowed.
+    before = normalize_model_access(settings.get("model_access", access))
+    if model_allowed(settings, access) and not model_allowed(settings, before):
+        access = before
     if not model_allowed(settings, access):
         kind = f"{service.name}, which is online" if service else "an offline model"
         raise ModelNotAllowedError(

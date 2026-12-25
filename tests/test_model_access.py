@@ -8,7 +8,9 @@ import json
 import sys
 import urllib.request
 import urllib.response
+from base64 import b64encode
 from email.message import Message
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import openai
@@ -290,6 +292,42 @@ def test_openai_is_asked_to_store_nothing(tmp_path, sent):
         assert "store" not in sent.bodies[-1]
 
 
+def test_an_openai_model_that_does_not_reason_still_answers(tmp_path, sent):
+    path = tmp_path / "campaign.db"
+    get_db(path).close()
+    settings = _settings(tmp_path, "all", OPENAI)
+    refusal = {"error": {"message": "Encrypted content is not supported with this model."}}
+    sent.answer = lambda: (
+        (400, refusal) if "include" in sent.bodies[-1]
+        else (200, _lookup_call(OPENAI)) if len(sent) == 2 else None)
+    complete(settings, "system", "PLAYER ACTION\nLook", tool_db_path=path, model_profiles={})
+    assert ["include" in body for body in sent.bodies] == [True, False, False]
+    assert all(body["store"] is False for body in sent.bodies)
+    # Any other refusal is shown, not tried again.
+    sent.bodies.clear()
+    sent.answer = lambda: (400, {"error": {"message": "no such model"}})
+    with pytest.raises(openai.BadRequestError):
+        complete(settings, "system", "PLAYER ACTION\nLook", tool_db_path=path, model_profiles={})
+    assert len(sent.bodies) == 1
+
+
+@pytest.mark.parametrize("content", [None, "{broken", "[]"])
+def test_an_unreadable_choice_allows_nothing_new(tmp_path, sent, content):
+    settings = _settings(tmp_path, "openai", OFFLINE)
+    path = Path(settings["config_path"])
+    path.unlink() if content is None else path.write_text(content, encoding="utf-8")
+    for call in CALLS.values():
+        with pytest.raises(ModelNotAllowedError):
+            call(settings)
+    assert sent == []
+
+
+def test_a_local_address_with_a_password_uses_it(tmp_path, sent):
+    address = OFFLINE["base_url"].replace("//", "//me:p%40ss@")
+    complete({**_settings(tmp_path, "offline", OFFLINE), "base_url": address}, "system", "user")
+    assert sent.headers[-1]["authorization"] == "Basic " + b64encode(b"me:p@ss").decode()
+
+
 def test_capability_tests_fit_each_service(tmp_path, sent):
     for entry in ENTRIES:
         run_capability_tests(_settings(tmp_path, "all", entry))
@@ -304,7 +342,8 @@ def test_the_librarys_environment_headers_stay_out(tmp_path, sent, monkeypatch):
     monkeypatch.setenv(
         "OPENAI_CUSTOM_HEADERS",
         "Authorization: Bearer gateway-secret\nX-Gateway: gateway-secret\n"
-        "Host: elsewhere.example\nUser-Agent: gateway-secret\nOpenAI-Project: gateway-secret",
+        "Host: elsewhere.example\nUser-Agent: gateway-secret\nOpenAI-Project: gateway-secret\n"
+        "X-Stainless-Gateway: gateway-secret",
     )
     path = tmp_path / "campaign.db"
     get_db(path).close()

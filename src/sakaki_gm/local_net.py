@@ -10,7 +10,8 @@ import ipaddress
 import os
 import socket
 import urllib.request
-from urllib.parse import urlsplit
+from base64 import b64encode
+from urllib.parse import unquote, urlsplit
 
 
 class NotLocalError(RuntimeError):
@@ -102,20 +103,23 @@ def openai_client(
                 before_request()
             return super()._prepare_options(options)
 
+    authorization = f"Bearer {api_key}"
+    address = urlsplit(str(base_url))
+    if address.username or address.password:  # http://name:password@server
+        name, password = unquote(address.username or ""), unquote(address.password or "")
+        authorization = "Basic " + b64encode(f"{name}:{password}".encode()).decode()
+
     def write_headers(request):
+        # The library reads this note of its own when the answer comes.
+        raw = request.headers.get("X-Stainless-Raw-Response")
         headers = {
-            # The library reads its own notes from here after the answer came.
-            **{
-                name: value
-                for name, value in request.headers.items()
-                if name.lower().startswith("x-stainless-")
-            },
+            **({"X-Stainless-Raw-Response": raw} if raw else {}),
             "Host": request.url.netloc.decode("ascii"),
             "Accept": "application/json",
             "Content-Type": "application/json",
             "Content-Length": str(len(request.read())),
             "User-Agent": "sakaki-gm",
-            "Authorization": f"Bearer {api_key}",
+            "Authorization": authorization,
         }
         if organization:
             for name, variable in (
