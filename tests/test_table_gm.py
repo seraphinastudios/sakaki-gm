@@ -586,7 +586,7 @@ def test_the_page_keeps_to_the_security_policy():
 def test_every_address_the_page_uses_exists(play):
     script = (WEB / "gm.js").read_text(encoding="utf-8")
     ours = {path.removeprefix("/api/gm/") for _method, path in play.app.routes}
-    server = {"events", "seats", "seats/link", "seats/remove", "pause", "finish", "drop", "undo",
+    server = {"events", "seats", "seats/link", "seats/characters", "seats/remove", "pause", "finish", "drop", "undo",
               "retell", "fight/skip", "fight/end"}
     used = set(re.findall(r'(?:\b(?:post|get)\(|\bsend: )"([a-z/]+)"', script))
     assert used and used <= ours | server

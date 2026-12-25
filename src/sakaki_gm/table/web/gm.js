@@ -77,8 +77,7 @@ async function load() {
       // A new link was opened in another tab: this one hears the table again, too.
       if (locked && stream && stream.readyState === EventSource.CLOSED) back = true;
       locked = false;
-      if (!PLAYING.includes(state.status)) paused = state.status === "paused";
-      if (state.paused !== undefined) paused = state.paused;
+      paused = state.paused;
       if ($("notice").dataset.passing) notice("");
       draw();
       refreshPictures();
@@ -679,14 +678,23 @@ function copy(text) {
   return worked ? "Copied." : "Please copy the marked link by hand.";
 }
 
+const plays = (value) => ({ name: "characters", label: "Plays", type: "checks", value,
+  options: state.party.filter((person) => person.player).map(({ id, name }) => [id, name]) });
+
+const recast = (seat) => form({
+  title: `Characters of ${seat.name}`, send: "seats/characters",
+  text: "The link stays the same, and the player's page follows at once.",
+  fields: [plays(seat.characters || [])],
+  shape: ({ characters }) => ({ seat: seat.id, characters }),
+});
+
 async function newSeat() {
   let name = "";
   const answer = await form({
     title: "New player", button: "Make the link", send: "seats",
     fields: [
       { name: "name", label: "The player's name" },
-      { name: "characters", label: "Plays", type: "checks", value: [],
-        options: state.party.filter((person) => person.player).map(({ id, name: who }) => [id, who]) }],
+      plays([])],
     shape: (values) => { name = values.name; return values; },
   });
   if (answer) showLink(name, answer.link);
@@ -707,6 +715,7 @@ function drawSeats() {
     quiet(`Plays ${(seat.characters || []).map((id) => names.get(id)).filter(Boolean).join(", ")
       || "nobody yet"}`),
     row(button("Whisper", () => whisper(seat.id), seat.name),
+      button("Characters", () => recast(seat), seat.name),
       button("New link", () => newLink(seat), seat.name),
       button("Remove", () => sure(`Remove ${seat.name}?`,
         "Their device is cut off at once. The character stays.",
