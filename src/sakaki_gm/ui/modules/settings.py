@@ -1,6 +1,7 @@
 # ui/modules/settings.py
 import threading
 import tkinter as tk
+from tkinter import font as tkfont
 from tkinter import messagebox, ttk
 
 from sakaki_gm.gm import DEFAULT_INSTRUCTIONS, bootstrap_instructions, stored_system_prompt
@@ -9,6 +10,7 @@ from sakaki_gm.llm_config import (
     AI_TOOL_LABELS,
     AI_TOOL_NAMES,
     DEFAULT_PROVIDER,
+    MODEL_ACCESS_MODES,
     MODEL_CAPABILITIES,
     RAG_MODES,
     PRESETS,
@@ -18,13 +20,17 @@ from sakaki_gm.llm_config import (
     allocate_model_id,
     enabled_ai_tools,
     get_model,
+    is_online_model,
     list_model_choices,
     load_config,
+    model_access,
+    model_allowed,
+    model_choice_label,
     model_display_label,
     model_profile_key,
     normalize_thinking_mode,
     remove_model,
-    resolve_api_key,
+    request_settings,
     save_config,
     set_default_model,
     upsert_model,
@@ -134,13 +140,44 @@ class SettingsModule:
         rag_mode = current.get("rag_mode", "tools")
         self.rag_mode = tk.StringVar(value=RAG_MODES.get(rag_mode, RAG_MODES["tools"]))
         self.default_hint = tk.StringVar(value="")
+        self.key_hint = tk.StringVar(value="")
+        self.place_hint = tk.StringVar(value="")
+        # The key field belongs to one provider at a time; see apply_preset.
+        self._form_provider = self.provider.get()
+        self._form_keys = {}
         self.model_capabilities = {
             capability: tk.BooleanVar(value=False)
             for capability in MODEL_CAPABILITIES
         }
 
+        self.model_access = tk.StringVar(
+            value=MODEL_ACCESS_MODES[model_access(cfg)]
+        )
+        access = ttk.Frame(llm)
+        access.grid(row=0, column=0, columnspan=2, sticky="ew", padx=10, pady=(8, 0))
+        ttk.Label(access, text="Models allowed").pack(side=tk.LEFT)
+        access_combo = ttk.Combobox(
+            access,
+            textvariable=self.model_access,
+            values=list(MODEL_ACCESS_MODES.values()),
+            state="readonly",
+            width=32,
+        )
+        access_combo.pack(side=tk.LEFT, padx=(8, 6))
+        access_combo.bind("<<ComboboxSelected>>", self.on_model_access_selected)
+        ttk.Label(
+            llm,
+            text=(
+                "Offline models run on your own network. Grok runs at xAI: when "
+                "you ask it, campaign text goes there, including the players' "
+                "writing and story secrets. To add Grok, press Add and choose "
+                "the spacexai preset."
+            ),
+            wraplength=640,
+        ).grid(row=1, column=0, columnspan=2, sticky="w", padx=10, pady=(0, 4))
+
         picker = ttk.Frame(llm)
-        picker.grid(row=0, column=0, columnspan=2, sticky="ew", padx=10, pady=(8, 4))
+        picker.grid(row=2, column=0, columnspan=2, sticky="ew", padx=10, pady=(8, 4))
         ttk.Label(picker, text="Configured models").pack(side=tk.LEFT)
         self.model_entry_combo = ttk.Combobox(
             picker,
@@ -162,7 +199,7 @@ class SettingsModule:
             picker, text="Set default", command=self.set_selected_as_default
         ).pack(side=tk.LEFT, padx=2)
         ttk.Label(llm, textvariable=self.default_hint).grid(
-            row=1, column=0, columnspan=2, sticky="w", padx=10, pady=(0, 4)
+            row=3, column=0, columnspan=2, sticky="w", padx=10, pady=(0, 4)
         )
         ttk.Label(
             llm,
@@ -173,24 +210,24 @@ class SettingsModule:
                 "tests are the only checks."
             ),
             wraplength=640,
-        ).grid(row=2, column=0, columnspan=2, sticky="w", padx=10, pady=(0, 6))
+        ).grid(row=4, column=0, columnspan=2, sticky="w", padx=10, pady=(0, 6))
 
-        ttk.Label(llm, text="Label").grid(row=3, column=0, sticky="w", padx=10, pady=6)
+        ttk.Label(llm, text="Label").grid(row=5, column=0, sticky="w", padx=10, pady=6)
         ttk.Entry(llm, textvariable=self.model_label, width=48).grid(
-            row=3, column=1, sticky="w", padx=10, pady=6
+            row=5, column=1, sticky="w", padx=10, pady=6
         )
-        ttk.Label(llm, text="Purpose").grid(row=4, column=0, sticky="w", padx=10, pady=6)
+        ttk.Label(llm, text="Purpose").grid(row=6, column=0, sticky="w", padx=10, pady=6)
         ttk.Entry(llm, textvariable=self.model_purpose, width=48).grid(
-            row=4, column=1, sticky="w", padx=10, pady=6
+            row=6, column=1, sticky="w", padx=10, pady=6
         )
         ttk.Label(
             llm,
             text="Optional. Purpose muse / narration forces narration-only (no bottle writes) for this model.",
             wraplength=560,
-        ).grid(row=5, column=1, sticky="w", padx=10)
+        ).grid(row=7, column=1, sticky="w", padx=10)
 
         ttk.Label(llm, text="Thinking").grid(
-            row=6, column=0, sticky="w", padx=10, pady=6
+            row=8, column=0, sticky="w", padx=10, pady=6
         )
         ttk.Combobox(
             llm,
@@ -198,7 +235,7 @@ class SettingsModule:
             values=list(THINKING_MODES.values()),
             state="readonly",
             width=28,
-        ).grid(row=6, column=1, sticky="w", padx=10, pady=6)
+        ).grid(row=8, column=1, sticky="w", padx=10, pady=6)
         ttk.Label(
             llm,
             text=(
@@ -206,18 +243,24 @@ class SettingsModule:
                 "simple Muse / light turns). Provider default leaves the flag unset."
             ),
             wraplength=560,
-        ).grid(row=7, column=1, sticky="w", padx=10)
+        ).grid(row=9, column=1, sticky="w", padx=10)
 
-        ttk.Label(llm, text="Preset").grid(row=8, column=0, sticky="w", padx=10, pady=6)
+        ttk.Label(llm, text="Preset").grid(row=10, column=0, sticky="w", padx=10, pady=6)
         preset = ttk.Combobox(
             llm, textvariable=self.provider, values=list(PRESETS), state="readonly", width=28,
         )
-        preset.grid(row=8, column=1, sticky="w", padx=10, pady=6)
+        preset.grid(row=10, column=1, sticky="w", padx=10, pady=6)
         preset.bind("<<ComboboxSelected>>", self.apply_preset)
+        self._bold_font = tkfont.nametofont("TkDefaultFont").copy()
+        self._bold_font.configure(weight="bold")
+        ttk.Label(
+            llm, textvariable=self.place_hint, font=self._bold_font
+        ).grid(row=11, column=1, sticky="w", padx=10)
 
-        ttk.Label(llm, text="Base URL").grid(row=9, column=0, sticky="w", padx=10, pady=6)
+        ttk.Label(llm, text="Base URL").grid(row=12, column=0, sticky="w", padx=10, pady=6)
         base_url_entry = ttk.Entry(llm, textvariable=self.base_url, width=48)
-        base_url_entry.grid(row=9, column=1, sticky="w", padx=10, pady=6)
+        self.base_url_entry = base_url_entry
+        base_url_entry.grid(row=12, column=1, sticky="w", padx=10, pady=6)
         base_url_entry.bind(
             "<FocusOut>",
             lambda _event: self._load_model_capabilities(),
@@ -226,9 +269,9 @@ class SettingsModule:
             "<Return>",
             lambda _event: self._load_model_capabilities(),
         )
-        ttk.Label(llm, text="Model").grid(row=10, column=0, sticky="w", padx=10, pady=6)
+        ttk.Label(llm, text="Model").grid(row=13, column=0, sticky="w", padx=10, pady=6)
         model_frame = ttk.Frame(llm)
-        model_frame.grid(row=10, column=1, sticky="w", padx=10, pady=6)
+        model_frame.grid(row=13, column=1, sticky="w", padx=10, pady=6)
         self.model_combo = ttk.Combobox(
             model_frame,
             textvariable=self.model,
@@ -242,17 +285,17 @@ class SettingsModule:
             text="Refresh models",
             command=self.refresh_models,
         ).pack(side=tk.LEFT, padx=(6, 0))
-        ttk.Label(llm, text="API key").grid(row=11, column=0, sticky="w", padx=10, pady=6)
+        ttk.Label(llm, text="API key").grid(row=14, column=0, sticky="w", padx=10, pady=6)
         ttk.Entry(llm, textvariable=self.api_key, width=48, show="*").grid(
-            row=11, column=1, sticky="w", padx=10, pady=6
+            row=14, column=1, sticky="w", padx=10, pady=6
         )
         ttk.Label(
             llm,
-            text="Only servers on this machine or its private network are used. Leave the key blank if yours needs none.",
-        ).grid(row=12, column=1, sticky="w", padx=10)
+            textvariable=self.key_hint,
+        ).grid(row=15, column=1, sticky="w", padx=10)
 
         ttk.Label(llm, text="Campaign RAG").grid(
-            row=13, column=0, sticky="w", padx=10, pady=6
+            row=16, column=0, sticky="w", padx=10, pady=6
         )
         ttk.Combobox(
             llm,
@@ -260,13 +303,13 @@ class SettingsModule:
             values=list(RAG_MODES.values()),
             state="readonly",
             width=28,
-        ).grid(row=13, column=1, sticky="w", padx=10, pady=6)
+        ).grid(row=16, column=1, sticky="w", padx=10, pady=6)
         ttk.Label(
             llm,
             text="Choose model-driven tool calls or app-retrieved context.",
-        ).grid(row=14, column=1, sticky="w", padx=10)
+        ).grid(row=17, column=1, sticky="w", padx=10)
         tools_frame = ttk.LabelFrame(llm, text="Enable AI tools")
-        tools_frame.grid(row=15, column=0, columnspan=2, sticky="ew", padx=10, pady=6)
+        tools_frame.grid(row=18, column=0, columnspan=2, sticky="ew", padx=10, pady=6)
         ttk.Label(
             tools_frame,
             text=(
@@ -292,7 +335,7 @@ class SettingsModule:
                 pady=2,
             )
         capabilities = ttk.LabelFrame(llm, text="Model capabilities")
-        capabilities.grid(row=16, column=0, columnspan=2, sticky="ew", padx=10, pady=6)
+        capabilities.grid(row=19, column=0, columnspan=2, sticky="ew", padx=10, pady=6)
         ttk.Label(
             capabilities,
             text="User-declared expectations; the model listing does not report these.",
@@ -315,7 +358,7 @@ class SettingsModule:
         )
 
         buttons = ttk.Frame(llm)
-        buttons.grid(row=17, column=1, sticky="w", padx=10, pady=10)
+        buttons.grid(row=20, column=1, sticky="w", padx=10, pady=10)
         ttk.Button(buttons, text="Save", command=self.save_llm).pack(side=tk.LEFT, padx=4)
         ttk.Button(buttons, text="Test", command=self.test_llm).pack(side=tk.LEFT, padx=4)
         self.capability_test_button = ttk.Button(
@@ -327,6 +370,7 @@ class SettingsModule:
         self._capability_test_busy = False
         self._refresh_model_entry_picker(cfg)
         self._load_model_capabilities()
+        self._show_model_place(cfg)
 
         desk = ttk.LabelFrame(content, text="Desk")
         desk.pack(fill=tk.X, padx=16, pady=12)
@@ -522,10 +566,69 @@ class SettingsModule:
         preset = PRESETS.get(self.provider.get())
         if not preset:
             return
+        provider = self.provider.get()
+        if provider != self._form_provider:
+            # One provider's key must never be sent to the other's server.
+            self._form_keys[self._form_provider] = self.api_key.get()
+            self.api_key.set(self._form_keys.get(provider, ""))
+            self._form_provider = provider
         self.base_url.set(preset["base_url"])
         self.model.set(preset["model"])
         self.model_combo["values"] = ()
         self._load_model_capabilities()
+        self._show_model_place()
+
+    def _show_model_place(self, cfg=None):
+        """Say plainly whether the model in the form is online, and if it may run."""
+        cfg = cfg or load_config(self.main_app.config_path)
+        settings = {"provider": self.provider.get()}
+        online = is_online_model(settings)
+        if online:
+            place = "ONLINE: runs at xAI. Campaign text is sent there."
+            self.key_hint.set("Leave the key blank to use XAI_API_KEY.")
+        else:
+            place = "Offline: runs on your own network."
+            self.key_hint.set(
+                "Only servers on this machine or its private network are used. "
+                "Leave the key blank if yours needs none."
+            )
+        if not model_allowed(settings, model_access(cfg)):
+            place += " Turned off by “Models allowed”."
+        self.place_hint.set(place)
+        # Grok's address is fixed.
+        self.base_url_entry.configure(state="readonly" if online else "normal")
+
+    def on_model_access_selected(self, _event=None):
+        """Save the choice at once, asking first when it lets text go online."""
+        cfg = load_config(self.main_app.config_path)
+        before = model_access(cfg)
+        label = self.model_access.get()
+        chosen = next(
+            (mode for mode, text in MODEL_ACCESS_MODES.items() if text == label),
+            "offline",
+        )
+        if chosen == before:
+            return
+        if before == "offline" and not messagebox.askyesno(
+            "Allow Grok",
+            "Grok runs at xAI, outside your network. When you ask it, campaign "
+            "text goes there, including the players' writing and story secrets."
+            "\n\nAllow Grok?",
+        ):
+            self.model_access.set(MODEL_ACCESS_MODES[before])
+            return
+        cfg["model_access"] = chosen
+        save_config(cfg, self.main_app.config_path)
+        self._refresh_model_entry_picker(cfg)
+        self._show_model_place(cfg)
+        if hasattr(self.main_app, "_refresh_gm_model_picker"):
+            self.main_app._refresh_gm_model_picker(cfg)
+
+    def _request_settings(self) -> dict:
+        """The form's connection settings, with the owner's saved choice."""
+        return request_settings(
+            load_config(self.main_app.config_path), self._llm_dict()
+        )
 
     def _load_model_capabilities(self):
         cfg = load_config(self.main_app.config_path)
@@ -597,7 +700,7 @@ class SettingsModule:
         default_id = cfg.get("default_model_id")
         default_entry = get_model(cfg, default_id)
         self.default_hint.set(
-            f"Default for Ask / Run as GM: {model_display_label(default_entry)}"
+            f"Default for Ask / Run as GM: {model_choice_label(cfg, default_entry)}"
             + (" (this entry)" if selected == default_id else "")
         )
 
@@ -613,6 +716,9 @@ class SettingsModule:
         self.base_url.set(entry.get("base_url") or "")
         self.model.set(entry.get("model") or "")
         self.api_key.set(entry.get("api_key") or "")
+        self._form_provider = self.provider.get()
+        self._form_keys = {}
+        self._show_model_place()
         rag_mode = entry.get("rag_mode", "tools")
         self.rag_mode.set(RAG_MODES.get(rag_mode, RAG_MODES["tools"]))
         enabled = set(enabled_ai_tools(entry))
@@ -825,9 +931,8 @@ class SettingsModule:
         self.main_app.apply_ui_preferences()
 
     def test_llm(self):
-        settings = self._llm_dict()
+        settings = self._request_settings()
         try:
-            resolve_api_key(settings)
             result = test_connection(settings)
         except Exception as exc:
             messagebox.showerror("Model", str(exc))
@@ -837,7 +942,7 @@ class SettingsModule:
     def test_capabilities(self):
         if self._capability_test_busy:
             return
-        settings = self._llm_dict()
+        settings = self._request_settings()
         if not settings["model"]:
             messagebox.showerror("Model", "Select a model before testing capabilities.")
             return
@@ -887,7 +992,7 @@ class SettingsModule:
         )
 
     def refresh_models(self):
-        settings = self._llm_dict()
+        settings = self._request_settings()
         try:
             models = list_models(settings)
         except Exception as exc:

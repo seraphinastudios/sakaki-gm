@@ -4,6 +4,7 @@ import os
 import secrets
 from copy import deepcopy
 from pathlib import Path
+from urllib.parse import urlsplit
 
 CONFIG_PATH = Path.home() / ".config" / "sakaki-gm" / "config.json"
 LEGACY_CONFIG_PATH = Path.home() / ".config" / "pygm" / "config.json"
@@ -12,8 +13,26 @@ LEGACY_CAMPAIGNS_DIR = Path.home() / ".local" / "share" / "pygm" / "campaigns"
 
 DEFAULT_PROVIDER = "openai_compatible"
 
-# Local servers only. local_net.py refuses any address outside the network.
+# The one online provider. Its address is fixed: model_net.py sends nothing to
+# it from any other entry, and nothing from its entries to any other address.
+GROK_PROVIDER = "spacexai"
+GROK_BASE_URL = "https://api.x.ai/v1"
+
+# Which models may be used. Offline is the default, so campaign text leaves the
+# network only after the owner chooses it.
+MODEL_ACCESS_MODES = {
+    "offline": "Offline models only",
+    "grok": "Grok only (online)",
+    "both": "Offline models and Grok (online)",
+}
+
+# openai_compatible is for local servers only: local_net.py refuses any address
+# outside the network.
 PRESETS = {
+    GROK_PROVIDER: {
+        "base_url": GROK_BASE_URL,
+        "model": "grok-4.7",
+    },
     "openai_compatible": {
         "base_url": "http://127.0.0.1:11434/v1",
         "model": "",
@@ -94,6 +113,7 @@ def _default_model_entry() -> dict:
 DEFAULT_CONFIG = {
     "active_campaign": None,
     "campaigns": [],
+    "model_access": "offline",
     "model_profiles": {},
     "default_model_id": DEFAULT_MODEL_ID,
     "models": [_default_model_entry()],
@@ -135,9 +155,14 @@ def load_config(path=None) -> dict:
                     for item in campaigns
                     if isinstance(item, dict) and item.get("id") and item.get("path")
                 ]
+            # Written before the choice existed. That version saved Grok
+            # entries as offline ones at Grok's address; only here are they
+            # turned back. Later, such an entry stays offline and is refused.
+            before_choice = "model_access" not in loaded
+            cfg["model_access"] = normalize_model_access(loaded.get("model_access"))
             profiles = loaded.get("model_profiles")
             if isinstance(profiles, dict):
-                cfg["model_profiles"] = _local_profile_keys({
+                cfg["model_profiles"] = _settle_profile_keys({
                     key: list(dict.fromkeys(
                         capability for capability in capabilities
                         if isinstance(capability, str)
@@ -146,7 +171,7 @@ def load_config(path=None) -> dict:
                     for key, capabilities in profiles.items()
                     if isinstance(key, str)
                     and isinstance(capabilities, list)
-                })
+                }, before_choice=before_choice)
             ui = loaded.get("ui")
             if isinstance(ui, dict):
                 for key in cfg["ui"]:
@@ -156,7 +181,9 @@ def load_config(path=None) -> dict:
                 cfg["default_model_id"] = str(loaded["default_model_id"]).strip()
             if isinstance(loaded.get("models"), list) and loaded["models"]:
                 cfg["models"] = [
-                    normalize_model_entry(item, fallback_index=index)
+                    normalize_model_entry(
+                        item, fallback_index=index, before_choice=before_choice
+                    )
                     for index, item in enumerate(loaded["models"])
                     if isinstance(item, dict)
                 ]
@@ -175,6 +202,7 @@ def load_config(path=None) -> dict:
                             },
                         },
                         fallback_index=0,
+                        before_choice=before_choice,
                     )
                 ]
                 cfg["default_model_id"] = DEFAULT_MODEL_ID
@@ -199,7 +227,33 @@ def load_config(path=None) -> dict:
     return cfg
 
 
-def normalize_model_entry(value, *, fallback_index: int = 0) -> dict:
+def _is_grok_address(base_url) -> bool:
+    try:
+        host = urlsplit(str(base_url or "").strip()).hostname
+    except ValueError:
+        return False
+    return host == urlsplit(GROK_BASE_URL).hostname
+
+
+def _settle_provider(provider, base_url, *, before_choice: bool = False):
+    """Return the provider and address a saved entry really stands for.
+
+    Grok always gets its fixed address. A Grok entry pointed anywhere else is
+    an offline entry, and local_net decides whether its address is allowed.
+    """
+    provider = str(provider or "").strip().casefold()
+    base_url = str(base_url or "").strip()
+    at_grok = _is_grok_address(base_url)
+    if (provider == GROK_PROVIDER and (at_grok or not base_url)) or (
+        before_choice and at_grok
+    ):
+        return GROK_PROVIDER, GROK_BASE_URL
+    return DEFAULT_PROVIDER, base_url
+
+
+def normalize_model_entry(
+    value, *, fallback_index: int = 0, before_choice: bool = False
+) -> dict:
     """Normalize one models[] row; unknown keys are ignored."""
     raw = value if isinstance(value, dict) else {}
     entry = _default_model_entry()
@@ -214,16 +268,20 @@ def normalize_model_entry(value, *, fallback_index: int = 0) -> dict:
         str(raw.get("model") or "").strip() or f"Model {fallback_index + 1}"
     )
     entry["purpose"] = str(raw.get("purpose") or "").strip()
-    provider = str(raw.get("provider") or "").strip()
-    # A cloud provider saved by an earlier version keeps its address, which
-    # local_net refuses with a clear message. Without an address its key would
-    # go to the local default, so that key is dropped.
-    was_cloud = bool(provider) and provider not in PRESETS
-    entry["provider"] = DEFAULT_PROVIDER if was_cloud or not provider else provider
-    entry["base_url"] = str(raw.get("base_url") or entry["base_url"]).strip()
+    entry["provider"], base_url = _settle_provider(
+        raw.get("provider"), raw.get("base_url"), before_choice=before_choice
+    )
+    entry["base_url"] = base_url or entry["base_url"]
     entry["model"] = str(raw.get("model") or "").strip()
     entry["api_key"] = str(raw.get("api_key") or "")
-    if was_cloud and not str(raw.get("base_url") or "").strip():
+    # A key saved for Grok never moves to an offline server. Neither does the
+    # key of an unknown provider without an address, which would go to the
+    # local default.
+    saved_as = str(raw.get("provider") or "").strip().casefold()
+    if entry["provider"] == DEFAULT_PROVIDER and (
+        saved_as == GROK_PROVIDER
+        or (saved_as not in ("", DEFAULT_PROVIDER) and not base_url)
+    ):
         entry["api_key"] = ""
     rag_mode = raw.get("rag_mode", entry["rag_mode"])
     if not isinstance(rag_mode, str) or rag_mode not in RAG_MODES:
@@ -302,17 +360,58 @@ def model_settings_dict(entry: dict | None) -> dict:
     }
 
 
+def normalize_model_access(value) -> str:
+    """Which models may be used; anything unknown means offline only."""
+    return value if isinstance(value, str) and value in MODEL_ACCESS_MODES else "offline"
+
+
+def model_access(cfg: dict | None = None) -> str:
+    """Return the saved choice: ``offline``, ``grok`` or ``both``."""
+    if cfg is None:
+        cfg = load_config()
+    return normalize_model_access(
+        cfg.get("model_access") if isinstance(cfg, dict) else None
+    )
+
+
+def is_online_model(settings: dict | None) -> bool:
+    """True for a Grok entry, the only kind that may leave the network."""
+    provider = settings.get("provider") if isinstance(settings, dict) else None
+    return str(provider or "").strip().casefold() == GROK_PROVIDER
+
+
+def model_allowed(settings: dict | None, access: str) -> bool:
+    """Whether the owner's choice permits this entry."""
+    access = normalize_model_access(access)
+    return access == "both" or is_online_model(settings) == (access == "grok")
+
+
+def request_settings(cfg: dict, entry: dict) -> dict:
+    """Settings for a request with ``entry``, carrying the owner's choice.
+
+    model_net treats settings without the choice as offline only.
+    """
+    return {**model_settings_dict(entry), "model_access": model_access(cfg)}
+
+
 def chat_extra_body(settings: dict | None) -> dict:
     """OpenAI-compatible ``extra_body`` for thinking / reasoning.
 
     Ollama and LiteLLM both read ``reasoning_effort``. LiteLLM can refuse
-    unknown fields, so no other flag is sent. Provider default omits it.
+    unknown fields, so no other flag is sent to them. Grok gets the two flags
+    it was always sent. Provider default omits everything.
     """
     mode = normalize_thinking_mode(
         (settings or {}).get("thinking") if isinstance(settings, dict) else None
     )
     if mode == "default":
         return {}
+    if is_online_model(settings):
+        enabled = mode == "on"
+        return {
+            "enable_thinking": enabled,
+            "chat_template_kwargs": {"enable_thinking": enabled},
+        }
     return {"reasoning_effort": "medium" if mode == "on" else "none"}
 
 
@@ -375,6 +474,20 @@ def model_display_label(entry: dict) -> str:
     return label or model or model_id or "Model"
 
 
+def model_choice_label(cfg: dict, entry: dict) -> str:
+    """Picker label that says when a model is online or not allowed.
+
+    The marks come first so that a narrow picker cannot cut them off.
+    """
+    marks = []
+    if is_online_model(entry):
+        marks.append("Online")
+    if not model_allowed(entry, model_access(cfg)):
+        marks.append("off")
+    prefix = f"[{', '.join(marks)}] " if marks else ""
+    return prefix + model_display_label(entry)
+
+
 def list_model_choices(cfg: dict | None = None) -> list[tuple[str, str]]:
     """Return [(id, display_label), ...] for UI pickers."""
     if cfg is None:
@@ -386,7 +499,7 @@ def list_model_choices(cfg: dict | None = None) -> list[tuple[str, str]]:
     for entry in models:
         if not isinstance(entry, dict) or not entry.get("id"):
             continue
-        choices.append((str(entry["id"]), model_display_label(entry)))
+        choices.append((str(entry["id"]), model_choice_label(cfg, entry)))
     return choices
 
 
@@ -529,8 +642,8 @@ def desk_mode(cfg: dict | None = None) -> str:
     return desk_mode_from_config(cfg)
 
 
-def _local_profile_keys(profiles: dict) -> dict:
-    """Move capability labels saved under a removed provider to the local one."""
+def _settle_profile_keys(profiles: dict, *, before_choice: bool) -> dict:
+    """Keep capability labels with the provider their entry now has."""
     result = {}
     moved = {}
     for key, capabilities in profiles.items():
@@ -539,14 +652,15 @@ def _local_profile_keys(profiles: dict) -> dict:
         except (TypeError, ValueError):
             result[key] = capabilities
             continue
-        if str(provider) in PRESETS:
-            result[key] = capabilities
-        else:
-            moved[model_profile_key({
-                "provider": DEFAULT_PROVIDER,
-                "base_url": base_url,
-                "model": model,
-            })] = capabilities
+        provider, base_url = _settle_provider(
+            provider, base_url, before_choice=before_choice
+        )
+        settled = model_profile_key({
+            "provider": provider,
+            "base_url": base_url,
+            "model": model,
+        })
+        (result if settled == key else moved)[settled] = capabilities
     return {**moved, **result}
 
 
@@ -567,6 +681,7 @@ def save_config(cfg: dict, path=None) -> None:
     path = Path(path) if path else CONFIG_PATH
     path.parent.mkdir(parents=True, exist_ok=True)
     to_save = deepcopy(cfg)
+    to_save["model_access"] = normalize_model_access(to_save.get("model_access"))
     # Persist canonical multi-model schema; keep deprecated llm mirror in file
     # only as a convenience for hand-edited configs / older tools.
     if isinstance(to_save.get("models"), list) and to_save["models"]:
@@ -587,8 +702,20 @@ def save_config(cfg: dict, path=None) -> None:
 
 
 def resolve_api_key(llm: dict) -> str:
-    """The saved key, or a placeholder for a server that needs none."""
-    return str(llm.get("api_key") or "").strip() or "local"
+    """The saved key, or what this provider uses without one.
+
+    Only Grok falls back to ``XAI_API_KEY``. An offline server gets a
+    placeholder, never a key from the environment.
+    """
+    key = str(llm.get("api_key") or "").strip()
+    if key:
+        return key
+    if not is_online_model(llm):
+        return "local"
+    env = os.environ.get("XAI_API_KEY", "").strip()
+    if env:
+        return env
+    raise RuntimeError("Set XAI_API_KEY or enter an API key in Settings.")
 
 
 def model_capabilities(settings: dict, profiles: dict | None = None) -> list[str]:
@@ -614,9 +741,10 @@ def resolve_ask_gm_mode(
 ) -> str:
     """Choose tools vs app-retrieved context from settings and capability labels.
 
-    Models stay on app-retrieved context unless both tool_use and
-    structured_json are labeled for that exact model. Missing labels never
-    invent capability.
+    Offline models stay on app-retrieved context unless both tool_use and
+    structured_json are labeled for that exact model. Grok may use tools when
+    the user selected that mode and it either has no labels yet or has both.
+    Missing labels never invent capability.
 
     Muse assist mode and an empty enabled-tool list always force context (no
     model-initiated RAG tools).
@@ -634,5 +762,7 @@ def resolve_ask_gm_mode(
 
     caps = set(model_capabilities(settings, profiles))
     if {"tool_use", "structured_json"} <= caps:
+        return "tools"
+    if is_online_model(settings) and not caps:
         return "tools"
     return "context"

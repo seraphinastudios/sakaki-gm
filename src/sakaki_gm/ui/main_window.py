@@ -37,9 +37,10 @@ from sakaki_gm.llm_config import (
     ai_assist_mode,
     desk_mode,
     effective_ai_assist_mode,
+    is_online_model,
     list_model_choices,
     load_config,
-    model_settings_dict,
+    request_settings,
     resolve_ask_model,
     save_config,
     set_default_model,
@@ -1164,7 +1165,7 @@ class MainWindow:
         seat = normalize_desk_mode(self.desk_mode_var.get())
         # Players never select a model; resolve_ask_model ignores overrides.
         entry = resolve_ask_model(cfg, desk_mode=seat)
-        settings = model_settings_dict(entry)
+        settings = request_settings(cfg, entry)
         assist = effective_ai_assist_mode(cfg, model_entry=entry)
         if assist == "muse":
             user = (
@@ -1185,9 +1186,10 @@ class MainWindow:
         purpose_note = (
             f", purpose={purpose}" if assist == "muse" and purpose else ""
         )
+        online_note = "online " if is_online_model(entry) else ""
         self.log_panel.add_entry(
             "System",
-            f"Asking model{role_note}"
+            f"Asking {online_note}model{role_note}"
             f"{' (' + model_name + ')' if model_name else ''}"
             f"{purpose_note}…",
         )
