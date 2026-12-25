@@ -1,5 +1,6 @@
 import http.client
 import json
+import socket
 import sqlite3
 import threading
 import time
@@ -8,7 +9,7 @@ import pytest
 from table_campaign import SECRET, Dice, Script, attack, campaign, check, verdict
 
 from sakaki_gm.table import host, server, store
-from sakaki_gm.table.__main__ import _seat_link, main
+from sakaki_gm.table.__main__ import _is_public_url, _seat_link, _write_links, main
 from sakaki_gm.table.host import Busy, Table
 from sakaki_gm.table.seats import SeatError, Seats
 from sakaki_gm.table.server import make_server
@@ -807,3 +808,102 @@ def test_looking_at_a_locked_file_ends(play, monkeypatch):
         table.read(store.load_scene)
     other.rollback()
     assert table.read(store.load_scene).people
+
+
+def test_a_tunnel_on_this_machine_brings_the_public_address(tmp_path, monkeypatch):
+    _db, path, ids = campaign(tmp_path)
+    table = Table(path, Script([verdict()]))
+    web, app = make_server(table, "127.0.0.1", 0, ["127.0.0.1"], "https://dnd.example.com")
+    threading.Thread(target=web.serve_forever, daemon=True).start()
+    try:
+        port = web.server_address[1]
+        name = "dnd.example.com"
+        there = {"Host": name, "Origin": f"https://{name}"}
+        _seat, token = table.seats.add("Zoey", [ids.tess])
+        assert app.invite(token) == f"https://{name}/join/{token}"
+        assert app.gm_link.startswith(f"https://{name}/gm/")
+        page = Page(port)
+        for wrong in ({**there, "Origin": f"http://{name}"}, {**there, "Origin": ""},
+                      {**there, "Origin": "https://evil.example.com"}):
+            assert page.ask("POST", "/api/join", {"token": token}, **wrong)[0] == 403
+        assert page.ask("GET", "/", Host="other.example.com")[0] == 421
+        assert page.ask("POST", "/api/join", {"token": token}, **there)[0] == 200
+        assert "; Secure" in page.headers["Set-Cookie"]
+        assert page.ask("GET", "/api/state", **there)[0] == 200
+        assert page.ask("POST", "/api/act", {"character": ids.tess, "text": "I wait."}, **there)[0] == 202
+        ready(table)
+        # At home without the tunnel it works as before.
+        _seat, token = table.seats.add("Avery", [ids.bram])
+        home = Page(port)
+        assert home.ask("POST", "/api/join", {"token": token})[0] == 200
+        assert "Secure" not in home.headers["Set-Cookie"]
+        # Another machine cannot go around the tunnel's sign-in with the public name.
+        monkeypatch.setattr(server, "_is_this_machine", lambda _address: False)
+        assert page.ask("GET", "/api/state", **there)[0] == 421
+        assert home.ask("GET", "/api/state")[0] == 200
+    finally:
+        web.shutdown()
+        web.server_close()
+        table.stop()
+
+
+def test_an_odd_spelling_does_not_reach_the_game_masters_routes(play):
+    _table, _ids, gm, _player = play(Script([]))
+    assert gm.ask("GET", "/api/gm/state")[0] == 200
+    for path in ("//api/gm/state", "///api/gm/seats", "//gm", "/api//gm/state", "/./gm",
+                 "/x/../gm", "/%67m", "/GM", "/gm;x", "http://127.0.0.1//gm"):
+        assert gm.ask("GET", path)[0] == 404, path
+
+
+def test_without_a_public_address_none_is_accepted(play):
+    _table, _ids, gm, _player = play(Script([]))
+    assert gm.ask("GET", "/", Host="dnd.example.com")[0] == 421
+    raw = http.client.HTTPConnection("127.0.0.1", gm.port, timeout=10)
+    raw.putrequest("GET", "/", skip_host=True)
+    raw.endheaders()
+    assert raw.getresponse().status == 421
+    assert server._is_this_machine("127.0.0.1") and server._is_this_machine("::1")
+    assert not server._is_this_machine("10.0.0.7")
+
+
+@pytest.mark.parametrize("url, fine", [
+    ("https://dnd.example.com", True), ("http://dnd.example.com", False), ("https://", False),
+    ("https://dnd", False), ("https://dnd.example.com:8443", False),
+    ("https://dnd.example.com/table", False), ("https://me@dnd.example.com", False),
+])
+def test_which_public_addresses_are_fine(url, fine):
+    assert _is_public_url(url) is fine
+
+
+def test_links_go_into_a_private_file(tmp_path, monkeypatch, capsys):
+    from sakaki_gm.table import __main__ as start
+
+    links = tmp_path / "links"
+    links.write_text("old")
+    links.chmod(0o644)
+    _write_links(links, "new")
+    assert links.read_text() == "new" and links.stat().st_mode & 0o777 == 0o600
+
+    def once(server, *_args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(server.TableServer, "serve_forever", once)
+    monkeypatch.setattr(start.signal, "signal", lambda *_args: None)
+    with socket.create_server(("127.0.0.1", 0)) as free:
+        port = free.getsockname()[1]
+    arguments = [str(tmp_path / "new.db"), "--demo", "--model", "x", "--port", str(port),
+                 "--public-url", "https://DND.example.com/", "--seat", "Zoey=Tess Alder"]
+    assert main([*arguments, "--links-file", str(links)]) == 0
+    shown, written = capsys.readouterr().out, links.read_text()
+    assert "https://dnd.example.com/gm/" in written and "/join/" in written
+    assert "/gm/" not in shown and "/join/" not in shown and str(links) in shown
+    joined = Seats(tmp_path / "new-table" / "seats.json")
+    _seat, session = joined.join(written.split("/join/")[1].split()[0])
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    for wrong in (tmp_path / "missing" / "links", folder):
+        with pytest.raises(SystemExit):
+            main([*arguments, "--links-file", str(wrong)])
+    assert not (tmp_path / "folder.new").exists()
+    assert Seats(joined.path).by_session(session), "the old seat still works"
+    assert "Traceback" not in capsys.readouterr().err

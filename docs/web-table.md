@@ -167,6 +167,13 @@ referees a whole scene well enough. If it doesn't, the table pauses and says why
 - Cookies are `HttpOnly` and `SameSite=Strict`. The server checks `Host` and
   `Origin`, so another website can't act for a player.
 - The server listens on the home network only, never the internet.
+- **From outside**, only through a tunnel that ends on the server's own machine and
+  checks who may come in, such as Cloudflare Access: `--public-url https://NAME`. Links
+  then use that address, cookies are `Secure`, and the name is accepted only from the
+  machine itself. The table does not check the sign-in, so the tunnel must refuse
+  everybody it does not know. `/gm`, `/gm/*` and `/api/gm/*` can get a stricter rule
+  than the rest. The tunnel's operator can read the traffic; the models stay local.
+- `--links-file FILE` keeps the secret links out of a service's log.
 - The page is plain HTML, CSS and JavaScript served by the table, with no
   outside fonts, scripts or build step.
 - Model text is shown as text, never as HTML.

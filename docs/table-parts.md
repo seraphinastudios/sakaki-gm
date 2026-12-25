@@ -152,7 +152,8 @@ The GM page also gets `gm` (`{turn, verdict, outcome}`, full of secrets), `troub
 
 ## The Game Master's addresses
 
-The server prints one secret link at the start: `GET /gm/<secret>` shows a button, and
+The server prints one secret link at the start, or writes it into the private file that
+`--links-file` names: `GET /gm/<secret>` shows a button, and
 `POST /api/gm/join` `{secret}` sets a cookie of its own. Both end when the server stops. `GET /gm` is `gm.html`.
 
 | Address | Owner |
