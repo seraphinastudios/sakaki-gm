@@ -120,6 +120,7 @@ def test_two_players_play_a_turn(play):
     assert [line["kind"] for line in state["log"]] == ["action", "dice", "story"]
     assert (state["status"], state["acting"], state["live"]) == ("ready", "", None)
     assert state["mine"][0]["name"] == "Bram" and state["mine"][0]["hp"] == 20
+    assert state["mine"][0]["skills"] == []
     assert state["party"][0]["name"] == "Tess" and "hp" not in state["party"][0]
     assert state["here"] == [{"id": ids.odile, "name": "Odile", "text": "The innkeeper.",
                               "condition": "unhurt", "picture": None, "effects": []}]
@@ -309,3 +310,13 @@ def test_older_lines_and_whispers(play):
     assert [line["text"] for line in older][-1] == "line 10" and len(older) == 11
     assert "Only for Zoey" not in json.dumps(avery.ask("GET", "/api/state")[1])
     assert zoey.ask("GET", "/api/log?before=x")[0] == 400
+
+
+def test_the_demo_starts_with_a_scene_and_only_trained_skills(tmp_path):
+    from sakaki_gm.table.demo import build
+
+    db, tess, _bram = build(tmp_path / "demo.db")
+    scene = store.load_scene(db)
+    assert scene.lines[0]["speaker"] == "GM" and "Perrin" in scene.lines[0]["message"]
+    trained = [s["name"] for s in scene.by_id(tess).skills if s["proficient"]]
+    assert trained == ["Perception", "Stealth"]
