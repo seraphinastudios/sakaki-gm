@@ -16,9 +16,12 @@ const EDITED = {
   table_whispers: "the story or whispers",
   character_skills: "skills",
 };
+const STILL_WAITING = "The last change still waits for the turn to end.";
 const WHERE = { visible: "In view", hidden: "Hidden here", away: "Somewhere else" };
 
 let state = null, seats = [], options = null, secrets = false, stream = null;
+// ``locked``: the cookie is not valid. ``waits``: a change waits for the turn to end.
+let locked = false, waits = false, paused = false;
 let view = "story", live = null, retry = 0, loading = false, again = false;
 // Events that arrive while a state is on its way. The state says which it includes.
 let held = [];
@@ -42,6 +45,7 @@ async function call(method, path, body) {
     const error = new Error(answer.status === 401
       ? "Open the Game Master's link from the server again."
       : data.error || "That did not work.");
+    error.status = answer.status;
     error.changed = answer.status === 409 ? data.changed : undefined;
     throw error;
   }
@@ -50,8 +54,10 @@ async function call(method, path, body) {
 const get = (path, query = "") => call("GET", path + query);
 const post = (path, body = {}) => call("POST", path, body);
 
-function notice(text) {
+/* ``passing`` texts go away by themselves once the table answers again. */
+function notice(text, passing = false) {
   $("notice").textContent = text;
+  $("notice").dataset.passing = passing ? "yes" : "";
   $("notice").hidden = !text;
 }
 
@@ -65,11 +71,15 @@ async function load() {
       state = newest;
       seats = list.seats || [];
       live = state.live;
-      notice("");
+      locked = false;
+      if (!PLAYING.includes(state.status)) paused = state.status === "paused";
+      if (state.paused !== undefined) paused = state.paused;
+      if ($("notice").dataset.passing) notice("");
       draw();
     } else again = true;
   } catch (error) {
-    notice(error.message);
+    locked = error.status === 401;
+    notice(error.message, true);
   }
   loading = false;
   const waiting = held;
@@ -91,15 +101,18 @@ function listen() {
     else if (!state || id > state.seq) now();
   });
   mine.onopen = load;
-  mine.onerror = () => {
+  mine.onerror = async () => {
     if (mine !== stream) return;
-    notice("The connection is lost. Trying again…");
-    if (mine.readyState === EventSource.CLOSED) retry = setTimeout(listen, 5000);
+    if (!locked) notice("The connection is lost. Trying again…", true);
+    if (mine.readyState !== EventSource.CLOSED) return;
+    await load();
+    if (mine === stream && !locked) retry = setTimeout(listen, 5000);
   };
   on("status", ({ status, acting }) => {
     if (!state) return;
     state.status = status;
     state.acting = acting || "";
+    if (!PLAYING.includes(status)) paused = status === "paused";
     if (status === "thinking" && state.secret) state.secret.trouble = "";
     drawStatus();
     drawControls();
@@ -161,10 +174,17 @@ function put(id, ...children) {
   const box = $(id), focus = document.activeElement;
   const key = box.contains(focus) && focus.dataset.key;
   box.replaceChildren(...children.flat(Infinity).filter(Boolean));
-  if (key) {
-    const same = [...box.querySelectorAll("[data-key]")].find((node) => node.dataset.key === key);
-    if (same) same.focus({ preventScroll: true });
-  }
+  if (key) refocus(key, box);
+}
+
+/* The same button, or another one about the same thing, or the heading. */
+function refocus(key, box = document.querySelector("main")) {
+  const about = key.slice(key.indexOf("|"));
+  const buttons = [...box.querySelectorAll("[data-key]")].filter((b) => !b.disabled && b.offsetParent);
+  const next = buttons.find((b) => b.dataset.key === key)
+    || buttons.find((b) => b.dataset.key.endsWith(about))
+    || $(`${view}-title`);
+  next.focus({ preventScroll: next.dataset.key === key });
 }
 
 // --- the dialog --------------------------------------------------------------------------
@@ -215,9 +235,10 @@ function field(spec, at) {
 
 /* Asks, sends and closes. Resolves with the server's answer, or null when cancelled.
    ``send`` is an address; ``shape`` turns the fields into the body. Errors stay inside.
-   With ``stay`` the button does that, shows its answer and leaves the dialog open. */
+   With ``stay`` the button does that, shows its answer and leaves the dialog open.
+   With ``only`` a field that was not touched is not sent, so it stays as it is. */
 function form({ title, text = "", fields = [], button: label = "Save", danger = false, send,
-                shape = (values) => values, stay, cancel = "Cancel" }) {
+                shape = (values) => values, stay, only = false, cancel = "Cancel" }) {
   if (closing) closing(null);
   const readers = fields.map((spec, at) => [spec.name, ...field(spec, at)]);
   $("dialog-title").textContent = title;
@@ -229,13 +250,21 @@ function form({ title, text = "", fields = [], button: label = "Save", danger = 
   $("submit").className = danger ? "danger" : "main";
   $("submit").disabled = false;
   $("cancel").textContent = cancel;
-  $("cancel").hidden = !cancel;
+  const before = Object.fromEntries(readers.map(([name, , read]) => {
+    try { return [name, JSON.stringify(read())]; } catch { return [name, null]; }
+  }));
+  const opener = document.activeElement.dataset.key;
   return new Promise((resolve) => {
     const finish = closing = (answer) => {
       if (closing !== finish) return;
       closing = null;
       $("dialog").close();
-      $("fields").replaceChildren();
+      // What was written here may be a secret.
+      for (const id of ["fields", "dialog-title", "dialog-text", "dialog-error"]) {
+        $(id).replaceChildren();
+      }
+      if (opener && (document.activeElement === document.body
+        || !document.activeElement.isConnected)) refocus(opener);
       resolve(answer);
     };
     $("form").onsubmit = async (event) => {
@@ -244,15 +273,25 @@ function form({ title, text = "", fields = [], button: label = "Save", danger = 
       if (stay) { $("dialog-error").textContent = stay(); return; }
       try {
         const values = {};
-        for (const [name, , read] of readers) values[name] = read();
+        for (const [name, , read] of readers) {
+          const untouched = () => {
+            try { return JSON.stringify(read()) === before[name]; } catch { return before[name] === null; }
+          };
+          if (!only || !untouched()) values[name] = read();
+        }
         const body = shape(values);
         $("dialog-error").textContent = "";
         if (!send) { finish(body); return; }
+        if (waits) throw new Error(STILL_WAITING);
+        notice("");
         $("submit").disabled = true;
         if (state && PLAYING.includes(state.status)) {
           $("submit").textContent = "Waits for the turn…";
+          $("cancel").textContent = "Close, it still happens";
         }
-        const answer = await post(send, body);
+        waits = true;
+        let answer;
+        try { answer = await post(send, body); } finally { waits = false; }
         finish(answer);
         load();
       } catch (error) {
@@ -260,6 +299,7 @@ function form({ title, text = "", fields = [], button: label = "Save", danger = 
         $("dialog-error").textContent = error.message;
         $("submit").disabled = false;
         $("submit").textContent = label;
+        $("cancel").textContent = cancel;
       }
     };
     $("dialog").showModal();
@@ -272,6 +312,7 @@ const sure = (title, text, label, send, body) =>
 
 /* A button without a dialog. */
 async function run(work) {
+  notice("");
   try {
     await work();
     load();
@@ -280,10 +321,19 @@ async function run(work) {
   }
 }
 
+/* One change at a time: each keeps a connection open until the turn is over. */
+const change = (path, body) => run(async () => {
+  if (waits) throw new Error(STILL_WAITING);
+  waits = true;
+  if (PLAYING.includes(state.status)) notice("This happens as soon as the turn is over.", true);
+  try { await post(path, body); } finally { waits = false; }
+});
+
 // --- running the table ---------------------------------------------------------------------
 
 async function takeBack(title, text, label, send) {
   if (!await form({ title, text, button: label, danger: true })) return;
+  notice("");
   try {
     await post(send, { lose_edits: false });
   } catch (error) {
@@ -301,6 +351,7 @@ function drawStatus() {
   $("status").textContent = [
     state.status === "ready" ? STATUS.ready
       : (STATUS[state.status] || state.status) + (state.acting ? ` for ${state.acting}` : ""),
+    paused && state.status !== "paused" && "pauses after this turn",
     seats.length && `${online} of ${seats.length} players here`,
   ].filter(Boolean).join(" · ");
 }
@@ -309,8 +360,11 @@ function drawControls() {
   const { status } = state, playing = PLAYING.includes(status);
   const stuck = Boolean(state.pending) && !playing;
   put("controls",
-    button(status === "paused" ? "Go on" : "Pause",
-      () => run(() => post("pause", { paused: status !== "paused" }))),
+    button(paused ? "Go on" : "Pause", () => run(async () => {
+      const wanted = !paused;
+      await post("pause", { paused: wanted });
+      paused = wanted;
+    })),
     stuck && button("Tell the story now", () => run(() => post("finish")), "", { class: "main" }),
     stuck && button("Drop the turn", () => sure("Drop this turn?",
       `“${state.pending.action}” is forgotten together with its dice.`,
@@ -383,10 +437,11 @@ const known = (kind, ref, name, text) => form({
   title: `What the players know: ${name}`, send: "public",
   text: "Players and the storyteller read this. Leave it empty to say nothing.",
   fields: [{ name: "text", label: "Public text", type: "area", value: text }],
-  shape: (values) => ({ kind, ref: ref ?? undefined, text: values.text }),
+  shape: (values) => ({ kind, text: values.text,
+    ...(kind === "place" ? { here: ref } : { ref }) }),
 });
 
-const place = (person, where) => run(() => post("scene", { character: person.id, where }));
+const place = (person, where) => change("scene", { character: person.id, where });
 
 const removePerson = (person) => sure(`Remove ${person.name}?`,
   "The sheet and everything they carry are deleted. Undoing a turn may not bring them back.",
@@ -395,13 +450,13 @@ const removePerson = (person) => sure(`Remove ${person.name}?`,
 const ABILITIES = [["str", "Strength"], ["dex", "Dexterity"], ["con", "Constitution"],
   ["int", "Intelligence"], ["wis", "Wisdom"], ["cha", "Charisma"]];
 const abilityFields = (scores) => ABILITIES.map(([name, label]) =>
-  ({ name, label, type: "number", min: 1, max: 30, value: scores[name] }));
+  ({ name, label, type: "number", min: 1, max: 30, value: scores[name],
+    optional: !Number.isInteger(scores[name]) }));
 const abilities = (values) => Object.fromEntries(ABILITIES.map(([name]) => [name, values[name]]));
 
 function editPerson(person) {
-  const whole = ABILITIES.every(([name]) => Number.isInteger(person.abilities[name]));
   form({
-    title: `Edit ${person.name}`, send: "people/edit",
+    title: `Edit ${person.name}`, send: "people/edit", only: true,
     fields: [
       { name: "name", label: "Name", value: person.sheet_name },
       !person.player && { name: "role", label: "Role", value: person.role,
@@ -414,11 +469,11 @@ function editPerson(person) {
       { name: "ac", label: "Armor class", type: "number", min: 1, max: 40, value: person.ac },
       { name: "hp_max", label: "Most hit points", type: "number", min: 1, max: 9999,
         value: person.hp_max, optional: person.hp_max === null },
-      ...(whole ? abilityFields(person.abilities) : []),
+      ...abilityFields(person.abilities),
     ].filter(Boolean),
     shape: (values) => ({ id: person.id, name: values.name, role: values.role, text: values.text,
       notes: values.notes, ac: values.ac, hp_max: values.hp_max,
-      abilities: whole ? abilities(values) : undefined }),
+      abilities: abilities(values) }),
   });
 }
 
@@ -604,10 +659,11 @@ const travel = () => form({
 });
 
 const editPlace = (old) => form({
-  title: old ? `Edit ${old.name}` : "New place", send: "place",
+  title: old ? `Edit ${old.name}` : "New place", send: "place", only: Boolean(old && old.id),
   fields: [
     !old && { name: "name", label: "Name" },
-    { name: "text", label: "What the players know", type: "area", value: old ? state.place_text : "" },
+    { name: "text", label: "What the players know", type: "area",
+      value: old && state.place_recorded ? state.place_text : "" },
     { name: "description", label: "Secret notes for the referee", type: "area",
       value: old ? old.description : "" },
     !old && { name: "exit", label: "There is a way there from here", type: "check", value: true },
@@ -629,7 +685,7 @@ const editFact = (fact) => form({
 });
 
 const editNote = (note) => form({
-  title: note ? "Edit the note" : "New note", send: "notes",
+  title: note ? "Edit the note" : "New note", send: "notes", only: Boolean(note),
   fields: [
     { name: "title", label: "Title", value: note && note.title,
       help: "The players see it once there is a public text." },
@@ -639,7 +695,7 @@ const editNote = (note) => form({
 });
 
 const editQuest = (quest) => form({
-  title: quest ? "Edit the quest" : "New quest", send: "quests",
+  title: quest ? "Edit the quest" : "New quest", send: "quests", only: Boolean(quest),
   fields: [
     { name: "name", label: "Name", value: quest && quest.name,
       help: "The players see it once there is a public text." },
@@ -650,7 +706,7 @@ const editQuest = (quest) => form({
 });
 
 const editWorld = (world) => form({
-  title: "The world", send: "world",
+  title: "The world", send: "world", only: true,
   fields: [
     { name: "text", label: "What the players know", type: "area", value: world.text,
       help: "Also sets the storyteller's tone." },
@@ -672,7 +728,7 @@ function drawCampaign() {
       row(button("Move the party", travel),
         secret ? button("Edit",
           () => editPlace(secret.place || { name: state.location, description: "" }), "this place")
-          : button("Public text", () => known("place", null, state.location, state.place_text), "place"),
+          : button("Public text", () => known("place", state.location, state.location, state.place_recorded ? state.place_text : ""), "place"),
         button("New place", () => editPlace(null))))),
     group("The world", card("World", "", false,
       words(state.world_text) || quiet("No public text yet. It also sets the storyteller's tone."),

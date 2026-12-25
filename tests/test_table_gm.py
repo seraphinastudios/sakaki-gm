@@ -204,7 +204,9 @@ def test_players_only_hear_of_changes_they_can_see(play):
     assert told("/api/gm/people/edit", id=odile, notes="More secrets.") == "gm"
     assert told("/api/gm/scene", character=snikket, where="visible") == "all"
     assert told("/api/gm/public", kind="character", ref=odile, text="A host.") == "all"
-    assert told("/api/gm/people/edit", id=play.ids.tess, notes="Afraid of geese.") == "all"
+    # Sheet notes are not shown to anybody, not even to the character's player.
+    assert told("/api/gm/people/edit", id=play.ids.tess, notes="Afraid of geese.") == "gm"
+    assert told("/api/gm/people/edit", id=play.ids.tess, abilities={"str": 12}) == "all"
 
 
 def test_a_whisper_goes_to_one_seat(play):
@@ -227,11 +229,33 @@ def test_moving_leaves_the_others_behind(play):
 
 
 def test_a_place_gets_its_public_text_even_when_nobody_recorded_it(play):
-    play.app.post("/api/gm/public", kind="place", text="Smells of tallow.")
+    play.app.post("/api/gm/public", kind="place", here="The inn", text="Smells of tallow.")
     play.app.post("/api/gm/place", name="The old mill", description="Rotten floor.", exit=True)
     state = play.app.get("/api/gm/state")
     assert state["place_text"] == "Smells of tallow."
     assert state["exits"] == ["The old mill"]
+
+
+def test_a_place_text_never_lands_on_another_place(play):
+    post = play.app.post
+    post("/api/gm/public", kind="place", here="The inn", text="Smells of tallow.")
+    # The party moved on while the text was being written.
+    post("/api/gm/location", place="The inn's cellar")
+    with pytest.raises(Refused) as refused:
+        post("/api/gm/public", kind="place", here="The inn", text="Loud.")
+    assert refused.value.status == 409
+    # The engine takes the inn for its cellar. The page must not edit it as such.
+    assert not play.app.get("/api/gm/state")["place_recorded"]
+    post("/api/gm/public", kind="place", here="The inn's cellar", text="Knee-deep water.")
+    assert play.app.get("/api/gm/state")["place_text"] == "Knee-deep water."
+    post("/api/gm/location", place="The inn")
+    assert play.app.get("/api/gm/state")["place_text"] == "Smells of tallow."
+
+
+def test_a_place_cannot_take_a_name_that_something_else_has(play):
+    play.app.post("/api/gm/location", place="Dagger")
+    with pytest.raises(Refused):
+        play.app.post("/api/gm/public", kind="place", here="Dagger", text="Sharp.")
 
 
 def test_editing_the_story_changes_the_log_and_undo_warns(play):
@@ -347,6 +371,56 @@ def test_editing_a_person_keeps_the_rest_of_the_sheet(play):
     play.app.post("/api/gm/people/edit", id=play.ids.tess, name="Tess Alder", hp_max=10)
     after = data(play.db, play.ids.tess)
     assert after == {**before, "name": "Tess Alder", "hp_max": 10, "hp_current": 10}
+
+
+def test_odd_sheets_keep_what_nobody_touched(play):
+    tess, post = play.ids.tess, play.app.post
+    sheet = {**data(play.db, tess), "ac": "15 (natural armor)", "hp_current": 22, "notes": ["a", "b"]}
+    play.db.execute("UPDATE characters SET data=? WHERE id=?", (json.dumps(sheet), tess))
+    play.db.commit()
+    post("/api/gm/people/edit", id=tess, text="Quick and quiet.")
+    assert data(play.db, tess) == sheet
+    # Extra hit points above the maximum are lost, never healed back.
+    post("/api/gm/hp", character=tess, change=-1)
+    assert data(play.db, tess)["hp_current"] == 21
+    post("/api/gm/hp", character=tess, change=5)
+    assert data(play.db, tess)["hp_current"] == 21
+
+
+def test_a_broken_sheet_is_left_alone(play):
+    play.db.execute("UPDATE characters SET data='{oops' WHERE id=?", (play.ids.snikket,))
+    play.db.commit()
+    for path, body in (("hp", {"character": play.ids.snikket, "hp": 3}),
+                       ("people/edit", {"id": play.ids.snikket, "name": "Snik"})):
+        with pytest.raises(Refused, match="cannot be read"):
+            play.app.post(f"/api/gm/{path}", **body)
+    row = play.db.execute("SELECT data FROM characters WHERE id=?", (play.ids.snikket,)).fetchone()
+    assert row["data"] == "{oops"
+
+
+def test_the_name_check_tells_nothing_about_hidden_people(play):
+    play.app.post("/api/gm/players", name="Snikket", **{"class": "Rogue"})
+    with pytest.raises(Refused):
+        play.app.post("/api/gm/players", name="odile", **{"class": "Rogue"})
+
+
+def test_quests_and_notes_change_only_what_is_sent(play):
+    post = play.app.post
+    quest = post("/api/gm/quests", name="Map", description="Hidden.")["id"]
+    with pytest.raises(Refused, match="already a quest"):
+        post("/api/gm/quests", name="map")
+    play.db.execute("UPDATE quests SET status='' WHERE id=?", (quest,))
+    long = "x" * 9000
+    note = play.db.execute("INSERT INTO notes (title, content) VALUES (?, ?)", ("T", long)).lastrowid
+    play.db.commit()
+    post("/api/gm/quests", id=quest, text="Find the map.")
+    post("/api/gm/notes", id=note, text="A torn page.")
+    row = play.db.execute("SELECT * FROM quests WHERE id=?", (quest,)).fetchone()
+    assert (row["name"], row["description"], row["status"]) == ("Map", "Hidden.", "")
+    row = play.db.execute("SELECT * FROM notes WHERE id=?", (note,)).fetchone()
+    assert (row["title"], row["content"]) == ("T", long)
+    post("/api/gm/world", text="Rainy.")
+    assert store.load_scene(play.db).world == SECRET
 
 
 def test_a_removed_person_takes_their_public_text_along(play):
