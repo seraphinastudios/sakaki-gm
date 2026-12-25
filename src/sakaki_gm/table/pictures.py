@@ -906,7 +906,8 @@ def post_add(request) -> dict:
         raise Refused(str(exc)) from exc
     except (binascii.Error, TypeError, ValueError) as exc:
         raise Refused("The picture did not arrive in one piece.") from exc
-    link = here.shelf.add(thing, picture, source="added", secret=not show, show=show)
+    secret = not show and (_flag(data, "secrets") or not thing.known)
+    link = here.shelf.add(thing, picture, source="added", secret=secret, show=show)
     here.changed(shown=show)
     return {"id": link}
 

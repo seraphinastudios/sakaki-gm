@@ -418,6 +418,14 @@ def test_a_picture_can_be_added_shown_and_removed(play):
     assert list((play.table.data_dir / "pictures").glob("*.jpg")) == []
 
 
+def test_an_added_picture_is_secret_only_when_it_should_be(play):
+    add(play, "scene", png())
+    add(play, "scene", png(colour=1), secrets=True)
+    add(play, f"character:{play.ids.snikket}", png(colour=2))
+    found = play.get()
+    assert [p["label"] for p in found["pictures"]] == ["The inn"] and found["withheld"] == 2
+
+
 def test_bad_input_is_refused(play):
     for data in ("", "no base64!", 5, base64.b64encode(b"<svg>").decode()):
         with pytest.raises(Refused):

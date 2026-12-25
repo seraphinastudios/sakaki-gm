@@ -88,7 +88,7 @@ export function mountPictures(root, { secrets = () => false } = {}) {
     el("option", { value: "square", textContent: "Square" }));
   const useSecrets = el("input", { type: "checkbox" });
   const secretsRow = el("label", { className: "pic-check", hidden: true }, useSecrets,
-    "Use the secrets too. Only you see it until you show it.");
+    "Use the secrets too, and keep it behind “Show secrets” until players see it.");
   const drawButton = el("button", { type: "submit", className: "main", textContent: "Draw" });
   const file = el("input", {
     type: "file", accept: "image/png,image/jpeg,image/webp", hidden: true,
@@ -123,6 +123,7 @@ export function mountPictures(root, { secrets = () => false } = {}) {
     if (chosen) {
       run(addButton, async () => ask("/add", {
         object: thing.value, picture: await shrink(chosen),
+        secrets: secrets() && useSecrets.checked,
       }), "Added. Players see it once you show it.");
     }
   });
