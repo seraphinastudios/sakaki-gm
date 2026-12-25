@@ -19,9 +19,13 @@ dev = ["pytest"]
 
 [project.scripts]
 sakaki-gm = "sakaki_gm.__main__:main"
+sakaki-table = "sakaki_gm.table.__main__:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"sakaki_gm.table" = ["web/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

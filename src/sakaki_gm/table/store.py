@@ -78,6 +78,12 @@ def ensure_tables(db) -> None:
         name TEXT NOT NULL,
         label TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS table_homes (
+        character_id INTEGER PRIMARY KEY
+            REFERENCES characters(id) ON DELETE CASCADE,
+        place TEXT NOT NULL,
+        hidden INTEGER NOT NULL DEFAULT 0
+    );
     CREATE TABLE IF NOT EXISTS table_turns (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         actor_id INTEGER NOT NULL,
@@ -163,6 +169,50 @@ def put_on_scene(db, character_id: int, visible: bool) -> None:
     )
 
 
+def set_home(db, character_id: int, place: str, *, hidden: bool = False) -> None:
+    """Say where somebody waits. The party meets them when it arrives there."""
+    with db:
+        db.execute("DELETE FROM table_homes WHERE character_id=?", (character_id,))
+        if place.strip():
+            db.execute(
+                "INSERT INTO table_homes (character_id, place, hidden) VALUES (?, ?, ?)",
+                (character_id, place.strip(), int(hidden)),
+            )
+
+
+def stay_behind(db, place: str) -> None:
+    """The party moves on; the others stay where they are and can be met again."""
+    if place:
+        db.execute(
+            "INSERT OR REPLACE INTO table_homes (character_id, place, hidden) "
+            "SELECT character_id, ?, NOT visible FROM table_scene", (place,),
+        )
+    db.execute("DELETE FROM table_scene")
+
+
+# Words that may be added on arrival: going there still means meeting people there.
+_NEARBY = frozenset(
+    "inside outside in at of to by near entrance door doorway front yard main hall room "
+    "ground floor building".split()
+)
+# Words of a waiting place that may be left out. Any other word, such as "cellar",
+# "inn" or "inside", makes it a place of its own: not to meet somebody is the milder mistake.
+_LEFT_OUT = frozenset("old small little big great".split())
+
+
+def same_area(place: str, home: str) -> bool:
+    """Whether arriving at ``place`` means meeting whoever waits at ``home``."""
+    there, here = (
+        set(re.findall(r"[^\W_]+", text.casefold())) - {"the", "a", "an", "my", "s"}
+        for text in (place, home)
+    )
+    if there == here:
+        return bool(there)
+    return bool((there & here) - _NEARBY) and (
+        there - here <= _NEARBY and here - there <= _LEFT_OUT
+    )
+
+
 def keep_label(db, character_id: int, label: str) -> None:
     """Remember what the players call someone, so that numbers never move."""
     row = db.execute("SELECT name FROM characters WHERE id=?", (character_id,)).fetchone()
@@ -230,7 +280,9 @@ class Person:
     public: str = ""
     items: list = field(default_factory=list)
     skills: list = field(default_factory=list)
+    # Where they wait when they are not on the scene, and whether out of sight.
     place: str = ""
+    lurks: bool = False
 
     @property
     def hp(self) -> int | None:
@@ -386,6 +438,18 @@ def _tell_apart(db, people: list[Person]) -> None:
         person.name = labels.get(person.id) or free_name(person.sheet_name, taken)
 
 
+def _is_place(target: dict, relation: str) -> bool:
+    """A place also contains people, bags and lost daggers. Those are no exits."""
+    kind = (target["object_type"] or "").casefold()
+    if kind in ("character", "item", "item_instance", "container"):
+        return False
+    # A route leads somewhere by its nature; what a place contains must say so.
+    geography = (target["geography_kind"] or "").casefold()
+    return relation != "contains" or kind in ("location", "room", "place") or (
+        geography not in ("", "unspecified")
+    )
+
+
 def load_scene(db) -> Scene:
     location = world_value(db, "location", "")
     location = location.strip() if isinstance(location, str) else ""
@@ -395,12 +459,14 @@ def load_scene(db) -> Scene:
         exits = sorted({
             row["target"]["name"]
             for row in get_navigation_exits(db, place["object_id"])
+            if _is_place(row["target"], row["relation"])
         })
         place = {**place, "public": public_text(db, "place", place["object_id"])}
     present = {
         row["character_id"]: row
         for row in db.execute("SELECT * FROM table_scene")
     }
+    homes = {row["character_id"]: row for row in db.execute("SELECT * FROM table_homes")}
     people = []
     for row in db.execute(
         "SELECT id, name, data, campaign_role, object_id FROM characters ORDER BY id"
@@ -414,6 +480,7 @@ def load_scene(db) -> Scene:
         )
         places = character_recorded_places(db, row["object_id"])
         on_scene = present.get(row["id"])
+        home = homes.get(row["id"])
         people.append(Person(
             id=row["id"],
             name=row["name"],
@@ -431,7 +498,8 @@ def load_scene(db) -> Scene:
             public=public_text(db, "character", row["id"]),
             items=get_character_items(db, row["id"]),
             skills=[dict(skill) for skill in get_character_skills(db, row["id"])],
-            place=places[0]["name"] if places else "",
+            place=home["place"] if home else places[0]["name"] if places else "",
+            lurks=bool(home and home["hidden"]),
         ))
     _tell_apart(db, people)
     recap = db.execute("SELECT text FROM table_recap WHERE id=1").fetchone()

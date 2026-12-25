@@ -1,0 +1,31 @@
+/* Colours, type and spacing shared by all pages of the table. */
+:root {
+  color-scheme: light dark;
+  --paper: light-dark(#f6f1e7, #17191c);
+  --card: light-dark(#fffdf8, #212429);
+  --ink: light-dark(#26221c, #ece6da);
+  --quiet: light-dark(#6d6456, #a59d8f);
+  --line: light-dark(#dcd2bf, #373b42);
+  --accent: light-dark(#8a3b2a, #e39a7f);
+  --on-accent: light-dark(#ffffff, #221511);
+  --good: light-dark(#2f6b45, #8cc9a0);
+  --warn: light-dark(#8a5a00, #e6bd6a);
+  --bad: light-dark(#a3262a, #f09a98);
+  --story: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+  --plain: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --radius: 10px;
+  --gap: 1rem;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 1rem/1.5 var(--plain); }
+button, input, textarea, select { font: inherit; color: inherit; }
+button { min-height: 44px; padding: 0 1rem; border: 1px solid var(--line);
+  border-radius: var(--radius); background: var(--card); cursor: pointer; }
+button.main { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+button:disabled { opacity: .5; cursor: default; }
+input, textarea, select { min-height: 44px; padding: .5rem .75rem; border: 1px solid var(--line);
+  border-radius: var(--radius); background: var(--card); }
+:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+[hidden] { display: none !important; }
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

@@ -17,6 +17,8 @@ from sakaki_gm.table.prompts import InvalidAnswer
 FIRST_WORDS_SECONDS = 30
 WHOLE_ANSWER_SECONDS = 180
 STAY_SECONDS = 300
+# Seconds between tries while the server refuses because the key is in use.
+BUSY_WAITS = (2, 4, 8)
 # One slow start is a model being loaded. Two in a row are a slow machine.
 SLOW_SECONDS = 10
 MACHINE_HEADER = "x-litellm-model-id"
@@ -53,7 +55,7 @@ class Teller:
     def __init__(
         self, settings: dict, models: list[Model], *, client=None, clock=time.monotonic,
         first_words: float = FIRST_WORDS_SECONDS, whole_answer: float = WHOLE_ANSWER_SECONDS,
-        stay: float = STAY_SECONDS,
+        stay: float = STAY_SECONDS, busy_waits: tuple = BUSY_WAITS,
     ):
         if not models:
             raise ValueError("At least one model is needed.")
@@ -61,6 +63,7 @@ class Teller:
         self.first_words = first_words
         self.whole_answer = whole_answer
         self.stay = stay
+        self.busy_waits = busy_waits
         self._settings = settings
         self._client = client
         self._clock = clock
@@ -105,10 +108,20 @@ class Teller:
         started = self._clock()
         stream = None
         try:
-            raw = client.chat.completions.with_raw_response.create(
-                model=model.name, messages=messages, stream=True,
-                extra_body=model.extra_body or None, **options,
-            )
+            for pause in (*self.busy_waits, None):
+                try:
+                    raw = client.chat.completions.with_raw_response.create(
+                        model=model.name, messages=messages, stream=True,
+                        extra_body=model.extra_body or None, **options,
+                    )
+                    break
+                except openai.RateLimitError as exc:
+                    # Another program uses the same key. Its call is soon over.
+                    if pause is None:
+                        # The server's own words may name the key.
+                        raise _Cut(f"{model.name}: too many calls at once with this key") from exc
+                    time.sleep(pause)
+                    started = self._clock()
             machine = raw.headers.get(MACHINE_HEADER, "")
             stream = raw.parse()
             finish = None
@@ -136,6 +149,11 @@ class Teller:
             raise
         except openai.AuthenticationError as exc:
             raise WrongKey("The model server refuses the key.") from exc
+        except openai.APIStatusError as exc:
+            # The server's own words may name the key.
+            raise _Cut(f"{model.name}: the model server answered {exc.status_code}") from exc
+        except openai.APIError as exc:
+            raise _Cut(f"{model.name}: {type(exc).__name__}") from exc
         except Exception as exc:
             # Also errors of the HTTP library, and pieces that make no sense.
             raise _Cut(f"{model.name}: {type(exc).__name__} {str(exc)[:200]}") from exc
