@@ -228,6 +228,24 @@ def test_moving_leaves_the_others_behind(play):
         play.app.post("/api/gm/scene", character=play.ids.tess, where="away")
 
 
+def test_the_party_meets_whoever_waits_where_it_goes(play):
+    post = play.app.post
+    guard = post("/api/gm/people", name="Guard", role="enemy", where="away", place="The old mill")
+    thief = post("/api/gm/people", name="Thief", role="enemy", where="away", place="The old mill",
+                 lurks=True)
+    post("/api/gm/location", place="The old mill")
+    assert [p["name"] for p in play.app.get("/api/gm/state")["here"]] == ["Guard"]
+    people = play.app.get("/api/gm/state", secrets="1")["secret"]["people"]
+    where = {p["id"]: p["where"] for p in people}
+    assert (where[guard["ids"][0]], where[thief["ids"][0]]) == ("visible", "hidden")
+    # Whoever stayed at the inn is met there again.
+    post("/api/gm/location", place="The inn")
+    assert [p["name"] for p in play.app.get("/api/gm/state")["here"]] == ["Odile"]
+    post("/api/gm/people/edit", id=guard["ids"][0], lurks=True)
+    post("/api/gm/location", place="The old mill")
+    assert play.app.get("/api/gm/state")["here"] == []
+
+
 def test_a_place_gets_its_public_text_even_when_nobody_recorded_it(play):
     play.app.post("/api/gm/public", kind="place", here="The inn", text="Smells of tallow.")
     play.app.post("/api/gm/place", name="The old mill", description="Rotten floor.", exit=True)

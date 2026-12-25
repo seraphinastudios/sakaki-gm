@@ -454,6 +454,11 @@ const abilityFields = (scores) => ABILITIES.map(([name, label]) =>
     optional: !Number.isInteger(scores[name]) }));
 const abilities = (values) => Object.fromEntries(ABILITIES.map(([name]) => [name, values[name]]));
 
+const waiting = (person) => [
+  { name: "place", label: "Waits at", value: person && person.place,
+    help: "The party meets them when it gets there." },
+  { name: "lurks", label: "Out of sight there", type: "check", value: person && person.lurks }];
+
 function editPerson(person) {
   form({
     title: `Edit ${person.name}`, send: "people/edit", only: true,
@@ -469,10 +474,12 @@ function editPerson(person) {
       { name: "ac", label: "Armor class", type: "number", min: 1, max: 40, value: person.ac },
       { name: "hp_max", label: "Most hit points", type: "number", min: 1, max: 9999,
         value: person.hp_max, optional: person.hp_max === null },
+      ...(person.where === "away" ? waiting(person) : []),
       ...abilityFields(person.abilities),
     ].filter(Boolean),
     shape: (values) => ({ id: person.id, name: values.name, role: values.role, text: values.text,
       notes: values.notes, ac: values.ac, hp_max: values.hp_max,
+      place: values.place, lurks: values.lurks,
       abilities: abilities(values) }),
   });
 }
@@ -486,7 +493,8 @@ function personCard(person, full) {
   const where = full && !full.party ? full.where : "visible";
   return card(name, [person.condition, ...(person.effects || []), numbers].filter(Boolean).join(" · "),
     where !== "visible",
-    quiet([what, full && full.role, full && full.place && `usually at ${full.place}`]
+    quiet([what, full && full.role, full && full.where === "away" && full.place
+      && `waits at ${full.place}${full.lurks ? ", out of sight" : ""}`]
       .filter(Boolean).join(" · ")),
     words(all.text),
     full && full.notes && words(`${full.player ? "Notes" : "Secret"}: ${full.notes}`),
@@ -580,6 +588,7 @@ async function newPerson() {
         ({ id, label, ac, hp }) => [id, `${label} (armor class ${ac}, ${hp} hit points)`]) },
       { name: "where", label: "Where", type: "select",
         options: ["hidden", "visible", "away"].map((key) => [key, WHERE[key]]) },
+      ...waiting(null).map((spec) => ({ ...spec, label: `If somewhere else: ${spec.label.toLowerCase()}` })),
       { name: "count", label: "How many", type: "number", min: 1, max: 8, value: 1 },
       { name: "hp", label: "Other hit points", type: "number", min: 1, max: 9999, optional: true },
       { name: "ac", label: "Other armor class", type: "number", min: 1, max: 40, optional: true },

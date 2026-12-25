@@ -249,7 +249,7 @@ def _secret_state(db, scene: store.Scene) -> dict:
             "party": p.party, "player": p.player, "enemy": p.hostile,
             "where": "party" if p.party else "visible" if p.visible
                      else "hidden" if p.here else "away",
-            "place": p.place, "text": p.public,
+            "place": p.place, "lurks": p.lurks, "text": p.public,
             "class": str(p.data.get("class") or ""), "level": p.data.get("level"),
             "hp": p.hp, "hp_max": p.hp_max, "ac": rules.armor_class(p),
             "abilities": {key: p.data.get(key) for key in ABILITY_NAMES},
@@ -362,14 +362,19 @@ def set_hp(db, data):
 
 
 def set_location(db, data):
-    """The party moves on. Whoever does not come along stays behind, as in a turn."""
+    """The party moves on. As in a turn, the others stay behind and the party meets
+    whoever waits at the new place."""
     place = _text(data, "place", needed="Where does the party go?")
     along = _flag(data, "together")
+    old = store.load_scene(db).location
     with db:
         db.execute("INSERT OR REPLACE INTO world (key, value) VALUES ('location', ?)", (place,))
         if not along:
             store.release_labels(db)
-            db.execute("DELETE FROM table_scene")
+            store.stay_behind(db, old)
+    for person in store.load_scene(db).people:
+        if not person.here and store.same_area(place, person.place):
+            store.set_present(db, person.id, visible=not person.lurks)
 
 
 def set_scene(db, data):
@@ -670,12 +675,14 @@ def add_people(db, data):
         "ac": _number(data, "ac", 1, 40, ac), "notes": _text(data, "notes", LONG),
     }
     weapons = _known_weapons(_names(data, "weapons"), [weapon])
-    text = _text(data, "text", LONG)
+    text, home, lurks = _text(data, "text", LONG), _text(data, "place"), _flag(data, "lurks")
     ids = []
     for _ in range(_number(data, "count", 1, 8, 1)):
         ids.append(_make(db, name, sheet, role, weapons=weapons, text=text))
         if where != "away" and not _person(db, ids[-1]).party:
             store.set_present(db, ids[-1], visible=where == "visible")
+        elif where == "away":
+            store.set_home(db, ids[-1], home, hidden=lurks)
     return {"ids": ids}
 
 
@@ -703,6 +710,10 @@ def edit_person(db, data):
     if "name" in data:
         sheet["name"] = name
     update_character(db, person.id, name, sheet, role)
+    if "place" in data or "lurks" in data:
+        store.set_home(
+            db, person.id, _text(data, "place") if "place" in data else person.place,
+            hidden=_flag(data, "lurks", person.lurks))
     if "text" in data:
         store.set_public_text(db, "character", person.id, text)
 
