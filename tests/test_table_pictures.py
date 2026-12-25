@@ -1,5 +1,6 @@
 """Pictures, against a stand-in table and a picture server that is not real."""
 import base64
+import http.client
 import json
 import sqlite3
 import struct
@@ -183,6 +184,20 @@ def test_anything_else_is_refused(data):
         read_picture(data)
 
 
+def test_a_hostile_file_does_not_hold_up_the_table():
+    start = time.monotonic()
+    with pytest.raises(NotAPicture):
+        read_picture(jpeg()[:-2] + b"\xff" * 2_000_000 + b"\0")
+    assert time.monotonic() - start < 2
+
+
+def test_colour_profiles_and_previews_are_dropped():
+    data = jpeg()
+    data = (data[:2] + b"\xff\xe0\0\x16JFIF\0" + bytes(9) + b"secret"
+            + b"\xff\xe2\0\x14ICC_PROFILE\0secret" + data[20:])
+    assert b"secret" not in read_picture(data).data
+
+
 # --- drawing ------------------------------------------------------------------
 
 
@@ -248,24 +263,107 @@ def test_a_picture_from_secrets_stays_with_the_gm_until_it_is_shown(play):
     assert pictures.for_state(play.table)["people"] == {}
 
 
-def test_the_gms_own_words_and_a_second_picture_wait_for_approval(play):
+def test_the_gms_own_words_wait_for_approval(play):
+    quiet(play)
+    play.post(object=f"character:{play.ids.odile}", words="She hides a letter")
+    play.step()
+    assert "She hides a letter" in play.gateway.asked[0]["prompt"]
+    assert pictures.for_state(play.table)["people"] == {}
+
+
+def test_a_second_picture_waits_for_approval(play):
     quiet(play)
     odile = f"character:{play.ids.odile}"
-    play.post(object=odile, words="She hides a letter")
-    play.step()
-    assert pictures.for_state(play.table)["people"] == {}
-    play.gateway.picture = png(colour=1)
     play.post(object=odile)
     play.step()
     first = pictures.for_state(play.table)["people"]
     play.gateway.picture = png(colour=2)
     play.post(object=odile)
     play.step()
-    assert pictures.for_state(play.table)["people"] == first
-    newest = play.get()["pictures"][0]
-    play.post("/show", id=newest["id"])
+    assert first and pictures.for_state(play.table)["people"] == first
+    play.post("/show", id=play.get()["pictures"][0]["id"])
     assert pictures.for_state(play.table)["people"] != first
-    assert [p["shown"] for p in play.get()["pictures"]] == [True, False, False]
+    assert [p["shown"] for p in play.get()["pictures"]] == [True, False]
+
+
+def test_a_redrawn_picture_waits_when_the_first_was_hidden(play):
+    quiet(play)
+    odile = f"character:{play.ids.odile}"
+    play.post(object=odile)
+    play.step()
+    play.post("/show", id=play.get()["pictures"][0]["id"], shown=False)
+    play.gateway.picture = png(colour=2)
+    play.post(object=odile)
+    play.step()
+    assert pictures.for_state(play.table)["people"] == {}
+
+
+def test_the_switch_counts_when_the_picture_arrives(play, monkeypatch):
+    quiet(play)
+    draw = pictures.Gateway.draw
+
+    def slowly(self, *args, **options):
+        play.post("/settings", show_at_once=False)
+        return draw(self, *args, **options)
+
+    monkeypatch.setattr(pictures.Gateway, "draw", slowly)
+    play.post(object="scene")
+    play.step()
+    assert len(play.get()["pictures"]) == 1
+    assert pictures.for_state(play.table)["scene"] is None
+
+
+def test_showing_a_secret_picture_keeps_its_description_secret(play):
+    quiet(play)
+    odile = f"character:{play.ids.odile}"
+    play.post(object=odile, secrets=True)
+    play.step()
+    (row,) = play.get(secrets="1")["pictures"]
+    assert "sold her brother" in row["prompt"]
+    for shown in (True, False):
+        play.post("/show", id=row["id"], shown=shown)
+        assert len(play.get()["pictures"]) == 1
+        assert "sold her brother" not in json.dumps(play.get())
+    assert "sold her brother" in json.dumps(play.get(secrets="1"))
+
+
+def test_the_plain_list_never_names_somebody_unknown(play):
+    quiet(play)
+    add(play, f"character:{play.ids.snikket}", png(), show=True)
+    note = play.db.execute("SELECT id FROM notes").fetchone()["id"]
+    add(play, f"note:{note}", png(colour=1), show=True)
+    plain = play.get()
+    assert plain["pictures"] == [] and plain["withheld"] == 2
+    assert "Snikket" not in json.dumps(plain) and "Plot" not in json.dumps(plain)
+
+
+def test_a_name_is_not_painted_on_a_portrait(play):
+    quiet(play)
+    store.set_public_text(play.db, "character", play.ids.odile, "Odile keeps the inn.")
+    play.post(object=f"character:{play.ids.odile}")
+    play.step()
+    prompt = play.gateway.asked[0]["prompt"]
+    assert "Odile" not in prompt and "this person keeps the inn." in prompt
+
+
+def told(play, story, move_to=""):
+    with play.db:
+        play.db.execute(
+            "INSERT INTO table_turns (actor_id, action, status, verdict, outcome, story) "
+            "VALUES (1, 'x', 'done', '{}', ?, ?)", (json.dumps({"move_to": move_to}), story))
+
+
+def test_a_place_uses_only_a_story_that_was_told_there(play):
+    quiet(play)
+    told(play, "The wheel turns slowly.", "The old mill")
+    play.table.move_to("The old mill")
+    play.post(object="scene")
+    play.step()
+    assert "The wheel turns slowly." in play.gateway.asked[0]["prompt"]
+    play.table.move_to("The marsh")  # by the GM, without a turn
+    play.post(object="scene")
+    play.step()
+    assert "wheel" not in play.gateway.asked[1]["prompt"]
 
 
 def test_nothing_is_drawn_while_a_turn_is_played(play):
@@ -275,6 +373,20 @@ def test_nothing_is_drawn_while_a_turn_is_played(play):
         play.step()
     assert play.gateway.asked == []
     play.table.status = "paused"
+    play.step()
+    assert len(play.gateway.asked) == 1
+
+
+def test_a_waiting_story_goes_first_even_when_paused(play):
+    told(play, "")
+    with play.db:
+        play.db.execute("UPDATE table_turns SET status='pending'")
+    play.table.status = "paused"
+    play.post(object="scene")
+    play.step()
+    assert play.gateway.asked == []
+    with play.db:
+        play.db.execute("DELETE FROM table_turns")
     play.step()
     assert len(play.gateway.asked) == 1
 
@@ -384,6 +496,50 @@ def test_the_background_picture_waits_longer_each_time_then_gives_up(play):
     assert "Try again later" in play.get()["trouble"]
 
 
+def test_an_answer_that_breaks_off_is_tried_again_later(play, monkeypatch):
+    def broken(*_args, **_options):
+        raise http.client.IncompleteRead(b"")
+
+    real = pictures.open_local
+    monkeypatch.setattr(pictures, "open_local", broken)
+    play.step()
+    assert "did not answer" in play.get()["trouble"]
+    monkeypatch.setattr(pictures, "open_local", real)
+    play.step(pictures.AUTO_WAITS[0] + 1)
+    assert pictures.for_state(play.table)["scene"]
+    assert play.get()["trouble"] == ""
+
+
+def test_a_picture_drawn_by_hand_ends_the_wait(play):
+    play.gateway.status = 503
+    play.step()
+    assert play.get()["trouble"]
+    play.gateway.status = 200
+    play.post(object="scene")
+    play.step()
+    play.step()
+    assert play.get()["trouble"] == "" and len(play.gateway.asked) == 2
+
+
+def test_a_busy_campaign_file_only_delays(play, monkeypatch):
+    read = play.table.read
+
+    def locked(_work):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(play.table, "read", locked)
+    play.step()
+    monkeypatch.setattr(play.table, "read", read)
+    play.step()
+    assert pictures.for_state(play.table)["scene"]
+
+
+def test_a_secret_picture_does_not_replace_the_automatic_one(play):
+    add(play, "scene", png(colour=5), secrets=True)
+    play.step()
+    assert pictures.for_state(play.table)["scene"]
+
+
 def test_the_switch_and_a_party_that_moved_on_stop_it(play):
     play.gateway.status = 503
     play.step()
@@ -476,10 +632,10 @@ def test_a_long_description_keeps_the_rules_at_the_end(play):
     long = "Many old stones stand here. " * 400
     store.set_public_text(play.db, "character", play.ids.odile, long)
     store.set_public_text(play.db, "world", "prompt", long)
-    play.post(object=f"character:{play.ids.odile}", words="w " * 300, secrets=True)
+    play.post(object=f"character:{play.ids.odile}", words="w " * 300 + "end", secrets=True)
     play.step()
     prompt = play.gateway.asked[0]["prompt"]
-    assert len(prompt) <= pictures.MAX_PROMPT and pictures.PEOPLE_RULE in prompt
+    assert "w end" in prompt and len(prompt) <= pictures.MAX_PROMPT and pictures.PEOPLE_RULE in prompt
 
 
 def test_somebody_else_with_the_same_number_does_not_inherit_a_picture(play):
