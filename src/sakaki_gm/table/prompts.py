@@ -641,7 +641,8 @@ def _read_yielding(action: str) -> bool:
             or re.search(r"\b(?:if|whether|unless|would|should)\b", sentence, re.IGNORECASE)
             or re.search(r"\b(?:when|before|until)\s*$", before, re.IGNORECASE)
             or (found[0].casefold().endswith("give in")
-                and re.match(r"\s+to (?:my|the)\b", after, re.IGNORECASE))
+                and re.match(r"\s+to (?:my|the) (?:\w+ )?(?:anger|rage|fury|fear|temptation|urge)\b",
+                             after, re.IGNORECASE))
             or "?" in rest or _SWAPS.search(rest)
             or (re.match(r"\s+(?:on|trying|no|nothing|my|our|the|\w+ing)\b",
                          after, re.IGNORECASE) and not _ARMS.match(after))
@@ -951,7 +952,6 @@ def _really_missing(thing: str, actor: Person) -> None:
             raise InvalidAnswer(f"{actor.name} does carry: {item['name']}.")
 
 
-_IN_THE_EYES = re.compile(r"\b(?:sand|dirt|dust|ash|flour|ale|mud)\b.*\beyes?\b", re.IGNORECASE)
 # Models like to answer these with a sword.
 _WRESTLING = {
     "prone": re.compile(
@@ -959,7 +959,9 @@ _WRESTLING = {
         r"\b(?:down|over|feet|legs|ground|floor))\b", re.IGNORECASE),
     "grappled": re.compile(r"\b(?:grab|grapple|wrestle|seize|pin)\b", re.IGNORECASE),
     "blinded": re.compile(
-        _IN_THE_EYES.pattern + r"|\bto blind\b|\bblind (?:him|her|them|it)\b", re.IGNORECASE),
+        r"\b(?:sand|dirt|dust|ash|flour|ale|mud)\b.*\beyes?\b|"
+        # "to blind the goblin", but not "the blind goblin"
+        r"\b(?:to|i|we|and|then) (?:\w+ly )?blind\b|\bblind (?:him|her|them|it)\b", re.IGNORECASE),
 }
 _BLOW = re.compile(
     r"\b(?:stab|slash|swing|hit|strike|shoot|attack|punch|kick|cut|kill|smash|bash|whip|clobber|"
@@ -985,7 +987,7 @@ def _no_blow(check: dict, person: Person, action: str) -> dict:
     """Shoving and grabbing are checks, also when the referee calls them an attack."""
     if (
         check.get("kind") != "attack" or _BLOW.search(action)
-        or (_THROW.search(action) and not _IN_THE_EYES.search(action))
+        or (_THROW.search(action) and not _WRESTLING["blinded"].search(action))
         or _names_a_weapon([person], action)
         or not any(s["name"] == "Athletics" and s["ability"] for s in person.skills)
     ):

@@ -1054,7 +1054,8 @@ def test_a_named_spell_is_not_swapped_for_healing(tmp_path, name, action):
     ("Before he can strike again, I surrender.", True), ("I surrender my sword to Snikket.", True),
     ("When Snikket raises his blade I surrender.", True), ("Before I surrender, I spit at him.", False),
     ("I give in to my anger and stab Snikket.", False), ("I yield no ground.", False),
-    ("I surrender to the goblins.", True), ("I give myself up to the guards.", True),
+    ("I surrender to the goblins.", True),
+    ("We give in to the goblins.", True), ("I give myself up to the guards.", True),
     ("If Bram falls, I surrender.", False), ("If you let Bram go, I surrender.", False),
 ])
 def test_who_gives_up(tmp_path, action, yields):
@@ -1131,6 +1132,8 @@ def test_a_blow_at_the_dead_goblin_meets_the_living_one(tmp_path):
     ("I throw Snikket to the ground.", "Snikket", "skill"),
     ("I throw sand at Snikket's eyes.", "Snikket", "skill"),
     ("I throw a knife at the blind goblin.", "Snikket", "attack"),
+    ("I throw pepper at Snikket to blind him.", "Snikket", "skill"),
+    ("I blind Snikket with my cloak.", "Snikket", "skill"),
     ("I throw myself at Snikket and tackle him to the ground.", "Snikket", "skill"),
     ("I grab Bram and drag him behind the altar.", "Bram", "skill"),
 ])
