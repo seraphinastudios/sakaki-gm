@@ -680,7 +680,7 @@ class TurnEngine:
             return {"event": known or "", "left": []}
         try:
             notes = self.teller.ask_json(
-                prompts.notes_messages(story, prompts.how_it_ends(scene, actor, outcome)),
+                prompts.notes_messages(story, prompts.how_it_ends(scene, actor, outcome), names),
                 prompts.notes_schema(names),
                 lambda raw: prompts.read_notes(raw, names), max_tokens=400,
                 attempts=1, deadline=NOTES_SECONDS,

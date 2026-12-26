@@ -876,39 +876,26 @@ def test_only_places_are_exits(tmp_path):
     assert store.load_scene(db).exits == ["The cellar", "The marsh", "The marsh road"]
 
 
-LONG = "Tess looks for the lamp and asks everybody in the harbour about it. " * 4
-
-
-@pytest.mark.parametrize("told, kept", [
-    ("Odile gave Tess a key.", "Odile gave Tess a key."),
-    ("Odile gave Tess a key", "Odile gave Tess a key"),
-    ("Odile gave Tess a key and/no one saw it.", "Odile gave Tess a key and/no one saw it."),
-    # The limit stops a text in the middle of a sentence, or of a word.
-    (LONG[:240], LONG[:203]),
-    ("and so " * 40, "and so " * 33 + "and so…"),
-    ("鍵を渡した。" * 40, "鍵を渡した。"),
-    # Some models write their own switches into the text, and one never stopped.
-    ("Odile gave Tess a key. /no_think", "Odile gave Tess a key."),
-    ("Odile gave Tess a key. " + "/noformatting/ " * 20, "Odile gave Tess a key."),
-    ("/no_think", ""), (" " * 240, ""), ("", ""),
-])
-def test_a_note_without_end_is_kept_to_its_whole_sentences(told, kept):
-    event = prompts.read_notes({"event": told[:prompts.MOST_EVENT]}, [])["event"]
-    assert event.startswith(kept) and len(event) <= prompts.MOST_EVENT
-    assert event == kept or "鍵" in kept
-
-
-def test_the_note_has_a_limit_and_costs_the_players_little_time(tmp_path):
+@pytest.mark.parametrize("here", [False, True])
+def test_the_note_is_asked_only_for_what_it_may_hold(tmp_path, here):
     asked = []
 
     class Noting(Script):
         def ask_json(self, messages, schema, read, **options):
             if "event" in schema["properties"]:
-                asked.append((schema["properties"]["event"], options))
+                asked.append((messages[0]["content"], schema["properties"], options))
             return super().ask_json(messages, schema, read, **options)
 
-    game, _db, ids, _seen = table(tmp_path, Noting([verdict()], ["Odile smiles."]))
+    game, db, ids, _seen = table(tmp_path, Noting([verdict()], ["A cup falls."]))
+    store.set_present(db, ids.odile, visible=here)
     game.take_turn(ids.tess, {ids.tess}, "I wave.")
-    [(event, options)] = asked
-    assert event["maxLength"] == prompts.MOST_EVENT
-    assert options["attempts"] == 1 and options["deadline"] <= 10
+    [(rules, properties, options)] = asked
+    assert ("left" in properties) is here and ("left:" in rules) is here
+    assert options["attempts"] == 1 and options["deadline"] == engine.NOTES_SECONDS
+
+
+def test_a_note_without_end_is_cut_and_shows_it():
+    limit = prompts.notes_schema([])["properties"]["event"]["maxLength"]
+    event = prompts.read_notes({"event": ("Tess looks for the lamp. " * 20)[:limit]}, [])["event"]
+    assert event.endswith("…") and limit - 5 <= len(event) <= prompts.MOST_EVENT
+    assert prompts.read_notes({"event": "Odile gave Tess a key"}, [])["event"] == "Odile gave Tess a key"

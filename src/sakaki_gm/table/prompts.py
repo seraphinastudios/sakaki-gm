@@ -3052,7 +3052,10 @@ def amend(story: str, scene: Scene, outcome: dict) -> str:
 NOTE_TAKER = """You keep the notes of a D&D table. Read the latest part of the story. Answer in JSON.
 event: one short sentence with the most important thing that happened, with names, or an empty
 text if nothing worth remembering did. What stands under TRUE counts more than the story.
-left: characters who clearly went away or were left behind in this part. Usually nobody.
+"""
+# Only where the answer has room for it. Asked for what they may not write, some models
+# put it into the event, and then never end that text.
+NOTE_LEFT = """left: characters who clearly went away or were left behind in this part. Usually nobody.
 """
 
 
@@ -3105,10 +3108,10 @@ def goes_away(story: str, person: Person, scene: Scene) -> bool:
     return False
 
 
-def notes_messages(story: str, true: list[str]) -> list[dict]:
+def notes_messages(story: str, true: list[str], names: list[str]) -> list[dict]:
     lines = "\n".join(f"- {line}" for line in true)
     return [
-        {"role": "system", "content": NOTE_TAKER},
+        {"role": "system", "content": NOTE_TAKER + (NOTE_LEFT if names else "")},
         {"role": "user", "content": f"STORY\n{story}\n\nTRUE\n{lines}"},
     ]
 
@@ -3141,13 +3144,11 @@ def fight_event(outcome: dict) -> str | None:
 
 
 MOST_EVENT = 240
-# Words by which some models switch their thinking off. A few write them into their answers.
-_SWITCH = re.compile(r"(?:^|\s)/(?:no_?think|think|noformatting)\b.*", re.DOTALL)
 
 
 def notes_schema(names: list[str]) -> dict:
-    # Without a limit some models never end the text, and nothing of the answer can be used.
-    properties = {"event": {"type": "string", "maxLength": MOST_EVENT}}
+    # A text without end would be no JSON. One letter more than is kept, so that it shows "…".
+    properties = {"event": {"type": "string", "maxLength": MOST_EVENT + 1}}
     if names:
         properties["left"] = {
             "type": "array", "maxItems": len(names), "items": _choice(names),
@@ -3161,13 +3162,8 @@ def read_notes(raw: dict, names: list[str]) -> dict:
     left = raw.get("left") or []
     if not isinstance(left, list):
         raise InvalidAnswer('"left" must be a list of names.')
-    event = " ".join(_SWITCH.sub("", raw.get("event", "")).split())
-    if len(raw.get("event", "")) >= MOST_EVENT:
-        # The limit stopped it in the middle of something. What was said before that counts.
-        whole = re.match(r".*(?:[.!?…][\"'”’)]*(?=\s|$)|[。！？][」』]*)", event)
-        event = whole.group() if whole else event and (event.rpartition(" ")[0] or event) + "…"
     return {
-        "event": _cut(event, MOST_EVENT),
+        "event": _cut(" ".join(raw.get("event", "").split()), MOST_EVENT),
         "left": [name for name in names if name in left],
     }
 
