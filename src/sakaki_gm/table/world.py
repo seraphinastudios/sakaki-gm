@@ -298,6 +298,13 @@ def get(db, person_id: int, name: str) -> None:
 
 
 def _copy(db, thing: str) -> str:
+    copy = _twin(db, thing)
+    db.execute("INSERT INTO object_links (relation, from_object_id, to_object_id) SELECT relation, ?, to_object_id "
+               "FROM object_links WHERE relation='owned_by' AND from_object_id=?", (copy, thing))
+    return copy
+
+
+def _twin(db, thing: str) -> str:
     row = db.execute("SELECT * FROM objects WHERE object_id=?", (thing,)).fetchone()
     if row["object_type"] == "item":
         return create_item_instance(db, thing)

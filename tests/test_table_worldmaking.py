@@ -651,6 +651,15 @@ def test_the_first_scene_does_not_show_what_everybody_seeks():
     assert held["person"] == "Marta Finn" and held["hidden"], "she does not carry it openly"
 
 
+def test_where_somebody_missing_is_stays_in_the_truth():
+    world = made_world()[0]
+    world["people"][-1]["gone"] = "Missing when the story begins."
+    name = world["people"][-1]["name"]
+    world["story"] = {**world["story"], "where_now": f"{name} sits tied up in the cave."}
+    found = checked(world, matter("Red cap", "Long Pier", lost=True))["story"]["where_now"]
+    assert found == f"Red cap: it is at Long Pier. {name} sits tied up in the cave."
+
+
 def test_a_key_and_its_door_belong_together_and_can_be_reached():
     world = made_world()[0]
     cave = {"name": "Iron gate", "ways": ["Long Pier", "Smugglers' Cave"], "state": "locked"}
@@ -679,9 +688,10 @@ def test_a_place_has_plain_things_and_the_story_has_each_thing_once():
     found = checked(world, matter("oak table", "Sela"))
     assert not [thing for thing in found["things"] if thing["name"] == "Oak table"], "the story needs this one"
     read = worldmaking.read_things(world, places[0], {"things": [
-        {"name": name} for name in ("Longsword", "Marta Finn", "Marta's mug", "stool", "Stool", "bench")],
+        {"name": name} for name in (
+            "Longsword", "Rusty longsword", "Healing potion", "Gold coins", "Marta Finn", "Marta's mug", "stool", "Stool", "Fishing net")],
         "doors": [{"to": "Long Pier", "name": "Hatch", "state": "ajar"}, {"to": "Smugglers' Cave", "name": "Gate"}]})
-    assert [thing["name"] for thing in read["things"]] == ["Marta's mug", "stool", "bench"], "a sword needs numbers"
+    assert [thing["name"] for thing in read["things"]] == ["Marta's mug", "stool", "Fishing net"], "nothing dear by its name"
     assert read["doors"] == [{"name": "Hatch", "ways": ["Gull's Rest", "Long Pier"], "state": "closed"}], "only on a way"
     one = worldmaking._all_things([read, {"things": [], "doors": [{**read["doors"][0], "name": "Trapdoor"}]}])
     assert [door["name"] for door in one["doors"]] == ["Hatch"], "seen from both sides it is one door"

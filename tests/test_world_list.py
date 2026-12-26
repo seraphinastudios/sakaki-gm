@@ -4,10 +4,10 @@ import json
 import pytest
 from table_campaign import campaign
 
-from sakaki_gm import item_db
+from sakaki_gm import gm, item_db
 from sakaki_gm.character_db import create_character
 from sakaki_gm.object_graph_db import create_object, create_object_link
-from sakaki_gm.table import companions, gm_actions, judge, prompts, search, store, world
+from sakaki_gm.table import companions, engine, gm_actions, judge, prompts, rules, search, store, world
 
 OLD = """
     DROP TABLE table_scene;
@@ -235,3 +235,59 @@ def test_a_door_is_on_the_way_and_no_place(tmp_path):
     assert scene.doors == [{"id": scene.doors[0]["id"], "name": "Oak door", "to": "The mill", "state": "locked"}]
     assert world.doors_at(db, mill)[0]["to"] == "The inn"
     assert not search.find(db, "Oak door", whom=search.GM)
+
+
+def takes(db, ids, thing, action, told, when="always"):
+    """What the referee's words for a thing come to."""
+    scene = store.load_scene(db)
+    scene.told_here = [told]
+    tess = scene.by_id(ids.tess)
+    verdict = {"checks": [], "does": None, "dropped": [], "potion": None, "reveals": []}
+    item = prompts._read_item({"item": {"thing": thing, "change": "gets", "when": when, "check": "none"}},
+                              scene, tess, {"Tess"}, action, None, lambda _wish: True, verdict)
+    if item is None:
+        return None
+    now = world.look(db, scene.people)
+    outcome = {"item": {**item, "holder": tess.id, "to_id": None}, "ids": {}, "appears": [], "move_to": ""}
+    changes = engine.turn_changes(now, scene.people, outcome, rules.Tally(scene.people))
+    with db:
+        for change in changes:
+            world.change(db, change)
+        world.check(now, world.look(db, store.load_scene(db).people), changes)
+    return changes[0]["do"]
+
+
+@pytest.mark.parametrize("called", ["bell", "silver bell", "old silver bell"])
+def test_the_one_bell_stays_one_whatever_it_is_called(tmp_path, called):
+    db, _path, ids = campaign(tmp_path)
+    with db:
+        bell = world.add(db, {"place": "The inn"}, "Silver bell", "Old.", "quest")
+        world.add(db, {"place": "The inn"}, "Silver bell", "Another.", "quest", hidden=True)
+    assert takes(db, ids, called, "I take the bell.", "An old silver bell lies on the counter.") == "pick up"
+    assert any(held.thing == bell and held.holder == f"person {ids.tess}" for held in world.look(db, []).things), (
+        "the one in the open, not the hidden one")
+
+
+def test_what_somebody_holds_is_handed_over_and_not_doubled(tmp_path):
+    db, _path, ids = campaign(tmp_path)
+    with db:
+        world.add(db, {"person": ids.odile}, "Silver bell", "Old.", "quest", hidden=True)
+    assert takes(db, ids, "bell", "I ask for the bell.", "Odile rings the bell.", "success") == "hand"
+    assert [held.holder for held in world.look(db, []).things if held.name == "Silver bell"] == [f"person {ids.tess}"]
+
+
+def test_a_part_of_a_stack_still_belongs_to_its_owner(tmp_path):
+    db, _path, ids = campaign(tmp_path)
+    with db:
+        mugs = world.add(db, {"place": "The inn"}, "Clay mug", count=3, owner=ids.odile)
+        world.pick_up(db, ids.tess, "The inn", mugs)
+    assert db.execute("SELECT COUNT(*) FROM object_links WHERE relation='owned_by'").fetchone()[0] == 2
+
+
+def test_the_desk_does_not_take_things_for_ways(tmp_path):
+    db, _path, _ids = campaign(tmp_path)
+    inn = create_object(db, "The inn", "The inn", "location")
+    create_object_link(db, "route", inn, create_object(db, "The mill", "The mill", "location"))
+    with db:
+        world.add(db, {"place": "The inn"}, "Hidden bell", hidden=True)
+    assert "Hidden bell" not in str(gm.build_scene_pack(db, "I look around.")["routes"])
