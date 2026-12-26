@@ -10,6 +10,7 @@ import hashlib
 import json
 import re
 import sqlite3
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -132,6 +133,19 @@ def ensure_tables(db) -> None:
     );
     """)
     world.carry_over(db)
+    from sakaki_gm.table import search  # it needs this file
+
+    search.ensure(db)
+    with suppress(sqlite3.OperationalError), db:  # busy: every question does this again
+        search.refresh(db)
+
+
+def places_been(db) -> list[str]:
+    """Where the party has been so far."""
+    return [row[0] for row in db.execute(
+        "SELECT DISTINCT place FROM (SELECT json_extract(outcome, '$.at') AS place, status FROM table_turns "
+        "UNION ALL SELECT json_extract(outcome, '$.move_to'), status FROM table_turns) "
+        "WHERE status='done' AND place != ''")]
 
 
 # --- secrets -----------------------------------------------------------------
@@ -485,6 +499,9 @@ class Scene:
     searched: set[tuple[int, str]] = field(default_factory=set)
     # Round, the ids in order, and the id of whose turn it is.
     fight: dict | None = None
+    # What ``search.remember`` found for this action, for the players and for the GM.
+    hits: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
+    looked_up: dict[str, dict] = field(default_factory=dict)
 
     def by_name(self, name: str) -> Person | None:
         return next((p for p in self.people if p.name == name), None)
@@ -839,10 +856,7 @@ def load_scene(db, played=None) -> Scene:
         world_public=public_text(db, "world", "prompt"),
         recap=recap["text"] if recap else "",
         lines=public_lines(db, limit=STORY_LINES),
-        been=[row[0] for row in db.execute(
-            "SELECT DISTINCT place FROM (SELECT json_extract(outcome, '$.at') AS place, status FROM table_turns "
-            "UNION ALL SELECT json_extract(outcome, '$.move_to'), status FROM table_turns) "
-            "WHERE status='done' AND place != ''")],
+        been=places_been(db),
         places=[row["name"] for row in db.execute("SELECT name, object_type, geography_kind FROM objects")
                 if _is_place(row, "contains")],
         told_here=_told_here(db),
@@ -895,7 +909,7 @@ def _fingerprint(db) -> dict[str, str]:
             "SELECT name FROM sqlite_master WHERE type='table' "
             "AND name NOT LIKE 'sqlite_%' ORDER BY name"
         ).fetchall()
-        if row[0] not in _NOT_COMPARED
+        if row[0] not in _NOT_COMPARED and not row[0].startswith("table_search")  # made from the others
     ]
     result = {}
     for name in names:

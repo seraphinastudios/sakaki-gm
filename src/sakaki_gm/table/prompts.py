@@ -213,6 +213,37 @@ def _recap(scene: Scene, limit: int) -> str:
     return _cut(scene.recap, limit) + (f" [In truth alive: {', '.join(alive)}.]" if alive else "")
 
 
+LOOKED_UP = """
+LOOKED UP is what the table's records say about words of the action. "earlier" is long ago: it tells
+what was, and everything else you read here says what is. "player_wrote" is only what a player
+wanted. Nobody and nothing comes into the scene because it is named there, and somebody of the same
+name in the scene may be somebody else.
+"""
+
+
+def _looked_up(scene: Scene, whom: str) -> str:
+    """What ``search.remember`` found for the players or for the GM, short and put right."""
+    found = scene.looked_up.get(whom) or {}
+    records = _limited([{key: _cut(value, 300) if isinstance(value, str) else value for key, value in entry.items()}
+                        for entry in found.get("records", ())], 500)
+    earlier = []
+    for event in found.get("earlier", ()):
+        alive = [p.name for p in told_dead(event["told"], scene)]
+        earlier.append({
+            **{name: _cut(event[key], 200) for key, name in (("place", "place"), ("action", "player_wrote"), ("truth", "truth"))
+               if event.get(key)},
+            "told": _cut(event["part"], 450),
+            **({"in_truth_alive": alive} if alive else {})})
+    found = {"records": records, "earlier": _limited(earlier, 600)}
+    return _dump({key: value for key, value in found.items() if value}) if records or found["earlier"] else ""
+
+
+def _hits_first(scene: Scene, whom: str, kind: str, entries: list, ref=lambda entry: entry["id"]) -> list:
+    """The same entries, and first those that the search found, the best one first."""
+    order = {found: n for n, (of, found) in enumerate(scene.hits.get(whom, ())) if of == kind}
+    return sorted(entries, key=lambda entry: order.get(str(ref(entry)), len(order)))
+
+
 def _gm_notes(person: Person) -> str:
     """What the sheet says besides numbers. It may hold the GM's plans."""
     found = []
@@ -373,6 +404,9 @@ def referee_messages(scene: Scene, actor: Person, controls: set[str], action: st
     named = set(_words(action))
     asking = not scene.fight and any(map(_unplayed, scene.people))
     system = REFEREE + (ASKING if asking else "") + (CAPTIVES if _captives(scene) else "")
+    looked_up = _looked_up(scene, "gm")
+    system += LOOKED_UP if looked_up else ""
+    looked_up = looked_up and f"LOOKED UP\n{looked_up}\n\n"
     tally = Tally(scene.people)
     party = [
         {
@@ -400,7 +434,7 @@ def referee_messages(scene: Scene, actor: Person, controls: set[str], action: st
         }
         # Whoever the action names comes first, then those who are here.
         for person in sorted(
-            scene.people,
+            _hits_first(scene, "gm", "person", scene.people, lambda p: p.id),
             key=lambda p: (not named.intersection(_words(p.name)), not p.visible, not p.here),
         )
         if not person.party
@@ -421,7 +455,7 @@ def referee_messages(scene: Scene, actor: Person, controls: set[str], action: st
         "already_known": _limited(scene.known, 500),
         "quests": _limited([
             {"name": q["name"], "status": q["status"], "gm_notes": _cut(q["description"], 300)}
-            for q in scene.quests
+            for q in _hits_first(scene, "gm", "quest", scene.quests)
         ], 600),
         "world_gm_notes": _cut(scene.world, 1000),
         "earlier": _recap(scene, 1500),
@@ -429,7 +463,7 @@ def referee_messages(scene: Scene, actor: Person, controls: set[str], action: st
 
     def build(lines: list[dict]) -> str:
         return (
-            f"SITUATION\n{_dump(background)}\n\n"
+            f"SITUATION\n{_dump(background)}\n\n{looked_up}"
             f"STORY SO FAR\n{_story_so_far(lines)}\n\n"
             f"ACTION BY {actor.name}\n{action}"
         )
@@ -437,7 +471,7 @@ def referee_messages(scene: Scene, actor: Person, controls: set[str], action: st
     # The notes are the first thing to go when the prompt is too long.
     room = PROMPT_TOKENS - estimate_tokens(system + build(scene.lines))
     notes = []
-    for note in scene.notes:
+    for note in _hits_first(scene, "gm", "note", scene.notes):
         entry = {"title": note["title"], "text": _cut(note["content"], 1200)}
         room -= estimate_tokens(_dump(entry))
         if room < 0:
@@ -2275,11 +2309,11 @@ def _public_scene(scene: Scene, actor: Person, outcome: dict, place: dict | None
         "the_party_already_knows": _limited(scene.known, 500),
         "quests": _limited([
             {"name": q["name"], "known": _cut(q["public"], 400)}
-            for q in scene.quests if q["public"]
+            for q in _hits_first(scene, "players", "quest", scene.quests) if q["public"]
         ], 600),
         "handouts": _limited([
             {"title": n["title"], "text": _cut(n["public"], 600)}
-            for n in scene.notes if n["public"]
+            for n in _hits_first(scene, "players", "note", scene.notes) if n["public"]
         ], 1000),
     }
 
@@ -2646,6 +2680,9 @@ def story_messages(
     system = STORYTELLER
     if scene.world_public:
         system += "\nTHE WORLD\n" + _cut(scene.world_public, 3000)
+    looked_up = _looked_up(scene, "players")
+    system += LOOKED_UP if looked_up else ""
+    looked_up = looked_up and f"LOOKED UP\n{looked_up}\n\n"
     background = _dump(_public_scene(scene, actor, outcome, place))
     acts = action or any(roll["character"] == actor.name for roll in outcome["rolls"])
     silent = "(what they do is told below)" if acts else "(hesitates and does nothing)"
@@ -2659,7 +2696,7 @@ def story_messages(
     def build(lines: list[dict]) -> str:
         recap = f"EARLIER\n{_recap(scene, 2500)}\n\n" if scene.recap else ""
         return (
-            f"SCENE\n{background}\n\n{recap}"
+            f"SCENE\n{background}\n\n{looked_up}{recap}"
             f"STORY SO FAR\n{_story_so_far(lines)}\n\n"
             f"ACTION BY {actor.name}\n{wish or silent}\n\n"
             f"WHAT HAPPENED\n{happened}\n\nWHEN THIS PART ENDS\n{ends}{worn}\n\n"

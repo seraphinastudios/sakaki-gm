@@ -1,6 +1,6 @@
 # One list of the whole world (design for the next update)
 
-Status: approved on 2026-12-25 and being built, see [the order](#pull-requests-in-order). Numbers 1 and 2 are done. It builds on the
+Status: approved on 2026-12-25 and being built, see [the order](#pull-requests-in-order). Numbers 1 to 3 are done. It builds on the
 [turn engine](turn-engine.md), [items and copies](item-instances.md) and the [web table](web-table.md). Names and numbers of the
 program as it is now are those of `eb0ebed`. Times and sizes marked "target" are aims that nobody has measured yet.
 
@@ -359,12 +359,19 @@ Each row says who may see it, and that is part of the query itself. The function
 
 ### What a turn gets
 
-1. The words of the action, the names of what is in view, and what the last story was about are looked up.
-2. From each hit code goes one step along the links of the list: who holds it, whose it is, where it is, which secret is about it.
-   This also helps where words don't, for example when a player writes in another language than the campaign.
+1. The words of the action are looked up. If they find nothing, as in "What is it?", the last story is looked up instead.
+2. For each hit code reads what the list says now: who holds a thing or where it lies, what a place or a person is known for. Which secret is about it comes
+   with number 6, when secrets have links.
 3. The best few go into the prompt, each with what the list says now: at most 6 entries and 3 past events, those marked "earlier".
 
-What is in view and in the heroes' hands is on the numbered list anyway. The search only orders it and adds what is not here.
+What is in view and in the heroes' hands is before everybody's eyes anyway. The search adds what is not here, and it puts the quests, handouts and notes that fit
+first, because only the first ones have room. Today's referee gets it as the Game Master knows it, since it knows all secrets already; the storyteller gets what everybody knows.
+
+What counts as known to everybody is meant strictly: the stories and actions that everybody read, the facts that came out, and quests and handouts with a public text.
+Of people, places and things that are not here, players find what the stories told. The public text of somebody who is away may be written for the next meeting already.
+A past event comes with the part of its story that the words are about. The check of the new story knows it too, and an old story told again word for word is noticed.
+
+Limits: Chinese and Japanese names are found only as they stand between two signs or spaces, not as a part of a longer run, and of a long story in them the part that is shown may miss the words.
 
 ### After every turn
 
@@ -375,7 +382,7 @@ the two are saved together or not at all. There is one way in for everybody, and
 |---|---|
 | a turn is saved, told again or corrected late | `refresh` in the same transaction |
 | undo | the index lies in the file that comes back |
-| the Game Master edits, or the desk writes to the file | the search notices that the file has changed and refreshes before it answers |
+| the Game Master edits, or the desk writes to the file | `refresh` runs before every answer |
 | a new campaign, or another one is opened | `refresh` when it is opened |
 | an old campaign | built after it was carried over |
 
