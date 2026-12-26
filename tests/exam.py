@@ -287,6 +287,8 @@ class Models:
             raise NoAnswer(str(trouble))
         if "strikes" in asked:
             return Answer(read(self.view(self.said.get("judge", {}))), "fake", "there")
+        if "how" in asked:
+            return Answer(read({"verb": "", "how": self.said.get("afar", "only about them")}), "fake", "there")
         if "sentences" in asked:
             return Answer(read({"sentences": {}}), "fake", "there")
         if "event" in asked and "notes" in self.said:

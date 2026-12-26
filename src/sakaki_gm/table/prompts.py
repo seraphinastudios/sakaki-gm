@@ -1927,21 +1927,24 @@ def uses_what_is_gone(scene: Scene, actor: Person, controls: set[str], action: s
     return None
 
 
-def addressed_from_afar(scene: Scene, action: str) -> Person | None:
-    """Whom the action addresses although the list has them at another place. Only somebody the
-    players have met, and nobody who hides, here or there: that is not for the players to learn."""
-    if not scene.location or _addressed([p for p in scene.people if p.party or p.here], action):
-        return None
-    here = set(_words(scene.location))
+def elsewhere(scene: Scene, place: str) -> list[Person]:
+    """Whom the players have met and who is at another place than this one, by the name they are known
+    by. Nobody who hides, here or there: that is not for the players to learn."""
+    here, found = set(_words(place)), []
     for person in scene.people:
         there = set(_words(person.place))
-        if (person.known_as and there and not (person.party or person.here or person.lurks)
+        if (here and person.known_as and there and not (person.party or person.here or person.lurks)
                 # Not another corner of the same place.
-                and not (there <= here or here <= there or same_area(person.place, scene.location)
-                         or same_area(scene.location, person.place))
-                and _addressed([replace(person, name=person.known_as)], action)):
-            return person
-    return None
+                and not (there <= here or here <= there or same_area(person.place, place) or same_area(place, person.place))):
+            found.append(replace(person, name=person.known_as))
+    return found
+
+
+def addressed_from_afar(scene: Scene, action: str) -> Person | None:
+    """Somebody at another place whom the action may address. Whether it does, a model says."""
+    if _addressed([p for p in scene.people if p.party or p.here], action):
+        return None
+    return next(iter(_addressed(elsewhere(scene, scene.location), action)), None)
 
 
 def _really_missing(thing: str, actor: Person) -> None:
@@ -2278,7 +2281,8 @@ WHEN THIS PART ENDS is true at the last sentence: who stands, who lies there, wh
 Do not speak, decide or act for the players' characters beyond their player's action.
 Keep the names and facts of the story so far. Invent small details of manner and
 surroundings, but no secrets, answers or important characters. If someone is asked something
-and WHAT HAPPENED holds no answer, they do not know or will not say. If a search finds nothing
+and WHAT HAPPENED holds no answer, they do not know or will not say. Whoever is "not_here" is at
+another place: nobody sees, hears or touches them now. If a search finds nothing
 there, nothing is found.
 Nobody joins the party, leaves it or promises to unless WHAT HAPPENED says so.
 A companion "played_by" "the Game Master" may say or do something small when it fits.
@@ -2308,7 +2312,7 @@ def _others_of_the_party(party: list[Person], briefly) -> list[dict]:
 UNDESCRIBED = "Nobody knows yet what they are or look like. Say nothing about it."
 
 
-def _public_scene(scene: Scene, actor: Person, outcome: dict, place: dict | None) -> dict:
+def _public_scene(scene: Scene, actor: Person, outcome: dict, place: dict | None, action: str = "") -> dict:
     moved = bool(outcome["move_to"])
 
     tally = replay(scene, outcome)
@@ -2334,6 +2338,7 @@ def _public_scene(scene: Scene, actor: Person, outcome: dict, place: dict | None
              or person.id in appeared)
     ]
     others = [person for person in scene.people if travels(person) and person is not actor]
+    spoken_of = set(_words(" ".join([action, *(line["message"] for line in scene.lines[-4:])])))
     return {
         "acting_character": {
             **{key: value for key, value in _sheet(actor, data=actor.open_data).items()
@@ -2354,6 +2359,9 @@ def _public_scene(scene: Scene, actor: Person, outcome: dict, place: dict | None
             # Exits of the new place are not loaded yet when the party moves.
             "exits": [] if moved else _limited(scene.exits, 200),
         },
+        # Only whom somebody just spoke of: small models take every name for an invitation.
+        **({"not_here": _limited(gone, 100)} if (gone := [
+            p.known_as for p in elsewhere(scene, outcome["move_to"] or scene.location) if _called(p, spoken_of)]) else {}),
         "the_party_already_knows": _limited(scene.known, 500),
         "quests": _limited([
             {"name": q["name"], "known": _cut(q["public"], 400)}
@@ -2731,7 +2739,7 @@ def story_messages(
     looked_up = _looked_up(scene, "players")
     system += LOOKED_UP if looked_up else ""
     looked_up = looked_up and f"LOOKED UP\n{looked_up}\n\n"
-    background = _dump(_public_scene(scene, actor, outcome, place))
+    background = _dump(_public_scene(scene, actor, outcome, place, action))
     acts = action or any(roll["character"] == actor.name for roll in outcome["rolls"])
     silent = "(what they do is told below)" if acts else "(hesitates and does nothing)"
     happened = "\n".join(f"- {line}" for line in what_happened(outcome, facts))
