@@ -549,6 +549,8 @@ def _free_place(db, name: str) -> None:
     if db.execute(
         f"SELECT 1 FROM objects WHERE trim(name)=? COLLATE NOCASE AND object_type NOT IN ({_MARKS})",
         (name, *store.NOT_PLACES)
+    ).fetchone() or (known := world.place_id(db, name)) and db.execute(
+        "SELECT 1 FROM objects WHERE object_id=? AND object_type != ?", (known, world.SPOT)
     ).fetchone():
         raise Refused("This name is taken. Call the place differently.")
 

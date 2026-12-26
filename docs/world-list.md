@@ -434,7 +434,7 @@ every turn `world.check` runs. The story is a fixed sentence.
 - A failure prints its seed and the last moves, and one command plays it again.
 - After every turn the index of the search is compared with one built anew from the list, also after undo and after edits.
 - Each made-up campaign has secrets with a word that stands nowhere else. No search for players or the storyteller may ever bring it up.
-- **The check is tested too**: ten built-in faults, such as a lost bell, a doubled rope or a person at two places, must each be caught.
+- **The check is tested too**: eleven built-in faults, such as a lost bell, a doubled rope or a person at two places, must each be caught.
 
 ### The small run with the real AI before a release
 
@@ -515,6 +515,9 @@ Each one leaves a game that can be played.
 Number 2 leaves three things of its chapters to later numbers, where they are used first: who can tell a secret and what it is about, healing in the entry of a potion, and the page
 that tells the Game Master which things had two holders (until then `metadata` keeps their names). Of the check, rules 1 to 3, 5 and 6 hold for all
 that a turn writes down; what a new thing may be, and who may act, comes with the moves.
+The check compares the campaign with what the turn wrote down. It can't know whether the right changes were written down, and it doesn't look at who
+is hostile, at conditions, or at what somebody wears. Tests of their own cover those. When a hero gets a thing that somebody in view holds, the turn keeps
+whose it was; the story and the Game Master's page name the owner once the moves do.
 
 If number 6 misses its numbers, the game stays with the old referee, on top of the list and the check from number 2. The worst faults are cured by then.
 

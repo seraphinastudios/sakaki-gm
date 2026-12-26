@@ -147,6 +147,21 @@ def test_other_words_hand_nothing_over(tmp_path, action):
     assert names(db, ids.tess) == ["Dagger"]
 
 
+@pytest.mark.parametrize("action", [
+    "I give Odile a dagger thrust.", "I give Odile my dagger between the ribs.",
+    "I give Odile one last chance before I draw my dagger."])
+def test_a_threat_is_no_gift(tmp_path, action):
+    _done, db, ids, _script = one(tmp_path, action, verdict())
+    assert names(db, ids.tess) == ["Dagger"]
+
+
+@pytest.mark.parametrize("action", ["I give Odile my dagger.", "I hand my dagger to Odile before we leave.",
+                                    "I give Odile the dagger back."])
+def test_a_gift_to_somebody_of_the_story_is_theirs(tmp_path, action):
+    _done, db, ids, _script = one(tmp_path, action, verdict())
+    assert names(db, ids.tess) == [] and "Dagger" in names(db, ids.odile)
+
+
 # --- blows ------------------------------------------------------------------------------
 
 

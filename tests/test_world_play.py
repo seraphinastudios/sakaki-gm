@@ -62,6 +62,18 @@ def table(tmp_path, seed):
             thing = item_db.create_item_instance(db, kind)
             world._link(db, item_db.get_character_inventory_container(db, who), thing, many)
         world.get(db, ids.odile, "silver bell")
+    # What the desk allows, too: things with a name of their own, a catalog that says something
+    # else by now, two places with one name, and a party that is nowhere yet.
+    arrows = next(i for i in store.load_scene(db).by_id(ids.bram).items if i["name"] == "Arrows")
+    item_db.update_item_instance(db, arrows["id"], name="Elven arrows")
+    with db:
+        db.execute("UPDATE objects SET name='Honey loaf' WHERE name='Loaf' AND object_type='item'")
+    lamp = item_db.create_item(db, "Lamp", commit=False)
+    twin = create_object(db, "twin", "the  mill", "location")
+    with db:
+        world._link(db, twin, item_db.create_item_instance(db, lamp), 3)
+        if seed % 3 == 0:
+            db.execute("UPDATE world SET value='' WHERE key='location'")
     rng = random.Random(seed)
     game = engine.TurnEngine(db, path, Told(rng), rng=rng)
     game.real, game.snapshots = game.snapshots, NoCopies()
@@ -84,7 +96,7 @@ def any_verdict(scene, actor, rng) -> dict:
                              "who": owner.name, "id": thing["id"], "to": to and to.name,
                              "amount": rng.randint(1, many + 1), "had": many}
     elif kind == "get":
-        name = rng.choice(("silver bell", "Loaf", "Dagger", "old boot", "GOLD PIECES"))
+        name = rng.choice(("silver bell", "Honey loaf", "Lamp", "Dagger", "old boot", "GOLD PIECES"))
         found["item"] = {**whether, "change": "gets", "name": name, "who": actor.name, "id": None, "to": None}
     elif kind == "party" and (seen or party):
         person = rng.choice([p for p in [*seen, *party] if p.companion or not p.party] or [None])
@@ -123,9 +135,11 @@ def refresh(db, scene, rng) -> None:
 def everything(db) -> dict[str, int]:
     """How many there are of each thing, whoever holds it. Counted apart from ``world.look``."""
     return {row[0]: row[1] for row in db.execute(
-        "SELECT lower(o.name), sum(coalesce(json_extract(l.properties, '$.quantity'), 1)) FROM object_links l "
-        "JOIN objects o ON o.object_id = l.to_object_id WHERE l.relation='contains' AND o.object_type='item_instance' "
-        "GROUP BY lower(o.name)")}
+        "SELECT lower(coalesce(json_extract(o.properties, '$.name'), k.name, o.name)), sum(coalesce(json_extract(l.properties, '$.quantity'), 1)) FROM object_links l "
+        "JOIN objects o ON o.object_id = l.to_object_id "
+        "LEFT JOIN object_links i ON i.relation='instance_of' AND i.from_object_id = o.object_id "
+        "LEFT JOIN objects k ON k.object_id = i.to_object_id "
+        "WHERE l.relation='contains' AND o.object_type='item_instance' GROUP BY 1")}
 
 
 @pytest.mark.parametrize("seed", range(SEED, SEED + GAMES))

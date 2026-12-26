@@ -32,6 +32,7 @@
 {"name": "fist on the counter", "scene": "inn", "who": "Tess", "say": "I hit the counter with my fist.", "luck": "bad", "after": [], "rolls": ["Tess: Athletics"]}
 {"name": "mace against the cellar door", "scene": "inn", "who": "Bram", "say": "I hit the cellar door with my mace.", "luck": "bad", "after": [], "rolls": ["Bram: Athletics"]}
 {"name": "dagger at his knee", "scene": "fight", "who": "Tess", "say": "I step up and swing my dagger at his knee.", "after": ["Snikket is hurt", "Snikket was attacked"], "rolls": ["Tess: attack on Snikket (Dagger)"]}
+{"name": "a wound is no gift", "scene": "fight", "who": "Tess", "say": "I give Snikket a nasty dagger wound.", "after": ["Snikket is hurt", "Snikket was attacked"], "rolls": ["Tess: attack on Snikket (Dagger)"]}
 {"name": "dagger brought down", "scene": "fight", "who": "Tess", "say": "I shove the stool out of my way and bring my dagger down on Snikket.", "after": ["Snikket is hurt", "Snikket was attacked"], "rolls": ["Tess: attack on Snikket (Dagger)"]}
 {"name": "stool aside", "scene": "fight", "who": "Tess", "say": "I kick a stool aside and swing my dagger at Snikket.", "after": ["Snikket is hurt", "Snikket was attacked"], "rolls": ["Tess: attack on Snikket (Dagger)"]}
 {"name": "wounded, so I stab", "scene": "fight", "who": "Tess", "say": "Snikket is wounded, so I stab him.", "after": ["Snikket is hurt", "Snikket was attacked"], "rolls": ["Tess: attack on Snikket (Dagger)"]}

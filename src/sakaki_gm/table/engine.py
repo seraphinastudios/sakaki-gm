@@ -83,7 +83,7 @@ def _still_there(now: world.List, item: dict) -> bool:
 
 def turn_changes(now: world.List, people: list, outcome: dict, tally: rules.Tally, left=()) -> list[dict]:
     """What a settled turn changes on the list, in order, written down before anything is changed."""
-    changes, by_id, place = [], {p.id: p for p in people}, now.party
+    changes, by_id, place = [], {p.id: p for p in people}, now.place
     change = outcome.get("party_change") or {}
     joins = change.get("id") if change.get("change") == "joins" else None
     for person_id, person in by_id.items():
@@ -690,7 +690,7 @@ class TurnEngine:
             for roll in outcome["rolls"]:
                 target = scene.by_id(ids.get(roll["target"]))
                 hostile = rules.hostile_act(roll["kind"], roll.get("inflicts", ""), target)
-                if hostile and not roll["reaction"]:
+                if hostile and not roll["reaction"] and not (target and target.party):
                     store.put_attacked(db, ids[roll["target"]])
             for fact in outcome["facts"]:
                 db.execute(

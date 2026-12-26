@@ -39,6 +39,8 @@ _PARTY_WORDS = PLAYERISH_ROLE_TOKENS | ALLYISH_ROLE_TOKENS | {"character", "main
 SPOT = "spot"
 # Things that can share a word with a place's name without being the place.
 NOT_PLACES = ("character", "container", "item", "item_instance", SPOT)
+# What holds a thing without being the place where it is.
+_NO_HOLDERS = ("item", "item_instance", "container")
 # Where the party is while no text says it.
 NOWHERE = "place:nowhere"
 # Marks a thing that somebody came by in the story.
@@ -94,6 +96,14 @@ def place_id(db, name: str, make: bool = False) -> str | None:
     return _new_object(db, f"place:{uuid.uuid4().hex}", " ".join(name.split()), SPOT)
 
 
+def _all_places(db, name: str) -> list[str]:
+    """Every entry with this name. The desk lets two places be called the same."""
+    if not _same(name):
+        return [NOWHERE]
+    return [row["object_id"] for row in db.execute("SELECT object_id, name, object_type FROM objects ORDER BY object_id")
+            if _same(row["name"]) == _same(name) and row["object_id"] != NOWHERE and row["object_type"] not in _NO_HOLDERS]
+
+
 def party_place(db, make: bool = False) -> str | None:
     text = world_value(db, "location", "")
     return place_id(db, text if isinstance(text, str) else "", make)
@@ -137,7 +147,9 @@ def spots(db) -> dict[int, Spot]:
             "JOIN characters c ON c.object_id = l.from_object_id "
             "JOIN objects o ON o.object_id = l.to_object_id "
             "WHERE l.relation='located_at' ORDER BY l.id"):
-        said = _read(row["properties"])
+        said, before = _read(row["properties"]), found.get(row["id"])
+        if "hidden" not in said and before and before.place == row["object_id"]:
+            continue  # the desk says once more what the list knows better
         # The desk writes a link without these. Who stands before the party's eyes is then
         # not known, and nobody comes into view by mistake.
         found[row["id"]] = Spot(row["object_id"], "" if row["object_id"] == NOWHERE else row["name"],
@@ -254,7 +266,7 @@ def hand(db, person_id: int, thing: str, to: dict, amount: int = 1) -> int:
 
 def pick_up(db, person_id: int, place: str, thing: str) -> int:
     """One of a thing that lies at a place, by the place's name."""
-    link = _held(db, place_id(db, place) or "", thing)
+    link = next(filter(None, (_held(db, at, thing) for at in _all_places(db, place))), None)
     if link is None:
         return 0
     properties = _read(link["properties"])
@@ -283,7 +295,10 @@ def _copy(db, thing: str) -> str:
     if row["object_type"] == "item":
         return create_item_instance(db, thing)
     if of := archetype_id_for_instance(db, thing):
-        return create_item_instance(db, of, overrides=_read(row["properties"]))
+        copy = create_item_instance(db, of, overrides=_read(row["properties"]))
+        # Its catalog entry may have another name by now.
+        db.execute("UPDATE objects SET name=?, description=? WHERE object_id=?", (row["name"], row["description"], copy))
+        return copy
     copy = f"{ITEM_INSTANCE_PREFIX}{uuid.uuid4().hex}"
     db.execute("INSERT INTO objects (object_id, name, object_type, geography_kind, description, properties) "
                "VALUES (?, ?, ?, ?, ?, ?)", (copy, row["name"], row["object_type"], row["geography_kind"],
@@ -358,7 +373,9 @@ class Held:
 
 @dataclass
 class List:
+    # The place of the party, as it is compared and as it is written.
     party: str
+    place: str = ""
     people: dict[int, Someone] = field(default_factory=dict)
     things: list[Held] = field(default_factory=list)
     # What has two holders. A turn may not add to these.
@@ -387,7 +404,9 @@ class List:
 
 def look(db, people) -> List:
     """The list as it is now. ``people`` are those of the scene, who know their hit points."""
-    now = List(_same(world_value(db, "location", "")))
+    location = world_value(db, "location", "")
+    place = " ".join(location.split()) if isinstance(location, str) else ""
+    now = List(_same(place), place)
     at = spots(db)
     for person in people:
         spot = None if person.party else at.get(person.id)
@@ -395,7 +414,9 @@ def look(db, people) -> List:
             person.sheet_name, person.party, person.hp, spot and _same(spot.name),
             bool(spot and spot.hidden), bool(spot and spot.away))
     owners = {row["object_id"]: f"person {row['id']}" for row in db.execute("SELECT id, object_id FROM characters")}
-    objects = {row["object_id"]: row for row in db.execute("SELECT object_id, name, object_type FROM objects")}
+    objects = {row["object_id"]: row for row in db.execute(
+        "SELECT object_id, name, object_type, properties FROM objects")}
+    kinds = dict(db.execute("SELECT from_object_id, to_object_id FROM object_links WHERE relation='instance_of'").fetchall())
     links = db.execute("SELECT from_object_id, to_object_id, properties FROM object_links "
                        "WHERE relation='contains' ORDER BY id").fetchall()
     bags = {link["to_object_id"]: owners[link["from_object_id"]] for link in links
@@ -403,15 +424,18 @@ def look(db, people) -> List:
     holders = Counter()
     for link in links:
         thing, holder = objects.get(link["to_object_id"]), link["from_object_id"]
-        if thing is None or thing["object_id"] in bags or thing["object_type"] not in ("item", "item_instance", "container"):
+        if thing is None or thing["object_id"] in bags or thing["object_type"] not in _NO_HOLDERS:
             continue
         if thing["object_type"] != "item":  # a kind of thing may be in many bags of an old campaign
             holders[thing["object_id"]] += 1
         above = objects.get(holder)
-        named = above is not None and above["object_type"] not in ("item", "item_instance", "container")
+        named = above is not None and above["object_type"] not in _NO_HOLDERS
+        # What the sheet shows: its own name, or else that of its kind.
+        name = _read(thing["properties"]).get("name") or objects.get(kinds.get(thing["object_id"]), thing)["name"]
+        at = "" if holder == NOWHERE else above["name"] if named else ""
         now.things.append(Held(
-            thing["object_id"], thing["name"],
-            bags.get(holder) or owners.get(holder) or (f"at {_same(above['name'])}" if named else holder),
+            thing["object_id"], str(name),
+            bags.get(holder) or owners.get(holder) or (f"at {_same(at)}" if named else holder),
             _count(_read(link["properties"]))))
     now.doubled = {thing for thing, many in holders.items() if many > 1}
     return now
@@ -486,7 +510,10 @@ def expected(before: List, changes: list[dict]) -> List:
 
 
 def check(before: List, after: List, changes: list[dict]) -> None:
-    """Before plus the written changes is exactly after, or ``Broken``."""
+    """Before plus the written changes is exactly after, or ``Broken``.
+
+    Whether the right changes were written down it cannot know, and who is hostile, conditions
+    and what is worn are not on the list."""
     want, wrong = expected(before, changes), []
     if after.party != want.party:
         wrong.append(f'The party is at "{after.party}" and not at "{want.party}".')
@@ -532,8 +559,14 @@ def carry_over(db) -> None:
         create_campaign_backup(db, path)
     with db:
         db.execute("BEGIN IMMEDIATE")
-        here = party_place(db)
-        recorded = spots(db)
+        if db.execute("SELECT 1 FROM metadata WHERE key=?", (CARRIED_OVER,)).fetchone():
+            return  # somebody else opened it at the same moment
+        # The desk may know several places of somebody. The table showed the first by name.
+        recorded = {}
+        for row in db.execute(
+                "SELECT c.id, o.object_id FROM object_links l JOIN characters c ON c.object_id = l.from_object_id "
+                "JOIN objects o ON o.object_id = l.to_object_id WHERE l.relation='located_at' ORDER BY o.name, l.id"):
+            recorded.setdefault(row["id"], row["object_id"])
         present, homes = {}, {}
         if old:
             present = dict(db.execute("SELECT character_id, visible FROM table_scene").fetchall())
@@ -541,18 +574,18 @@ def carry_over(db) -> None:
             homes = {row[0]: (row[1], row[2]) for row in db.execute(
                 "SELECT character_id, place, hidden FROM table_homes")}
         party = party_ids(db)
+        here = party_place(db, make=bool(present or homes))
         for (person_id,) in db.execute("SELECT id FROM characters ORDER BY id").fetchall():
             if person_id in party:
                 continue
             if person_id in present:
-                here = here or party_place(db, make=True)
                 put(db, person_id, here, hidden=not present[person_id])
             elif person_id in homes:
                 place, hidden = homes[person_id]
                 at = place_id(db, place, make=True) if place else None
                 put(db, person_id, at, hidden=bool(hidden), away=at == here)
-            elif spot := recorded.get(person_id):
-                put(db, person_id, spot.place, away=spot.place == here)
+            elif place := recorded.get(person_id):
+                put(db, person_id, place, away=place == here)
         if old:
             attacked = db.execute("SELECT character_id FROM table_scene WHERE attacked").fetchall()
             db.execute("DROP TABLE IF EXISTS table_homes")

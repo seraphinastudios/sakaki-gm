@@ -45,6 +45,7 @@ def dismiss(db, person: Person) -> None:
                      (person.id,)).fetchone()
     role = row["old_role"] if row else "npc"
     _put_role(db, person.id, role)
+    db.execute("DELETE FROM table_scene WHERE character_id=?", (person.id,))  # blows they took for the party
     db.execute("DELETE FROM table_companions WHERE character_id=?", (person.id,))
     store.put_on_scene(db, person.id, True)
     store.keep_label(db, person.id, person.name)
