@@ -172,8 +172,8 @@ class TurnEngine:
         self.later = None
         # Whether the judges pick moves over the list, or the referee of before decides.
         self.by_list = False
-        # The buttons that wait for a player: who, the action, and what each of them does.
-        self._choices: tuple[int, str, list] | None = None
+        # The buttons that wait for a player: who, the action, what each of them does, and which hero does it.
+        self._choices: tuple[int, str, list, int] | None = None
         self._check: Question | None = None
         self.emit = emit
         self.rng = rng or random.SystemRandom()
@@ -226,7 +226,8 @@ class TurnEngine:
                     else rules.lie_still(scene, actor, self.rng)
                 )
             elif self.by_list:
-                verdict = self._by_list(scene, actor, action, choice)
+                actor, verdict = self._by_list(scene, actor, set(controls), action, choice)
+                actor_id = actor.id
                 outcome = moves.play(self.db, scene, actor, verdict["moves"], self.rng, combat.carry_on,
                                      companions.plan(scene, self.teller))
                 outcome["does"] = verdict["does"]
@@ -246,24 +247,26 @@ class TurnEngine:
             turn_id = self._store_pending(actor_id, action, verdict, outcome)
             return self._finish(turn_id)
 
-    def _by_list(self, scene, actor, action: str, choice: int | None) -> dict:
-        """The moves of an action, from two judges or from the button that the player took."""
+    def _by_list(self, scene, actor, controls: set[int], action: str, choice: int | None) -> tuple:
+        """Who acts and their moves, from two judges or from the button that the player took."""
         search.remember(self.db, scene, action)
-        decider = deciding.Decider(self.db, scene, actor, action, self.teller, self.asks_twice)
+        decider = deciding.Decider(self.db, scene, actor, action, self.teller, self.asks_twice, controls)
         waiting, self._choices = self._choices, None
         if choice is not None:
             if waiting is None or waiting[:2] != (actor.id, action) or not 0 <= choice < len(waiting[2]):
                 raise TurnRefused("Things have changed since. Please say it again.")
-            found = waiting[2][choice][1]
+            found, who = waiting[2][choice][1], scene.by_id(waiting[3])
+            if who not in (None, actor):
+                decider = deciding.Decider(self.db, scene, who, action, self.teller, self.asks_twice)
         else:
             who = prompts.addressed_from_afar(scene, action) if self.asks_twice else None
             afar = decider.ask(judge.afar_question(actor, who, action)) if who else None
             try:
                 found = decider.decide(afar, who.known_as if who else "")
             except deciding.Ask as ask:
-                self._choices = actor.id, action, ask.options
+                self._choices = actor.id, action, ask.options, decider.actor.id
                 raise
-        return {**prompts.no_verdict(""), "moves": decider.finish(found), "does": questions.without_claims(found, action)}
+        return decider.actor, {**prompts.no_verdict(""), "moves": decider.finish(found), "does": questions.without_claims(found, action)}
 
     def _as_if_here(self, actor, who, action: str) -> bool:
         """Whether the action talks to somebody who is at another place. A short question, asked

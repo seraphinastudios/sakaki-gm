@@ -156,13 +156,18 @@ def offered(scene: Scene, listed: Sheet) -> list[str]:
     return [move for move in _MEANS if not gone.get(move)]
 
 
-def which(scene: Scene, listed: Sheet, action: str) -> tuple:
-    """Judge A: the messages, the schema and what reads the answer into moves."""
+def which(scene: Scene, listed: Sheet, action: str, heroes=()) -> tuple:
+    """Judge A: the messages, the schema and what reads the answer into moves. ``heroes`` are the
+    ids of those that this player acts for, when they are several."""
     offer, name = offered(scene, listed), listed.actor.name
+    own = [n for n, line in enumerate(listed.lines, 1) if line.ref in heroes] if len(heroes) > 1 else []
     each = prompts._object({
-        "at": {"type": "integer"}, "do": prompts._choice(offer), "it": listed.numbers(), "number": {"type": "string"},
+        "at": {"type": "integer"}, **({"by": {"type": "integer", "enum": own}} if own else {}), "do": prompts._choice(offer), "it": listed.numbers(), "number": {"type": "string"},
         "to": listed.numbers(), "using": listed.numbers(), "words": {"type": "string"}})
     text = _WHICH.replace("{moves}", "\n".join(f"{move}: {_MEANS[move]}" for move in offer)).replace("NAME", name)
+    if own:
+        text += (f'\n"by": who does it. This player also plays others than {name}, so "Cole hits the guard" is done by Cole. '
+                 f'Asking or telling one of them something is done by {name}.')
     return ([{"role": "system", "content": text}, {"role": "user", "content": _user(scene, listed, action, "PARTS")}],
             prompts._object({"moves": {"type": "array", "items": each, "minItems": 1, "maxItems": moves.MOST}}),
             lambda raw: read_moves(raw, listed, offer))
@@ -202,6 +207,8 @@ def read_moves(raw, listed: Sheet, offer=tuple(_MEANS)) -> list[dict]:
         words = prompts._cut(one.get("words"), 80)
         move = {"move": kind, "part": one["at"] if type(one.get("at")) is int else 0, "what": it and it.ref,
                 "with": tool.ref if tool and tool.kind in _THINGS[:3] else None, "to": to and to.ref, "how": how, "words": words}
+        if (by := listed.at(one.get("by"))) and by.kind == "person":
+            move["by"] = by.ref
         if it and it.kind in _THINGS:
             move["count"] = _count(str(one.get("number") or "").strip().casefold())
         if kind == "cast":

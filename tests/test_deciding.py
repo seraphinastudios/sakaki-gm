@@ -48,9 +48,9 @@ class Play:
         self.game = engine.TurnEngine(self.db, path / "camp.db", Judges([]), rng=Luck(luck))
         self.game.by_list, self.game.played = True, {self.ids["Tess"], self.ids["Bram"]}
 
-    def do(self, judges, say="I do it.", who="Tess", choice=None):
+    def do(self, judges, say="I do it.", who="Tess", choice=None, plays=()):
         self.game.teller = judges
-        return self.game.take_turn(self.ids[who], {self.ids[who]}, say, choice)
+        return self.game.take_turn(self.ids[who], {self.ids[one] for one in (who, *plays)}, say, choice)
 
     def refused(self, judges, say="I do it.", **more):
         before = "\n".join(self.db.iterdump())
@@ -219,3 +219,35 @@ def test_who_is_elsewhere_cannot_be_spoken_to(play):
 def test_every_kind_of_question_is_known_to_the_recorder():
     assert set(KINDS.values()) >= {"moves", "changes", "hard", "now", "secret", "here", "left", "like", "afar"}
     assert issubclass(deciding.Ask, rules.TurnRefused)
+
+
+def test_a_player_with_two_heroes_may_let_the_other_one_act(play):
+    t, judges = play(), Judges([{"by": "Bram", "do": "give", "it": "Mace", "to": "Tess"}], [("Mace", "with somebody else", "Tess")])
+    t.do(judges, "Bram hands Tess his mace.", plays=("Bram",))
+    assert t.has("Tess", "Mace") == 1
+    assert t.db.execute("SELECT actor_id FROM table_turns ORDER BY id DESC").fetchone()[0] == t.ids["Bram"]
+    assert judges.asked.count("moves") == 2 and "What does Bram do?" in judges.seen[-1] + str(judges.seen)
+
+
+def test_who_plays_one_hero_is_not_asked_who_acts_and_a_fight_keeps_its_order(play):
+    t = play("fight")
+    ask = {"do": "give", "it": "Mace", "to": "Tess"}
+    assert "It is Tess's turn" in str(t.refused(Judges([{"by": "Bram", **ask}], []), plays=("Bram",)))
+    judges = Judges([{"by": "Bram", **ask}], [])
+    t.refused(judges)
+    assert not any("This player also plays" in text for text in judges.seen)
+
+
+def test_a_button_for_the_other_hero_is_done_by_them(play):
+    t = play()
+    judges = Judges([{"by": "Bram", "do": "give", "it": "Mace", "to": "Tess"}], [])
+    ask = t.refused(judges, "Bram and his mace.", plays=("Bram",))
+    assert ask.options[0][0] == "Bram gives the Mace to Tess"
+    t.do(judges, "Bram and his mace.", choice=0, plays=("Bram",))
+    assert t.has("Tess", "Mace") == 1
+
+
+def test_no_answer_of_a_model_acts_for_the_hero_of_another_player(play):
+    t = play()
+    t.refused(Judges([{"by": "Bram", "do": "give", "it": "Mace", "to": "Tess"}], [("Mace", "with somebody else", "Tess")]))
+    assert t.has("Bram", "Mace") == 1

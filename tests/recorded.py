@@ -15,7 +15,7 @@ from sakaki_gm.table.teller import Answer, NoAnswer
 # A question is known by one key of its answer. The numbers in an answer are under these keys.
 KINDS = {"moves": "moves", "different": "changes", "could_fail": "hard", "secret": "secret", "surely": "here",
          "made_of": "left", "like": "like", "does": "now", "how": "afar"}
-NUMBERS = {"moves": ("it", "to", "using"), "changes": ("it", "to"), "now": ("thing",), "secret": ("secret",)}
+NUMBERS = {"moves": ("by", "it", "to", "using"), "changes": ("it", "to"), "now": ("thing",), "secret": ("secret",)}
 
 
 def kind(schema: dict) -> str:

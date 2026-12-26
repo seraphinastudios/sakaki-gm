@@ -35,7 +35,10 @@ class Ask(TurnRefused):
 class Decider:
     """The questions about one action."""
 
-    def __init__(self, db, scene: Scene, actor: Person, action: str, teller, aside: bool = True):
+    def __init__(self, db, scene: Scene, actor: Person, action: str, teller, aside: bool = True,
+                 heroes=()):
+        """``heroes`` are the ids of all that this player acts for."""
+        self.heroes = [p.id for p in scene.visible if p.id in heroes]
         self.db, self.scene, self.actor, self.action = db, scene, actor, action
         self.teller, self.aside = teller, aside
         self.now = world.look(db, scene.people)
@@ -52,7 +55,7 @@ class Decider:
 
     def decide(self, afar: Question | None = None, away: str = "") -> list[dict]:
         """``afar`` is the question whether ``away``, who is elsewhere, is spoken to as if they were here."""
-        messages, schema, read = q.which(self.scene, self.sheet, self.action)
+        messages, schema, read = q.which(self.scene, self.sheet, self.action, self.heroes)
         second = self.ask(q.different(self.scene, self.sheet, self.action), 400) if self.aside else None
         try:
             try:
@@ -61,6 +64,8 @@ class Decider:
                 first = None
                 if not second:
                     raise
+            if first and (other := self.scene.by_id(first[0].get("by"))) not in (None, self.actor) and other.id in self.heroes:
+                return self.as_other(other)
             seen = second.wait(SECOND) if second else None
             if afar and afar.wait(SECOND):
                 raise not_here(away)
@@ -97,6 +102,13 @@ class Decider:
         elif only_first or only_second and not lost:
             self.choose(found, q.as_moves(seen, found, self.actor, self.now) or [{"move": "look"}])
         return found
+
+    def as_other(self, other: Person) -> list[dict]:
+        """Another hero of this player acts, so the list and both questions are about them."""
+        if self.scene.fight:
+            raise TurnRefused(f"It is {self.actor.name}'s turn. {other.name} has to wait.")
+        self.__init__(self.db, self.scene, other, self.action, self.teller, self.aside)
+        return self.decide()
 
     def harsh(self, found: list[dict]) -> bool:
         """A blow at somebody who is no enemy or lies helpless is not struck on one judge's word."""
