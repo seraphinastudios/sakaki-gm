@@ -926,6 +926,7 @@ BLOW = "I hit Snikket"
     (f"{BLOW} and take Snikket to Odile.", True), (f"{BLOW} and drag him along.", True),
     (f"{BLOW} and march him to the jail.", True), (f"{BLOW} and pick him up.", True),
     (f"{BLOW} and put him in chains.", True), (f"{BLOW} and push him ahead of me.", True), (f"{BLOW} and bring him a drink.", False),
+    ("I march up to Snikket and stab him.", False), ("I push Snikket back and stab him.", False), (f"{BLOW} and push him into the wall.", False),
     (f"{BLOW} and pull him close.", False), (f"{BLOW} and take him by the throat.", False),
     (f"{BLOW} and bring him back to his senses.", False), (f"{BLOW} and throw his cloak over my shoulders.", False),
     (f"{BLOW} and take him down.", False), (f"{BLOW} and take Snikket's sword.", False), (f"{BLOW} and take her sword.", False),
@@ -974,7 +975,8 @@ def reads(tmp_path, action, raw, **flags):
 
 @pytest.mark.parametrize("action, blow", [
     ("I shove the broken cart out of my way and bring my longsword down on Snikket.", True),
-    ("I drive my longsword into Snikket.", True), ("I thrust my sword at Snikket.", True), ("I lunge at Snikket with my longsword.", True),
+    ("I drive my longsword into Snikket.", True), ("I drive my longsword into Snikket before he can react.", True),
+    ("I thrust my sword at Snikket.", True), ("I lunge at Snikket with my longsword.", True),
     ("I bring my longsword to Snikket.", False), ("I throw my longsword at Snikket's feet.", False),
     ("I throw down my longsword in front of Snikket.", False), ("I throw my longsword down before Snikket.", False),
     ("I bring my longsword up against Snikket's blow.", False), ("I bring Snikket my longsword.", False),

@@ -2048,7 +2048,7 @@ def _wields(scene: Scene, actor: Person, part: str) -> bool:
     """ "I bring my sword down on Grub", but not "I bring my sword to Grub" or "I lay it down before Grub"."""
     said = {word for word in _words(part) if len(word) > 2}
     armed = any(word.endswith(tuple(said)) for name in actor.weapons for word in _words(name))
-    return armed and not re.search(r"\bto\b|\bfeet\b|\?|\b(?:before|between|past|against|in front of)\b", part, re.IGNORECASE) and bool(
+    return armed and not re.search(r"\bto\b|\bfeet\b|\?|\b(?:before(?!\s+(?:he|she|it|they|i|we)\b)|between|past|against|in front of)\b", part, re.IGNORECASE) and bool(
         re.search(r"\b(?:on|onto|upon|into|at|through|across)\b", part, re.IGNORECASE)) and _struck(scene, actor, part) == "somebody"
 
 

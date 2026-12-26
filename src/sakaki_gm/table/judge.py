@@ -161,9 +161,10 @@ _MORNING = re.compile(
 _TIES = re.compile(r"\b(?:tie|bind|shackle|chain|gag|carry|drag|lift)\b", re.IGNORECASE)
 # "take him prisoner", "bring him to Odile", but not "take her sword", "take him down" or "bring him a drink".
 _LEADS = re.compile(
-    rf"{_TIES.pattern}|\b(?:lead|haul|capture|arrest|march|escort)\b|\b(?:take|bring)\b.*\b(?:along|with (?:me|us)|prisoner|hostage)\b|"
-    r"\b(?:take|bring|pull|push)\s+(?:him|her|them)(?=\W*$|\s+(?:to|into|behind|ahead|back|away|outside|inside|home)\b)"
+    rf"{_TIES.pattern}|\b(?:lead|haul|capture|arrest)\b|\b(?:take|bring)\b.*\b(?:along|with (?:me|us)|prisoner|hostage)\b|"
+    r"\b(?:take|bring|pull)\s+(?:him|her|them)(?=\W*$|\s+(?:to|into|behind|ahead|back|away|outside|inside|home)\b)"
     r"(?!\s+(?:back\s+)?to\s+(?:his|her|their|the)\s+(?:knees|feet|ground|floor|senses)\b)|"
+    r"\b(?:march|escort)\s+(?:him|her|them)\b|\bpush\s+(?:him|her|them)\s+(?:ahead|along)\b|"
     r"\bpick\s+(?:him|her|them)\s+up\b|\b(?:him|her|them)\s+in\s+(?:chains|irons)\b|"
     r"\b(?:throw|sling|hoist)\s+(?:him|her|them)\b.*\bshoulders?\b", re.IGNORECASE)
 # What nobody does because a player writes so.
