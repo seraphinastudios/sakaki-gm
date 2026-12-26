@@ -799,7 +799,7 @@ def test_a_deed_that_no_move_says_is_never_played_as_talk(play, say, move):
     assert "What exactly does Tess do" in str(t.refused(judges, say))
     judges = Judges([{"do": move}], [("words", "")], deed={"deed": "only talks"})
     t.do(judges, "I wonder whether to drink my potion.")
-    assert "nobody leaves this place" in judges.story and "deed" in judges.asked
+    assert "the party stays in this place" in judges.story and "deed" in judges.asked
 
 
 def test_the_story_follows_the_button(play):
@@ -844,3 +844,41 @@ def test_a_spell_by_its_name_in_another_field_is_found(play):
     judges = Judges([{"do": "cast", "to": "Snikket", "words": "sacred flame"}], [("casts", "Snikket")])
     t.do(judges, "I use scared flame on the goblin.", who="Bram")
     assert "Sacred Flame" in judges.story
+
+
+def test_the_story_hears_who_leaves(play):
+    t = play()
+    judges = Judges([{"do": "say", "to": "Odile"}], [("words", "")], now={"asked_for": "nothing", "does": "leaves", "thing": "nothing"})
+    t.do(judges, "Odile, please go home and rest.")
+    assert "Odile leaves." in judges.story
+
+
+@pytest.mark.parametrize("moves, sees, label", [
+    ([{"do": "say", "to": "Odile"}], [("gives", "Silver bell", "Odile")], "Tess talks to Odile"),
+    ([{"do": "break", "it": "Oak table"}], [("other", "")], "Tess tries it")])
+def test_a_button_for_talk_or_a_try_keeps_the_words(play, moves, sees, label):
+    t = play()
+    say = "I tell Odile where the silver bell is." if moves[0]["do"] == "say" else "I hack a hole into the wall with my dagger."
+    ask = t.refused(judges := Judges(moves, sees), say)
+    labels = [one for one, _ in ask.options]
+    assert label in labels
+    t.do(judges, say, choice=labels.index(label))
+    assert say in judges.story
+
+
+def test_nobody_strikes_a_door_for_a_goblin(play):
+    t = play()
+    for sees in (None, ()):
+        said = t.refused(Judges([{"do": "strike", "it": "Cellar door", "using": "Dagger"}], sees), "I attack the goblin!")
+        assert "nobody like that here" in str(said)
+
+
+@pytest.mark.parametrize("say", ["I light the lamp.", "Ich zünde die Laterne an."])
+def test_a_thing_may_be_used_by_another_name(play, say):
+    t = play()
+    t.do(Judges([{"do": "use", "it": "Lantern"}], [("looks", "Lantern")]), say)
+
+
+def test_a_potion_without_a_name_is_not_swapped_either(play):
+    t = play()
+    assert "nothing like that here" in str(t.refused(Judges([{"do": "use", "it": "Silver bell"}], [("drinks", "")]), "I drink my healing potion."))

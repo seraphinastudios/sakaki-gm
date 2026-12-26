@@ -267,7 +267,7 @@ def read_moves(raw, listed: Sheet, offer=tuple(_MEANS)) -> list[dict]:
             found.pop()  # to untie somebody
         if found and found[-1]["move"] == move["move"] == "missing" and (found[-1]["for"], kind) == ("take", "give") and (
                 not move["to"] and words == found[-1]["words"]):
-            continue  # into the hero's own bag
+            continue  # into the hero's own bag. A plain thing that is put down again stays with them, too
         # A mug and a plate are two things, and two blows are two for somebody who has them.
         same = ("move", "for", "what", "to", "with", *(() if move["move"] in moves.FREE else ("how", "count")), *(("words",) if move["move"] in ("missing", "try") else ()))
         said = found and not (kind == "strike" and blows_at_once(listed.actor) > 1) and all(
@@ -566,9 +566,10 @@ _MEANT = """A player of a D&D game writes what NAME does. Which of the ANSWERS d
 What NAME tells or asks somebody else to do is only talk of NAME. What does not happen in the text is not meant.
 An answer is short and may leave small things out. "neither" only if each answer says something that the text does not say."""
 _DEED = """A player of a D&D game writes what NAME does; "I" and "we" are NAME. What is the most that NAME does in this text? Answer in JSON.
-"does something": NAME or the party really does it now: takes, gives, puts down, uses, drinks, opens, makes or breaks a thing, touches or fights somebody,
+"does something": NAME or the party really does it now: takes, gives, puts down, opens, makes or breaks a thing, drinks a potion, fights or holds somebody,
 casts a spell, sleeps, or sets out for another place. "only talks": NAME says, asks, promises or plans something, or tells somebody else to do it.
-"only looks": looks, waits, thinks, feels, sits down, makes a gesture."""
+"only looks": looks, waits, thinks, feels, sits down, walks about here,
+makes a gesture, hugs somebody, shakes a hand, eats, lights a pipe, pushes a stool aside."""
 _LIKE = """A hero of a D&D game uses THING as a weapon. Which of these is it most like? Answer in JSON. "none" if it is no weapon at all."""
 
 

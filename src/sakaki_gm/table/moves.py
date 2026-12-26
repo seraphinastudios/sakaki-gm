@@ -648,4 +648,5 @@ def told(scene: Scene, outcome: dict) -> list[str]:
     def name(part) -> str:
         person = scene.by_id(part) if isinstance(part, int) else None
         return person.name if person else "somebody" if isinstance(part, int) else part
-    return ["".join(map(name, deed["told"])) for deed in outcome.get("deeds", ()) if deed["told"]]
+    return ["".join(map(name, deed["told"])) for deed in outcome.get("deeds", ()) if deed["told"]] + [
+        f"{name(who)} leaves." for who in outcome.get("leaves", ())]

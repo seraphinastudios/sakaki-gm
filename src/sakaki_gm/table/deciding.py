@@ -119,9 +119,13 @@ class Decider:
         touched = {effect[1] for _kind, effect, _many in parts.values() if effect[1:]}
         for move in found:
             held = self.now.find(move["what"]) if isinstance(move.get("what"), str) else None
-            if move["move"] == "strike" and held and (held.sort == "money" or move["what"] not in touched and not self.named(held.name)):
+            if move["move"] == "strike" and isinstance(move["what"], str) and (held and held.sort == "money" or (
+                    move["what"] not in touched and self.is_unnamed(move["what"], alone=True))):
                 raise TurnRefused("There is nobody like that here.")  # never a thing in place of a goblin
-            if move["move"] == "use" and held and move["what"] not in touched and self.is_unnamed(move["what"], alone=True):
+            # Judge A says itself that the player calls it something else, or no potion is there to drink.
+            other = held and move["to"] is None and (move["words"] and not set(prompts._words(move["words"])) & set(prompts._words(held.name))
+                                                     or parts.get(move["part"], ("",))[0] == "drinks" and held.sort != "potion")
+            if move["move"] == "use" and other and move["what"] not in touched and self.is_unnamed(move["what"], alone=True):
                 raise self.not_there(move["words"])
         for move in found:
             if move.get("count") == "?":
