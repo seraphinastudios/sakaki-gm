@@ -7,7 +7,7 @@ from table_campaign import campaign
 from sakaki_gm import item_db
 from sakaki_gm.character_db import create_character
 from sakaki_gm.object_graph_db import create_object, create_object_link
-from sakaki_gm.table import companions, gm_actions, store, world
+from sakaki_gm.table import companions, gm_actions, judge, prompts, search, store, world
 
 OLD = """
     DROP TABLE table_scene;
@@ -163,3 +163,62 @@ def test_the_name_of_a_thing_is_the_one_on_the_sheet(tmp_path):
     scene = store.load_scene(db)
     assert [i["name"] for i in scene.by_id(ids.tess).items] == ["Fang"]
     assert next(h.name for h in world.look(db, scene.people).things if h.thing == dagger) == "Fang"
+
+
+def test_what_lies_here_is_shown_and_hidden_things_only_to_the_game_master(tmp_path):
+    db, _path, ids = campaign(tmp_path)
+    with db:
+        inn = {"place": "The inn"}
+        world.add(db, inn, "Brass lantern", "Dented.")
+        world.add(db, inn, "Silver ring", "Thin.", "treasure", owner=ids.odile)
+        world.add(db, inn, "Purse of coins", "Heavy.", "money", hidden=True, spot="SECRETSPOT in the chimney")
+        world.add(db, inn, "Clay mug", count=3)
+        with pytest.raises(ValueError):
+            world.add(db, inn, "Wand", sort="magic wand of everything")
+    scene = store.load_scene(db)
+    tess = scene.by_id(ids.tess)
+    assert prompts.around(scene.things) == ["Brass lantern", "Silver ring", "Clay mug (3)"]
+    asked = [str(messages) for messages in (
+        prompts.referee_messages(scene, tess, {"Tess"}, "I look around."), judge.judge_messages(scene, tess, "I look around."))]
+    assert "SECRETSPOT" in asked[0] and "belongs to Odile" in asked[0]
+    assert "Brass lantern" in asked[1] and "Purse" not in asked[1]
+
+    def lies(name, **more):
+        return prompts._lies_here(scene, set(prompts._words(name)), **more)
+
+    assert lies("lantern") == "free", "the one lantern that is here"
+    assert lies("silver ring") == "held", "its owner stands beside it"
+    assert lies("purse") == "held" and lies("purse", secret=False) == "", "a search has to succeed first"
+    assert lies("golden crown") == ""
+
+
+def test_the_thing_that_is_taken_is_the_one_on_the_list(tmp_path):
+    db, _path, ids = campaign(tmp_path)
+    with db:
+        lantern = world.add(db, {"place": "The inn"}, "Brass lantern", "Dented.", owner=ids.odile)
+        purse = world.add(db, {"place": "The inn"}, "Purse of coins", "Heavy.", "money", hidden=True)
+        world.pick_up(db, ids.tess, "The inn", lantern)
+        world.pick_up(db, ids.tess, "The inn", purse)
+        world.hand(db, ids.tess, purse, {"place": "The inn"})
+    scene = store.load_scene(db)
+    assert "Brass lantern" in [item["name"] for item in scene.by_id(ids.tess).items]
+    assert [(thing["name"], thing["hidden"]) for thing in scene.things] == [("Purse of coins", False)], (
+        "what somebody put down lies in the open")
+    owner = db.execute("SELECT to_object_id FROM object_links WHERE relation='owned_by' AND from_object_id=?", (lantern,)).fetchone()
+    assert owner[0] == db.execute("SELECT object_id FROM characters WHERE id=?", (ids.odile,)).fetchone()[0], (
+        "taking a thing does not make it theirs")
+
+
+def test_a_door_is_on_the_way_and_no_place(tmp_path):
+    db, _path, _ids = campaign(tmp_path)
+    inn = create_object(db, "The inn", "The inn", "location")
+    mill = create_object(db, "The mill", "The mill", "location")
+    create_object_link(db, "route", inn, mill)
+    with db:
+        world.add_door(db, mill, inn, "Oak door", "locked")
+        search.refresh(db)
+    scene = store.load_scene(db)
+    assert scene.exits == ["The mill"] and scene.places == ["The inn", "The mill"]
+    assert scene.doors == [{"name": "Oak door", "to": "The mill", "state": "locked"}]
+    assert world.doors_at(db, mill)[0]["to"] == "The inn"
+    assert not search.find(db, "Oak door", whom="GM")

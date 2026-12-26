@@ -502,6 +502,7 @@ class TurnEngine:
             place = store.find_place(self.db, outcome["move_to"])
             if place is not None:
                 place["public"] = store.public_text(self.db, "place", place["object_id"])
+                place["things"] = world.things_at(self.db, place["object_id"])
         facts = [scene.facts[fact] for fact in outcome["facts"] if fact in scene.facts]
         newcomers = [scene.by_id(person["id"]) for person in outcome.get("arrivals", [])]
 

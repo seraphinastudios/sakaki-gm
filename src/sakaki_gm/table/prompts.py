@@ -445,6 +445,8 @@ def referee_messages(scene: Scene, actor: Person, controls: set[str], action: st
         "location": scene.location,
         "place_gm_notes": _cut((scene.place or {}).get("description"), 800),
         "exits": _limited(scene.exits, 200),
+        **({"things_here": _limited(_things_for_gm(scene), 400)} if scene.things else {}),
+        **({"doors": [f"{door['name']} to {door['to']}: {door['state']}" for door in scene.doors]} if scene.doors else {}),
         **({"fight": f"round {scene.fight['round']}"} if scene.fight else {}),
         # Without the actor's sheet nobody can judge the action.
         "party": party[:1] + _limited(party[1:], 1800),
@@ -1636,7 +1638,7 @@ def takes_what_is_there(scene: Scene, actor: Person, action: str) -> bool:
         return True
     for _before, what in _deeds(_TAKING, [actor], action):
         words = set(_words(_ASIDE.split(what)[0]))
-        if words and not _is_wealth(words) and _lies_here(scene, words, secret=False):
+        if words and (_listed(scene, words) or not _is_wealth(words)) and _lies_here(scene, words, secret=False):
             return True
     return False
 
@@ -1646,9 +1648,40 @@ def _is_wealth(words: set[str]) -> bool:
     return bool(_MONEY & words and words <= _MONEY | _BAGS or words & ({"coins", "money", "purse", "scroll"} | _POTION_WORDS))
 
 
+# What an action may use, in one list. Longer ones confuse small models.
+MOST_AROUND = 24
+
+
+def around(things: list[dict], looks: bool = False) -> list[str]:
+    """What everybody sees at a place, for the players and for models that write for them."""
+    return [thing["name"] + (f" ({thing['count']})" if thing["count"] > 1 else "")
+            + (f": {thing['text']}" if looks and thing["text"] else "")
+            for thing in things if not thing["hidden"]][:MOST_AROUND]
+
+
+def _things_for_gm(scene: Scene) -> list[str]:
+    found = []
+    for thing in sorted(scene.things, key=lambda thing: thing["sort"] == "plain"):
+        more = [*([f"hidden: {thing['spot'] or 'not in sight'}"] if thing["hidden"] else []),
+                *([f"belongs to {thing['owner']}"] if thing["owner"] else [])]
+        found.append(thing["name"] + (f" ({', '.join(more)})" if more else ""))
+    return found[:MOST_AROUND]
+
+
+def _listed(scene: Scene, words: set[str]) -> dict | None:
+    """The one thing on the list of this place that these words name: "lantern" is the brass lantern."""
+    fitting = [thing for thing in scene.things if words and words <= set(_words(thing["name"]))]
+    exact = [thing for thing in fitting if words == set(_words(thing["name"]))]
+    seen = [thing for thing in exact or fitting if not thing["hidden"]] or exact or fitting
+    return seen[0] if len({thing["name"].casefold() for thing in seen}) == 1 else None
+
+
 def _lies_here(scene: Scene, words: set[str], secret: bool = True) -> str:
     """Whether a thing is really at this place: "free" to take, "held" by somebody or something,
     or "". What people say, seek or miss is not there. ``secret``: the place's notes count, too."""
+    if (thing := _listed(scene, words)) and (secret or not thing["hidden"]):
+        watched = any(p.visible and not p.party and p.sheet_name == thing["owner"] for p in scene.people)
+        return "held" if thing["hidden"] or watched and thing["sort"] != "plain" else "free"
     party = {w for p in scene.people if p.party for w in _words(p.name)}
     told = [*scene.told_here, (scene.place or {}).get("public") or "",
             *(text for text in scene.known if _speaks_of(scene.location, text))]
@@ -1706,7 +1739,8 @@ def _read_item(raw: dict, scene: Scene, actor: Person, controls: set[str], actio
             return None  # it may be meant for another hero, so better they keep it
         return {**found, "name": has[1]["name"], "who": has[0].name, "id": has[1]["id"],
                 "to": meant[0].name if len(meant) == 1 else None}  # else it is left lying here
-    if carried(party) or _is_wealth(words):
+    listed = _listed(scene, words)
+    if carried(party) or _is_wealth(words) and not listed:
         return None
     if view and view["does"] is not None and not words & set(_words(view["does"])):
         return None  # only the player says so
@@ -1718,6 +1752,8 @@ def _read_item(raw: dict, scene: Scene, actor: Person, controls: set[str], actio
             return None
         if shown["when"] != "always":
             found |= {"when": shown["when"], "check": shown["check"]}
+    if listed:
+        return {**found, "name": listed["name"], "who": actor.name, "id": None}
     # The referee knows all secrets, so its name for the thing keeps only words that players know now.
     stories = [line["message"] for line in scene.lines if line["speaker"] == "GM"]
     seen = set(_words(" ".join([*(scene.facts[r["fact"]] for r in verdict["reveals"]), *scene.known, *stories,
@@ -2353,6 +2389,8 @@ def _public_scene(scene: Scene, actor: Person, outcome: dict, place: dict | None
             "known": _cut((place or {}).get("public", ""), 800),
             # Exits of the new place are not loaded yet when the party moves.
             "exits": [] if moved else _limited(scene.exits, 200),
+            **({"things_there": _limited(seen, 300)} if (
+                seen := around((place or {}).get("things", ()) if moved else scene.things, looks=True)) else {}),
         },
         "the_party_already_knows": _limited(scene.known, 500),
         "quests": _limited([

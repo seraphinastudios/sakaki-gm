@@ -7,6 +7,7 @@ import importlib.util
 from types import SimpleNamespace
 
 from sakaki_gm.table import store
+from sakaki_gm.table.prompts import around
 from sakaki_gm.table.rules import condition
 
 LINES = 50
@@ -109,6 +110,8 @@ def player_state(table, seat, oldest: int | None = None) -> dict:
             **now,
             "location": scene.location, "exits": scene.exits,
             "place_text": (scene.place or {}).get("public", ""),
+            "things": around(scene.things),
+            "doors": scene.doors,
             "mine": [{**shown(p), **_sheet(p), "companion": p.companion} for p in mine],
             "party": [
                 {**shown(p), "companion": p.companion, "player": next((s.name for s in seats if p.id in s.characters), "")}

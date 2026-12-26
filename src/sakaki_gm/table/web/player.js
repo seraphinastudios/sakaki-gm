@@ -449,9 +449,10 @@ function page() {
         make("ul", "", null, ...s.seats.map((seat) => make("li", "seat", null, make("span", "", seat.name),
           make("span", seat.online ? "here" : "quiet", seat.online ? "here now" : "away")))))));
 
-    panel("journal", [s.location, s.place_text, s.exits, s.quests, s.handouts, s.known, s.scene_picture], () => some(
+    panel("journal", [s.location, s.place_text, s.exits, s.things, s.doors, s.quests, s.handouts, s.known, s.scene_picture], () => some(
       make("section", "", null, ...some(scenePhoto(), make("h2", "", s.location || "Somewhere"), words(s.place_text),
-        block("Ways from here", list(s.exits, "words-list")))),
+        block("Ways from here", list(s.exits, "words-list")),
+        block("What is around you", list([...s.things, ...s.doors.map((door) => `${door.name} to ${door.to}: ${door.state}`)], "words-list")))),
       s.quests.length && make("section", "", null, make("h2", "", "Quests"),
         ...s.quests.map((quest) => make("div", "block", null, ...some(make("h3", "", quest.name), words(quest.text))))),
       s.handouts.length && make("section", "", null, make("h2", "", "Handouts"), ...s.handouts.map((one) => {
@@ -746,7 +747,7 @@ function page() {
 
   function take(fresh, asked) {
     const first = !state;
-    for (const name of ["mine", "party", "here", "quests", "handouts", "known", "seats", "log", "exits"]) {
+    for (const name of ["mine", "party", "here", "quests", "handouts", "known", "seats", "log", "exits", "things", "doors"]) {
       if (!Array.isArray(fresh[name])) fresh[name] = [];
     }
     const hadMore = more;

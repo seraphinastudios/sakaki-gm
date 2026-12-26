@@ -97,7 +97,7 @@ def _rows(db) -> dict[tuple[str, int], tuple[str, str, str]]:
                 continue
             name = sheet.get("name") or kind["name"]
             add("thing", ref, name, sheet.get("description") or row["description"] or kind["description"])
-        elif row["object_type"] not in ("item", "character") and ref != world.NOWHERE:
+        elif row["object_type"] not in ("item", "character", world.DOOR) and ref != world.NOWHERE:
             add("place", ref, row["name"], row["description"])
 
     for kind, table, title, body in (("quest", "quests", "name", "description"), ("note", "notes", "title", "content")):

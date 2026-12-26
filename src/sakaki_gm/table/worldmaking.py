@@ -10,6 +10,8 @@ Each answer is repaired by code and added to the *world*, a plain dict:
     title, intro, places [{name, text, notes}], ways [[name, name]], the first place is
     where the story begins; people [{name, place, preset, text, enemy, lurks, notes}],
     while it is made also gone: why nobody meets them at first;
+    things [{name, text, sort, place or person, count, hidden, spot, owner, opens}] and
+    doors [{name, ways: two places, state}], see ``check_things``;
     opening, quests [{name, text, notes}], heroes [form]; truth, facts [{text, needs_roll}]
 
 ``text`` is public and ``notes`` are secret. ``fill`` writes a world into a campaign.
@@ -33,7 +35,8 @@ from pathlib import Path
 
 from sakaki_gm.db import get_db
 from sakaki_gm.object_graph_db import create_object_link
-from sakaki_gm.table import gm_actions, making, store
+from sakaki_gm.table import gm_actions, making, search, store
+from sakaki_gm.table import world as world_list
 from sakaki_gm.table.gm_actions import PRESETS
 from sakaki_gm.table.making import _printable, _short
 from sakaki_gm.table.prompts import (
@@ -53,6 +56,8 @@ MOST_TOKENS = 2500
 # What is asked for, and with how much of it a story can still be played.
 PLACES, PEOPLE, QUESTS, FACTS = (4, 5, 3), (5, 6, 3), (2, 3, 1), (4, 8, 2)
 CLUES = (4, 6, 3)
+STANDING, MATTERS = (5, 8, 3), (2, 5, 1)
+NOBODY, NOTHING = "nobody", "nothing"
 # How somebody is when the story begins, and what the referee reads about those who are gone.
 THERE, DEAD = "can be met", "dead"
 GONE = {"missing": "Missing when the story begins.",
@@ -123,6 +128,16 @@ quests: {QUESTS[0]} or {QUESTS[1]} things the heroes could try to do. The first 
 name: what to do, in two to five words that begin with a verb.
 text: one sentence, only what the opening or the place tells them.
 """
+ASK_THINGS = PUBLIC + f"""
+What stands or lies at THE PLACE? Heroes may use everything on this list, and nothing else.
+things: {STANDING[0]} to {STANDING[1]} plain things that surely belong there: furniture, tools, dishes, food, something to
+climb, burn, tie or hide behind. Also what its text already names. No weapon, money, key, letter or
+treasure, no people or animals, and no door.
+name: one to three words, such as "oak table". text: at most ten words: how it looks.
+owner: whose it is, or "{NOBODY}".
+doors: a door or gate on the way to another place, only where one really belongs. Often there is none.
+to: where the way leads. name: such as "cellar door". state: open, closed or locked.
+"""
 ASK_STORY = SECRET + f"""
 Think up the secret story behind what the players know. It explains the trouble completely, and it
 is about people who want something. "One sentence" means at most 20 words here. Heroes of this level, one to four of them, solve it in one
@@ -156,6 +171,18 @@ them on every point:
 - It is fun, and it surprises.
 why: one sentence: what decided it.
 best: the number of the best one.
+"""
+ASK_MATTERS = SECRET + f"""
+Which things does THE STORY hang on? They are put into the world exactly once, and heroes can find and take them.
+things: {MATTERS[0]} to {MATTERS[1]} things: whatever is lost or stolen, the proof, a key for a locked door.
+name: one to four words. The players may read it once they see the thing, so it gives nothing away.
+text: one short sentence: what one sees when looking at it.
+sort: what it is. A "weapon" is one that can be fought with. "quest": what the trouble is about.
+where: the one place where it is now, or the person who has it. It fits "where_now" of THE STORY.
+hidden: true when nobody sees it without searching. spot: where exactly it is hidden there, in at most ten words, else "".
+owner: whose it really is, or "{NOBODY}".
+opens: for a key the door it opens, else "{NOTHING}".
+lost: true only for the thing that "where_now" is about.
 """
 ASK_SECRETS = SECRET + """
 people: everybody on the list once, as THE STORY needs them. Write full sentences of at most 18
@@ -310,6 +337,33 @@ def ask_heroes(world: dict) -> list[tuple]:
         for part, letter, _hero in zip(_PARTS, letters, range(world["wanted"]))]
 
 
+def ask_things(world: dict) -> list[tuple]:
+    """One question for each place."""
+    found = []
+    for place in world["places"]:
+        ways = [other for way in world["ways"] if place["name"] in way for other in way if other != place["name"]]
+        about = {"trouble": world["trouble"], "THE PLACE": _known([place])[0],
+                 "who is there": _known([p for p in world["people"] if p["place"] == place["name"] and not p["gone"]]),
+                 "ways": ways}
+        found.append(_question(ASK_THINGS, about, world, {
+            "things": _several({"name": _TEXT, "text": _TEXT, "owner": _choice([NOBODY, *_names(world["people"])])}, STANDING),
+            "doors": {"type": "array", "maxItems": 2, "items": _object({
+                "to": _choice(ways), "name": _TEXT, "state": _choice(world_list.DOOR_STATES)})},
+        }, partial(read_things, world, place["name"])))
+    return found
+
+
+def ask_matters(world: dict) -> tuple:
+    people, doors = _names(world["people"]), [_door(door) for door in world["doors"]]
+    about = {**_with_story(world), "doors": [{"name": _door(door), "state": door["state"]} for door in world["doors"]],
+             "plain things that are there already": sorted({thing["name"] for thing in world["things"]})}
+    return _question(ASK_MATTERS, about, world, {"things": _several({
+        "name": _TEXT, "text": _TEXT, "sort": _choice(world_list.WEIGHTY),
+        "where": _choice([*_names(world["places"]), *people]), "hidden": _YES, "spot": _TEXT,
+        "owner": _choice([NOBODY, *people]), "opens": _choice([NOTHING, *doors]), "lost": _YES,
+    }, MATTERS)}, partial(read_matters, world))
+
+
 def ask_stories(world: dict) -> list[tuple]:
     where = [*_names(world["places"]), *_names(world["people"])]
     return [_question(ASK_STORY, {**_all_public(world), "KIND OF STORY": kind}, world, {
@@ -329,7 +383,10 @@ def ask_best(world: dict) -> list[tuple]:
 
 
 def _with_story(world: dict) -> dict:
-    return {**_all_public(world), "THE STORY": world["story"]}
+    known = {**_all_public(world), "THE STORY": world["story"]}
+    if world.get("matters"):
+        known["WHERE THINGS ARE, always right"] = [_whereabouts(thing) for thing in world["matters"]]
+    return known
 
 
 def ask_secrets(world: dict) -> tuple:
@@ -547,6 +604,122 @@ def read_opening(world: dict, raw) -> dict:
     return {"opening": opening, "quests": list(quests.values())}
 
 
+def _door(door: dict) -> str:
+    return f"{door['name']} ({' - '.join(door['ways'])})"
+
+
+def read_things(world: dict, place: str, raw) -> dict:
+    """What stands at one place. All of it is plain, whatever it is called: a name gives nothing."""
+    people, things, doors = _names(world["people"]), {}, []
+    taken = {known.casefold() for known in (*people, *_names(world["places"]))}
+    for entry in _entries(raw, "things"):
+        name = _name(entry.get("name"))
+        # A sword on the wall would be one without numbers.
+        if name and name.casefold() not in _THINGS and name.casefold() not in taken and len(things) < STANDING[1]:
+            things.setdefault(name.casefold(), {
+                "name": name, "text": _field(entry, "text", 120), "sort": world_list.PLAIN, "place": place,
+                "owner": _meant(entry.get("owner"), people)})
+    if len(things) < STANDING[2]:
+        raise InvalidAnswer(f'"things" needs {STANDING[0]} different plain things.')
+    for entry in _entries(raw, "doors"):
+        name, to = _name(entry.get("name")), _meant(entry.get("to"), _names(world["places"]))
+        way = next((way for way in world["ways"] if {place, to} == set(way)), None)
+        if name and way:
+            state = entry.get("state")
+            doors.append({"name": name, "ways": way, "state": state if state in world_list.DOOR_STATES else "closed"})
+    return {"things": list(things.values()), "doors": doors}
+
+
+def _all_things(answers: list[dict]) -> dict:
+    """What stands everywhere. Both ends of a way may tell of its door, and it is one."""
+    doors: dict[frozenset, dict] = {}
+    for answer in answers:
+        for door in answer["doors"]:
+            doors.setdefault(frozenset(door["ways"]), door)
+    return {"things": [thing for answer in answers for thing in answer["things"]], "doors": list(doors.values())}
+
+
+def read_matters(world: dict, raw) -> dict:
+    places, people = _names(world["places"]), _names(world["people"])
+    doors = {_door(door): door for door in world["doors"]}
+    taken = {known.casefold() for known in (*places, *people)}
+    things: dict[str, dict] = {}
+    for entry in _entries(raw, "things")[:MATTERS[1]]:
+        name, where = _name(entry.get("name")), _meant(entry.get("where"), [*places, *people])
+        sort = entry.get("sort") if entry.get("sort") in world_list.WEIGHTY else "treasure"
+        if not name or not where or name.casefold() in taken:
+            continue
+        things.setdefault(name.casefold(), {
+            "name": name, "text": _field(entry, "text", 200), "sort": sort,
+            **({"person": where} if where in people else {"place": where}),
+            "hidden": entry.get("hidden") is True, "spot": _field(entry, "spot", 120),
+            "owner": _meant(entry.get("owner"), people),
+            "opens": opens if (opens := str(entry.get("opens"))) in doors and sort == "key" else "",
+            "lost": entry.get("lost") is True})
+    if len(things) < MATTERS[2]:
+        raise InvalidAnswer('"things" needs what the story hangs on, each with a name and one of the places or people.')
+    return check_things(world, list(things.values()))
+
+
+def check_things(world: dict, matters: list[dict]) -> dict:
+    """The things of the story and the doors, without contradictions: nobody finds in the first scene what
+    everybody seeks, one thing is lost, each key has one door, and each locked door a key on this side of it."""
+    start = world["places"][0]["name"]
+    here = {person["name"] for person in world["people"] if person["place"] == start and not person.get("gone")}
+    lost = next((thing for thing in matters if thing["lost"]), None)
+    found, taken = [], set()
+    for thing in matters:
+        thing = {**thing, "lost": thing is lost}
+        if thing["lost"] and (thing.get("place") == start or thing.get("person") in here):
+            thing["hidden"] = True
+        if not thing["hidden"] or thing.get("person"):
+            thing["spot"] = ""
+        if thing["opens"] in taken:
+            thing["opens"] = ""
+        if thing["sort"] == "key" and not thing["opens"]:
+            thing["sort"] = "quest"
+        if thing["sort"] == "weapon" and not _weapon(thing["name"]):
+            thing["sort"] = "treasure"
+        taken |= {thing["opens"]} - {""}
+        found.append(thing)
+    at = {person["name"]: person["place"] for person in world["people"]}
+    keys = {thing["opens"]: thing.get("place") or at[thing["person"]] for thing in found if thing["opens"]}
+    # Go from place to place as the heroes would, and open what the keys on the way open.
+    ways, locked = [set(way) for way in world["ways"]], {
+        _door(door): set(door["ways"]) for door in world["doors"] if door["state"] == "locked"}
+    reached = {start}
+    while True:
+        more = {place for way in ways if way & reached and all(
+            way != between or keys.get(name) in reached for name, between in locked.items()) for place in way} - reached
+        if not more:
+            break
+        reached |= more
+    doors = [{**door, "state": "closed"} if door["state"] == "locked" and keys.get(_door(door)) not in reached else door
+             for door in world["doors"]]
+    # What a place was said to have and the story needs is one thing, and not two.
+    names = {thing["name"].casefold() for thing in found}
+    result = {"matters": found, "doors": doors,
+              "things": [thing for thing in world["things"] if thing["name"].casefold() not in names]}
+    if lost:
+        # The one sentence that all secrets are written from comes from the list, not from the model.
+        story = {**world["story"], "where_now": _whereabouts(next(thing for thing in found if thing["lost"]))}
+        result |= {"story": story, "truth": _truth(story)}
+    return result
+
+
+def _weapon(name: str) -> str:
+    """The weapon of the catalog that a name means: "Rusty dagger" is a Dagger."""
+    words = _words(name)
+    return next((weapon for weapon in sorted(gm_actions.WEAPONS, key=len, reverse=True)
+                 if words[-len(_words(weapon)):] == _words(weapon)), "")
+
+
+def _whereabouts(thing: dict) -> str:
+    where = f"{thing['person']} has it" if thing.get("person") else f"it is at {thing['place']}"
+    return "".join([f"{thing['name']}: {where}", ", hidden" if thing["hidden"] else "",
+                    f" ({thing['spot'].rstrip('.')})" if thing["spot"] else "", "."])
+
+
 def read_heroes(world: dict, answers: list) -> list[dict]:
     """Legal ones in any case. No two get the same name."""
     taken, heroes = [*_names(world["people"]), *_names(world["places"])], []
@@ -655,10 +828,13 @@ def read_facts(world: dict, raw) -> dict:
     people = _names(world["people"])
     facts: dict[str, dict] = {}
     copies: dict[str, dict] = {}
-    for entry in _entries(raw, "facts")[:FACTS[1]]:
+    clues = world["story"]["clues"]
+    for number, entry in enumerate(_entries(raw, "facts")[:FACTS[1]]):
         text = _field(entry, "text", 300)
         if text:
-            where = _meant(entry.get("where"), [*_names(world["places"]), *people])
+            # They follow the clues, so nothing is left that nobody and no place could tell.
+            where = _meant(entry.get("where"), [*_names(world["places"]), *people]) or (
+                clues[min(number, len(clues) - 1)]["where"] if clues else "")
             text = _with_source(text, where, people)
             alike = _alike(text, (fact["text"] for fact in facts.values()))
             # When in doubt, a secret is not simply given away.
@@ -708,17 +884,29 @@ def fill(db, world: dict) -> None:
     }
     for here, there in world["ways"]:
         create_object_link(db, "route", places[here], places[there])
+    ids = {}
     for person in world["people"]:
-        gm_actions.add_people(db, {
+        ids[person["name"]] = gm_actions.add_people(db, {
             **{key: person[key] for key in ("name", "preset", "text", "notes", "place", "lurks")},
             "role": "enemy" if person["enemy"] else "npc",
             "where": "visible" if person["place"] == start else "away",
-        })
+        })["ids"][0]
     for quest in world["quests"]:
         gm_actions.save_a_quest(db, {
             "name": quest["name"], "text": quest["text"], "description": quest["notes"]})
     for fact in world["facts"]:
         gm_actions.save_fact(db, fact)
+    with db:
+        doors = {_door(door): world_list.add_door(
+            db, *(places[name] for name in door["ways"]), door["name"], door["state"]) for door in world.get("doors", ())}
+        for thing in (*world.get("things", ()), *world.get("matters", ())):
+            weapon = _weapon(thing["name"]) if thing["sort"] == "weapon" else ""
+            world_list.add(
+                db, {"person": ids[thing["person"]]} if thing.get("person") else {"place": thing["place"]},
+                thing["name"], thing["text"], thing["sort"], hidden=thing.get("hidden", False), spot=thing.get("spot", ""),
+                owner=ids.get(thing.get("owner")), opens=doors.get(thing.get("opens")),
+                kind=gm_actions._gear_items(db, [weapon])[0][0] if weapon else None)
+        search.refresh(db)
 
 
 def put_heroes(campaign: Path, forms: list[dict], level: int) -> None:
@@ -777,7 +965,8 @@ class _Stage:
 
 def _stages(wish: str, heroes: int) -> list[_Stage]:
     def opening_and_heroes(world, answers):
-        return {**answers[0], "heroes": read_heroes(world, answers[1:])}
+        places = len(world["places"])
+        return {**answers[0], **_all_things(answers[1:places + 1]), "heroes": read_heroes(world, answers[places + 1:])}
 
     def best(world, answers):
         story = answers[0] if answers else world["stories"][0]
@@ -787,12 +976,13 @@ def _stages(wish: str, heroes: int) -> list[_Stage]:
         *([_Stage("The wish", lambda world: [ask_language(world)])] if wish else []),
         _Stage("The places", lambda world: [ask_places(world)]),
         _Stage("The people", lambda world: [ask_people(world)]),
-        _Stage("The opening and the characters" if heroes else "The opening",
-               lambda world: [ask_opening(world), *ask_heroes(world)], 1 + heroes,
+        _Stage("The opening, what stands where and the characters" if heroes else "The opening, and what stands where",
+               lambda world: [ask_opening(world), *ask_things(world), *ask_heroes(world)], 1 + PLACES[0] + heroes,
                opening_and_heroes),
         _Stage("Thinking up what is behind it", ask_stories, STORIES,
                lambda _world, answers: {"stories": answers}, think=LONGEST),
         _Stage("Choosing the best story", ask_best, 1, best, think=LONGEST_CHOICE),
+        _Stage("What matters, and where it is", lambda world: [ask_matters(world)], merge=lambda _world, answers: answers[0]),
         _Stage("What everybody hides and what can be found out",
                lambda world: [ask_secrets(world), ask_finds(world), ask_facts(world)], 3),
     ]
