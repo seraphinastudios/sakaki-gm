@@ -405,23 +405,24 @@ def hand_over(db, character_id: int, name: str) -> None:
                 json.dumps({"quantity": 1, "attuned": False, "equipment_location": ""})))
 
 
-def pass_on(db, giver: int, item_id: str, receiver: int) -> None:
-    """One of an item goes from one hero to another. Part of a larger transaction."""
+def pass_on(db, giver: int, item_id: str, receiver: int, amount: int = 1) -> None:
+    """So many of an item go from one person to another. Part of a larger transaction."""
     row = db.execute("SELECT properties, object_type FROM objects WHERE object_id=?", (item_id,)).fetchone()
-    if row is None or not use_up(db, giver, item_id, delete=False):
+    if row is None or not (amount := use_up(db, giver, item_id, amount, delete=False)):
         return  # the GM took it away while the turn waited
     if row["object_type"] != "item" and db.execute(
             "SELECT 1 FROM object_links WHERE relation='contains' AND to_object_id=?", (item_id,)).fetchone():
-        # The giver keeps some of them, so this one becomes a thing of its own.
+        # The giver keeps some of them, so these become a thing of their own.
         item_id = create_item_instance(db, archetype_id_for_instance(db, item_id), overrides=read_sheet(row["properties"]))
     db.execute("INSERT INTO object_links (relation, from_object_id, to_object_id, properties) "
                "VALUES ('contains', ?, ?, ?)",
                (get_character_inventory_container(db, receiver), item_id,
-                json.dumps({"quantity": 1, "attuned": False, "equipment_location": ""})))
+                json.dumps({"quantity": amount, "attuned": False, "equipment_location": ""})))
 
 
-def use_up(db, character_id: int, item_id: str, delete: bool = True) -> bool:
-    """One fewer of an item somebody carries. Part of a larger transaction."""
+def use_up(db, character_id: int, item_id: str, amount: int = 1, delete: bool = True) -> int:
+    """So many fewer of an item somebody carries, and how many there were to take. Part of a
+    larger transaction."""
     open_nodes = [get_character_inventory_tree(db, character_id)]
     while open_nodes:
         node = open_nodes.pop()
@@ -434,7 +435,8 @@ def use_up(db, character_id: int, item_id: str, delete: bool = True) -> bool:
             (node["object_id"], item_id),
         ).fetchone()
         properties = read_sheet(link["properties"])
-        left = (_whole(properties.get("quantity", 1)) or 1) - 1
+        had = max(_whole(properties.get("quantity", 1)) or 1, 1)
+        left = had - amount
         if left > 0:
             db.execute(
                 "UPDATE object_links SET properties=? WHERE id=?",
@@ -444,8 +446,8 @@ def use_up(db, character_id: int, item_id: str, delete: bool = True) -> bool:
             db.execute("DELETE FROM object_links WHERE id=?", (link["id"],))
             if delete:
                 _delete_orphan_item_instance(db, item_id)
-        return True
-    return False
+        return min(amount, had)
+    return 0
 
 
 def set_absent(db, character_id: int) -> None:
@@ -768,7 +770,8 @@ def _truth(outcome: dict) -> str:
                     ends[roll["target"]] = "{} fell"  # from when that could mean dead
     found = [words.format(name) for name, words in ends.items()]
     if item := outcome.get("item"):
-        found.append(f"{item['to']} has {item['name']}" if item.get("to") else
+        many = f" ({item['amount']})" if item.get("amount", 1) > 1 else ""
+        found.append(f"{item['to']} has {item['name']}{many}" if item.get("to") else
                      f"{item['who']} {'has' if item['change'] == 'gets' else 'gave away'} {item['name']}")
     if change := outcome.get("party_change"):
         found.append(_CHANGES[change["change"]].format(change["person"]))

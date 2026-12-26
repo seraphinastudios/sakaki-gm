@@ -1425,7 +1425,14 @@ _TAKING = r"(?:(?:take|grab|seize|snatch|collect|loot|lift)s?|picks?\s+up)\s+"
 # Behind these a sentence speaks of something else than the thing itself.
 _ASIDE = re.compile(
     r"\b(?:with|while|because|on|onto|in|into|at|to|for|from|off|about|by|as|if|out|under|behind|beside)\b", re.IGNORECASE)
-_NOT_DONE = re.compile(r"\b(?:asks?|tells?|begs?|orders?|offers?|refuses?|pretends?|wants?|would)\b", re.IGNORECASE)
+# "I ask Odile to come and give", but not "I ask Odile for a drink and give".
+_NOT_DONE = re.compile(
+    r"\b(?:offers?|refuses?|pretends?|wants?|would)\b|\b(?:asks?|tells?|begs?|orders?)(?:\s+\w+){1,3}(?:\s+to\b|\s*[:,])",
+    re.IGNORECASE)
+# What may stand before "I give": "First", "At the door".
+_OPENING = (
+    r"(?:(?:first|next|finally|\w+ly|(?:at|in|on|near|beside|behind|by|inside|outside|with)"
+    r"(?!\s+(?:case|the\s+time)\b)(?:\s+\w+){1,4}?)\s+)?")
 _MONEY = frozenset("gold silver copper platinum electrum coin coins money gp sp cp pieces".split())
 _BAGS = frozenset("bag bags sack sacks purse pouch chest box handful pile some few many all full".split())
 # Said of a thing, these mean that it is not there, or that somebody has it.
@@ -1448,7 +1455,8 @@ def _deeds(verbs: str, people: list[Person], action: str):
     silent = _silent(action)
     names = "|".join(["i", "we", *filter(None, map(_name_pattern, people))])
     deed = re.compile(
-        rf"(\W*(?:(?:then|and|so|now|but)\b\W*)*((?:{names})(?:['’]ll|\s+will)?\s+)?(?:(?:\w+ly|then|now|just)\s+)?)"
+        rf"(\W*(?:(?:then|and|so|now|but)\b\W*)*({_OPENING}(?:{names})(?:['’]ll|\s+will)?\s+)?"
+        r"(?:(?:\w+ly|also|then|now|just|(?:try|tries|decides?)\s+to)\s+)*)"
         rf"{verbs}(.*)", re.IGNORECASE | re.DOTALL)
     for a, b in parts(action):
         sentence = next((s[0] for s in re.finditer(r"[^.!?;…]*[.!?;…]*", silent) if s.end() > a), "")
@@ -1458,27 +1466,66 @@ def _deeds(verbs: str, people: list[Person], action: str):
             yield found[1], found[3]
 
 
+_NUMBERS = {word: number for number, word in enumerate(
+    "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen "
+    "eighteen nineteen twenty".split(), 1)} | {"both": 2} | {
+    word: 10 * number for number, word in enumerate("thirty forty fifty sixty seventy eighty ninety".split(), 3)}
+_TIMES = {"dozen": 12, "hundred": 100, "thousand": 1000}
+_SOME_OF = re.compile(rf"\b(\d+|all|{'|'.join([*_NUMBERS, *_TIMES])})\s+of\b", re.IGNORECASE)
+
+
+def _stems(text) -> list[str]:
+    """The words of a thing's name, "arrows" as "arrow"."""
+    return [word.removesuffix("s") if len(word) > 3 else word for word in _words(text)]
+
+
+def _amount(what: str, item: dict, owner: Person | None = None) -> dict:
+    """How many of a stack change hands: the number right before its name, or all of them for "all",
+    "my arrows" and whatever is taken from its ``owner``. Otherwise one. Never more than there are."""
+    had = max(store._whole(item.get("quantity")) or 1, 1)
+    said, name = _WORD.findall(re.sub(r"(?<=\d),(?=\d{3})", "", what.casefold())), set(_stems(item["name"]))
+    at = next((n for n, word in enumerate(said) if name & set(_stems(word))), len(said))
+    end = at
+    while end < len(said) and name & set(_stems(said[end])):
+        end += 1
+    whose = {"of", "the", "my", "his", "her", "their", "its", "them", *(_words(owner.name) if owner else ())}
+    before, count, mine, number = said[:at], [], False, 0
+    while before and before[-1] in whose:
+        mine |= before.pop() == "my"
+    while before and (before[-1].isdecimal() or before[-1] in _NUMBERS or before[-1] in _TIMES):
+        count.insert(0, before.pop())
+    for word in count:
+        number = max(number, 1) * _TIMES[word] if word in _TIMES else number + (_NUMBERS.get(word) or int(word))
+    if not count:
+        several = any(word.endswith("s") and not word.endswith("ss") for word in said[at:end])
+        whole = before[-1:] == ["all"] or mine and several or owner and before[-1:] not in (["a"], ["an"])
+        number = had if whole else 1
+    return {"amount": min(max(number, 1), had), "had": had}
+
+
 def _handed(scene: Scene, actor: Person, controls: set[str], action: str, thing: set[str]) -> dict | None:
     """What a hero of this player gives to somebody else of the party, in the player's own words.
     Referees see that somebody gets it, and not that somebody else had it."""
     mine = [p for p in scene.people if p.party and p.name in controls]
+    thing = set(_stems(" ".join(thing)))
     for before, given in _deeds(_GIVING, mine, action):
         to, what = _receiver(scene, given)
         if to is None:
             continue
-        whole_words = set(_words(what))
-        words = set(_words(re.split(r"(?<!\bone )\bof\b", what)[0]))  # not the rope in "the end of the rope"
-        named = set(_words(before)) | whole_words
+        whole_words = set(_stems(what))
+        # Not the rope in "the end of the rope", but the arrows in "five of my arrows".
+        words = set(_stems(re.split(r"\bof\b", _SOME_OF.sub(r"\1", what))[0]))
+        named = set(_words(before)) | set(_words(what))
         givers = [actor] if re.search(r"\bmy\b", what, re.IGNORECASE) else sorted(
             (p for p in mine if p is not to), key=lambda p: (not _called(p, named), p is not actor))
         for whole in (True, False):  # "the silver key" before any other key
             for giver in givers:
                 for item in giver.items:
-                    name = _words(item["name"])
+                    name = _stems(item["name"])
                     if name and giver is not to and (set(name) <= (whole_words if "of" in name else words) or not whole and (
                             name[-1] in words or thing and thing <= set(name))):
                         return {"change": "gives", "when": "always", "check": None, "name": item["name"],
-                                "who": giver.name, "id": item["id"], "to": to.name}
+                                "who": giver.name, "id": item["id"], "to": to.name, **_amount(what, item)}
     return None
 
 
@@ -1495,10 +1542,11 @@ def _receiver(scene: Scene, given: str) -> tuple[Person | None, str]:
     return None, ""
 
 
-def _taken(scene: Scene, actor: Person, action: str) -> tuple[Person, dict] | None:
-    """Whose thing the hero takes, when its owner lies there or has given up."""
+def _taken(scene: Scene, actor: Person, action: str) -> tuple[Person, dict, dict] | None:
+    """Whose thing the hero takes, and how many, when its owner lies there or has given up."""
     for _before, what in _deeds(_TAKING, [actor], action):
-        words, heard = set(_words(_ASIDE.split(what)[0])), set(_words(what))
+        thing = _ASIDE.split(what)[0]
+        words, heard = set(_stems(thing)), set(_words(what))
         if re.search(r"\bmy\b", what, re.IGNORECASE):
             continue
         named = [p for p in scene.people if p is not actor and _called(p, heard)]
@@ -1506,10 +1554,10 @@ def _taken(scene: Scene, actor: Person, action: str) -> tuple[Person, dict] | No
             if person.party or not person.visible or not (person.down or person.state.get("surrendered")):
                 continue
             for item in person.items:
-                name = _words(item["name"])
-                own = not named and any(_words(i["name"]) == name for i in actor.items)
+                name = _stems(item["name"])
+                own = not named and any(_stems(i["name"]) == name for i in actor.items)
                 if name and not own and (set(name) <= words or named and name[-1] in words):
-                    return person, item
+                    return person, item, _amount(thing, item, person)
     return None
 
 
@@ -1561,11 +1609,11 @@ def _read_item(raw: dict, scene: Scene, actor: Person, controls: set[str], actio
         return None
     if handed := _handed(scene, actor, controls, counts, words):
         return handed
+    if taken := _taken(scene, actor, counts):  # its owner is beaten, so no roll stands in the way
+        return {"change": "takes", "when": "always", "check": None, "name": taken[1]["name"],
+                "who": taken[0].name, "id": taken[1]["id"], "to": actor.name, **taken[2]}
     # What stands in the way of the action also stands before the thing.
     hurdle = next((c["id"] for c in checks if c["kind"] != "attack"), None)
-    if taken := _taken(scene, actor, counts):
-        return {"change": "takes", "when": "success" if hurdle else "always", "check": hurdle, "name": taken[1]["name"],
-                "who": taken[0].name, "id": taken[1]["id"], "to": actor.name}
     if not words or wish.get("change") not in ("gets", "gives") or not clear(wish) or scene.fight:
         return None
     if wish["when"] == "always" and hurdle:
@@ -2335,9 +2383,12 @@ def what_happened(outcome: dict, facts: list[str]) -> list[str]:
         lines.append(f"{who} It hits{' very hard' if roll['critical'] else ''}.{end}")
     lines.extend(_said(outcome.get("said")))
     if item := outcome.get("item"):
+        amount, had = item.get("amount", 1), item.get("had", 1)
+        what = item["name"] + (f" ({'all' if amount == had else f'{amount} of'} {had})" if had > 1 else "")
+        has = f"{item['to']} has {'them' if amount > 1 else 'it'} now."
         lines.append(
-            f"{item['to']} takes from {item['who']}: {item['name']}. {item['to']} has it now." if item["change"] == "takes" else
-            f"{item['who']} gives {item['to']}: {item['name']}. {item['to']} has it now." if item.get("to") else
+            f"{item['to']} takes from {item['who']}: {what}. {has}" if item["change"] == "takes" else
+            f"{item['who']} gives {item['to']}: {what}. {has}" if item.get("to") else
             f"{item['who']} {'has now' if item['change'] == 'gets' else 'gives away'}: {item['name']}.")
     lines += [f"{name} is on their feet and nobody's captive, so {name} is not taken along"
               f"{' and stays behind' if outcome['move_to'] else ''}." for name in outcome.get("not_along", ())]

@@ -624,7 +624,7 @@ class TurnEngine:
                 if item["change"] == "gets":
                     store.hand_over(db, item["holder"], item["name"])
                 elif item.get("to_id"):
-                    store.pass_on(db, item["holder"], item["id"], item["to_id"])
+                    store.pass_on(db, item["holder"], item["id"], item["to_id"], item.get("amount", 1))
                 else:
                     store.use_up(db, item["holder"], item["id"])
             # Before they travel: whoever joined comes along, and whoever left stays here.

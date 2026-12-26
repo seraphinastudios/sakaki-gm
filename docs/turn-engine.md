@@ -213,9 +213,12 @@ a check that succeeds, and money and potions never come this way. The thing then
 and undo takes it back.
 
 "I hand Bram the rope" moves the rope to Bram, whatever it is and whatever the referee says (`prompts._handed`). Only the player's own heroes
-give, and whoever acts gives first. The words must be plain: "I give Bram a hand on the rope" and "I offer to give" move nothing. To somebody outside the party goes only what came from the story. When it isn't clear who gets it, the hero keeps it.
+give, and whoever acts gives first. The words must be plain: "I give Bram a hand on the rope" and "I offer to give" move nothing.
+Of a stack, as many go as the player says: the number right before the name ("five arrows"), all of them for "all" or "my arrows",
+otherwise one, and never more than there are (`prompts._amount`). The storyteller hears the number that moved. To somebody outside the party goes only what came from the story. When it isn't clear who gets it, the hero keeps it.
 
-"I take Wren's greatclub" moves it to the hero when Wren lies there or has given up (`prompts._taken`). To pick up what the place's text, a
+"I take Wren's greatclub" moves it to the hero when Wren lies there or has given up (`prompts._taken`),
+the whole stack unless the player names a number. That takes no roll, so a roll for something else in the action doesn't stop it. To pick up what the place's text, a
 known fact or a story shows here is never refused as made up. Everyday things such as a lantern are still not recorded.
 
 A secret that needs a roll gets one: when the referee names it for a fitting question or look but forgets the check, code adds Persuasion or

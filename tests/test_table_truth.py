@@ -1,4 +1,6 @@
 """What is really so: who has a thing, whom a blow meets, where the party is, and what is told of it."""
+import json
+
 import pytest
 from table_campaign import (  # noqa: F401 - no_fight is a fixture
     Dice, Pair, Script, attack, change, check, data, no_fight, sees, verdict,
@@ -488,6 +490,69 @@ def test_other_plain_words_give_too(tmp_path, action):
     assert names(db, ids.tess) == [] and names(db, ids.bram) == ["Longsword", "Dagger"]
 
 
+@pytest.mark.parametrize("action", [
+    "First I give Bram my dagger.", "At the door I give Bram my dagger.", "I also give Bram my dagger.",
+    "I try to give Bram my dagger.", "I decide to give Bram my dagger.", "I ask Odile for a drink and give Bram my dagger."])
+def test_a_few_words_more_do_not_keep_a_thing_back(tmp_path, action):
+    _done, db, ids, _script = one(tmp_path, action, verdict())
+    assert names(db, ids.tess) == [] and names(db, ids.bram) == ["Longsword", "Dagger"]
+
+
+@pytest.mark.parametrize("action", [
+    "I ask Odile to come here and give Bram my dagger.", "I tell Odile: go and give Bram the dagger.",
+    "I would wait and give Bram my dagger.", "I try not to give Bram my dagger.",
+    "In case he falls I give Bram my dagger."])
+def test_what_somebody_else_may_do_hands_nothing_over(tmp_path, action):
+    _done, db, ids, _script = one(tmp_path, action, verdict())
+    assert names(db, ids.tess) == ["Dagger"] and names(db, ids.bram) == ["Longsword"]
+
+
+def stack(db, who, name, many):
+    give(db, who, name)
+    item = next(i for i in person(db, who).items if i["name"] == name)
+    with db:
+        db.execute("UPDATE object_links SET properties=? WHERE relation='contains' AND to_object_id=?",
+                   (json.dumps({"quantity": many}), item["id"]))
+
+
+def count(db, who, name):
+    return sum(item["quantity"] for item in person(db, who).items if item["name"] == name)
+
+
+@pytest.mark.parametrize("name, words, moves", [
+    ("Gold pieces", "five gold pieces", 5), ("Gold pieces", "my gold pieces", 20), ("Gold pieces", "1,000 gold pieces", 20),
+    ("Arrows", "my arrows", 20), ("Arrows", "all the arrows", 20), ("Arrows", "all of my arrows", 20),
+    ("Arrows", "five of my arrows", 5), ("Arrows", "my twelve arrows", 12), ("Arrows", "a dozen arrows", 12),
+    ("Arrows", "an arrow", 1), ("Arrows", "one of my arrows", 1), ("Arrows", "the arrows", 1),
+    ("Arrow", "3 arrows", 3), ("Torch", "my torch", 1)])
+def test_as_many_of_a_stack_change_hands_as_the_player_says(tmp_path, name, words, moves):
+    action = f"I give Bram {words}."
+    script = Pair([verdict()], views=[sees(action)], checks=[fine()])
+    game, db, ids, _seen = play(tmp_path, script, foe=False)
+    stack(db, ids.tess, name, 20)
+    before = list(db.iterdump())
+    turn(game, ids, action)
+    assert (count(db, ids.tess, name), count(db, ids.bram, name)) == (20 - moves, moves)
+    many = "all 20" if moves == 20 else f"{moves} of 20"
+    assert f"Tess gives Bram: {name} ({many})." in script.told[0] and f"({many})" in script.checked[0]
+    game.undo()
+    assert (count(db, ids.tess, name), count(db, ids.bram, name)) == (20, 0)
+    assert [line for line in db.iterdump() if "object" in line] == [line for line in before if "object" in line]
+
+
+@pytest.mark.parametrize("action, moves", [
+    ("I take Snikket's gold coins.", 20), ("I take the gold coins from Snikket.", 20), ("I take a gold coin from Snikket.", 1),
+    ("I take five of Snikket's gold coins.", 5), ("I take thirty gold coins from Snikket.", 20)])
+def test_the_whole_stack_of_a_beaten_enemy_is_taken(tmp_path, action, moves):
+    def ready(db, ids):
+        stack(db, ids.snikket, "Gold coins", 20)
+        captive(db, ids.snikket)
+
+    _done, db, ids, script = one(tmp_path, action, verdict(), ready=ready)
+    assert (count(db, ids.snikket, "Gold coins"), count(db, ids.tess, "Gold coins")) == (20 - moves, moves)
+    assert f"Gold coins ({'all' if moves == 20 else f'{moves} of'} 20)" in script.told[0]
+
+
 def test_whoever_greets_the_party_on_arrival_stays(tmp_path):
     script = Pair([go("The mill")], ["Odile steps from behind the crates."], {"event": "They met Odile.", "left": ["Odile"]},
                   views=[sees("To the mill!", leaves=True)], checks=[fine()])
@@ -549,6 +614,19 @@ def test_the_weapon_of_a_beaten_enemy_can_be_taken(tmp_path, action, state):
     assert "Tess takes from Snikket: Greatclub." in script.told[0]
     game.undo()
     assert names(db, ids.snikket) == ["Greatclub"]
+
+
+@pytest.mark.parametrize("action, roll", [
+    ("I take the greatclub from Snikket and sneak to the door.", check()),
+    ("I take Snikket's greatclub and look around.", check(kind="ability", skill="none", ability="wis"))])
+def test_a_failed_roll_for_something_else_leaves_the_weapon_with_whoever_took_it(tmp_path, action, roll):
+    def ready(db, ids):
+        give(db, ids.snikket, "Greatclub")
+        captive(db, ids.snikket)
+
+    done, db, ids, script = one(tmp_path, action, verdict(checks=[roll]), 2, ready=ready)
+    assert not done.outcome["rolls"][0]["success"] and "Tess takes from Snikket: Greatclub." in script.told[0]
+    assert "Greatclub" in names(db, ids.tess) and names(db, ids.snikket) == []
 
 
 @pytest.mark.parametrize("action", ["I take the greatclub from Snikket.", "I take my greatclub.", "I take Bram's greatclub."])

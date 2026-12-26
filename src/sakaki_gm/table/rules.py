@@ -974,6 +974,7 @@ def resolve(scene: Scene, actor: Person, verdict: dict, rng: random.Random, then
             outcome["facts"].append(item["fact"])
     if (item := verdict.get("item")) and earned(item):
         outcome["item"] = {key: item[key] for key in ("change", "name", "who", "id", "to")}
+        outcome["item"] |= {key: item[key] for key in ("amount", "had") if key in item}
         outcome["item"]["holder"] = scene.by_name(item["who"]).id
         outcome["item"]["to_id"] = scene.by_name(item["to"]).id if item["to"] else None
     _take_along(run, verdict.get("along"))
