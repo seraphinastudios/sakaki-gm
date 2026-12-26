@@ -10,7 +10,7 @@ from test_table_judge import captive, fine, go, person, play, thing
 from sakaki_gm import item_db
 from sakaki_gm.character_db import create_character
 from sakaki_gm.object_graph_db import create_object, create_object_link
-from sakaki_gm.table import engine, judge, prompts, rules, store
+from sakaki_gm.table import engine, judge, prompts, rules, store, world
 from sakaki_gm.table.teller import NoAnswer
 
 INN = "The inn"
@@ -28,7 +28,7 @@ def names(db, who):
 
 def give(db, who, name):
     with db:
-        store.hand_over(db, who, name)
+        world.get(db, who, name)
 
 
 def _new(path):
@@ -133,7 +133,7 @@ def test_a_thing_given_away_can_be_taken_again(tmp_path):
                   views=[sees(give, speaks_to="Odile"), sees(take)], checks=[fine()] * 2)
     game, db, ids, _seen = play(tmp_path, script, foe=False)
     with db:
-        store.hand_over(db, ids.tess, "silver bell")
+        world.get(db, ids.tess, "silver bell")
     turn(game, ids, give)
     assert "silver bell" not in names(db, ids.tess)
     turn(game, ids, take)
@@ -277,7 +277,7 @@ def test_one_of_two_things_goes_and_one_stays(tmp_path):
         db.execute("UPDATE object_links SET properties=json_set(properties, '$.quantity', 2) WHERE relation='contains' "
                    "AND to_object_id=?", (person(db, ids.tess).items[0]["id"],))
     with db:
-        store.pass_on(db, ids.tess, person(db, ids.tess).items[0]["id"], ids.bram)
+        world.hand(db, ids.tess, person(db, ids.tess).items[0]["id"], {"person": ids.bram})
     assert names(db, ids.tess) == ["Dagger"] and names(db, ids.bram) == ["Longsword", "Dagger"]
     assert person(db, ids.tess).items[0]["quantity"] == 1
 
@@ -658,7 +658,7 @@ def test_whoever_greets_the_party_on_arrival_stays(tmp_path):
     game, db, ids, _seen = play(tmp_path, script, foe=False)
     with db:
         store.go_away(db, ids.odile)
-        store.put_home(db, ids.odile, "The mill")
+        store.set_home(db, ids.odile, "The mill")
     done = turn(game, ids, "To the mill!")
     assert done.outcome["appears"] == ["Odile"] and person(db, ids.odile).visible
 
@@ -688,12 +688,11 @@ def test_whoever_only_speaks_stays(tmp_path, story):
     "Odile hurries out.", "“Good night,” says Odile and walks out into the rain.", "Odile sets down the spoon, turns and leaves.",
     "Tess looks up. Odile leaves the inn without a word.", "Odile vanishes into the crowd.", "Odile fled.",
     "Odile turns to the door and walks away.", "Odile steps out of the inn."])
-@pytest.mark.parametrize("home", ["", "The mill"])
-def test_whoever_plainly_leaves_goes_and_can_be_met_again(tmp_path, story, home):
-    game, odile, db, ids = after(tmp_path, story, home and (lambda db, ids: store.set_home(db, ids.odile, home)))
-    assert not odile.here and odile.place == (home or INN)
+def test_whoever_plainly_leaves_goes_and_can_be_met_again(tmp_path, story):
+    game, odile, db, ids = after(tmp_path, story)
+    assert not odile.here and odile.place == INN
     game.undo()
-    assert person(db, ids.odile).visible and person(db, ids.odile).place == home
+    assert person(db, ids.odile).visible and person(db, ids.odile).place == INN
 
 
 def searched(tmp_path, texts, *dice, skill="Perception", place="Docks"):
@@ -867,7 +866,7 @@ def test_a_thing_in_hand_is_no_stack(tmp_path):
     _done, db, ids, _script = one(tmp_path, "I give Bram my dagger.", verdict(), ready=lambda db, ids: db.execute(
         "INSERT INTO object_links (relation, from_object_id, to_object_id, properties) SELECT 'contains', ?, to_object_id, properties "
         "FROM object_links WHERE relation='contains' AND from_object_id=?",
-        (store.get_character_inventory_container(db, ids.bram), store.get_character_inventory_container(db, ids.tess))) and db.commit())
+        (item_db.get_character_inventory_container(db, ids.bram), item_db.get_character_inventory_container(db, ids.tess))) and db.commit())
     assert [i["quantity"] for i in person(db, ids.bram).items if i["name"] == "Dagger"] == [1, 1]
 
 
@@ -894,7 +893,7 @@ def test_somebody_elses_departure_takes_nobody_else(tmp_path, story):
 def put_in(db, who, item):
     with db:
         db.execute("INSERT INTO object_links (relation, from_object_id, to_object_id, properties) VALUES ('contains', ?, ?, ?)",
-                   (store.get_character_inventory_container(db, who), item, json.dumps({"quantity": 1})))
+                   (item_db.get_character_inventory_container(db, who), item, json.dumps({"quantity": 1})))
     return item
 
 

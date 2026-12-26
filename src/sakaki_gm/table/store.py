@@ -10,12 +10,10 @@ import hashlib
 import json
 import re
 import sqlite3
-import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from sakaki_gm.campaign_roles import (
-    ALLYISH_ROLE_TOKENS,
     HOSTILE_ROLE_TOKENS,
     PLAYERISH_ROLE_TOKENS,
     campaign_role_tokens,
@@ -25,21 +23,13 @@ from sakaki_gm.campaigns import restore_campaign_from_backup
 from sakaki_gm.character_db import _is_design_scaffold
 from sakaki_gm.db import migrate
 from sakaki_gm.gm import _resolve_location_object, world_value
-from sakaki_gm.item_db import (
-    ITEM_INSTANCE_PREFIX,
-    _delete_orphan_item_instance,
-    archetype_id_for_instance,
-    create_item,
-    create_item_instance,
-    get_character_inventory_container,
-    get_character_inventory_tree,
-    get_character_items,
-)
+from sakaki_gm.item_db import get_character_items
 from sakaki_gm.object_graph_db import get_navigation_exits
-from sakaki_gm.seat_db import character_recorded_places
 from sakaki_gm.skill_db import get_character_skills
+from sakaki_gm.table import world
 from sakaki_gm.table.spells import catalog, known_spells
 
+FROM_STORY = world.FROM_STORY
 PUBLIC_KINDS = ("character", "place", "quest", "note", "world")
 # More than the recap waits for, so that no line falls between the two.
 STORY_LINES = 40
@@ -50,11 +40,6 @@ CONDITIONS = (
     "grappled",
 )
 KNOWN_FACTS = 15
-
-# Roles are free text. Only a role made of nothing but these words is the party's,
-# so "ally of the marsh king" and "non-player character" are not. A seat proves
-# nothing: the desk gives one to every role that mentions a player.
-_PARTY_WORDS = PLAYERISH_ROLE_TOKENS | ALLYISH_ROLE_TOKENS | {"character", "main", "member", "hero"}
 
 # Not enough to recognise somebody by.
 _TITLES = frozenset(
@@ -84,7 +69,6 @@ def ensure_tables(db) -> None:
     CREATE TABLE IF NOT EXISTS table_scene (
         character_id INTEGER PRIMARY KEY
             REFERENCES characters(id) ON DELETE CASCADE,
-        visible INTEGER NOT NULL DEFAULT 1,
         attacked INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE IF NOT EXISTS table_labels (
@@ -102,12 +86,6 @@ def ensure_tables(db) -> None:
         character_id INTEGER PRIMARY KEY
             REFERENCES characters(id) ON DELETE CASCADE,
         name TEXT NOT NULL
-    );
-    CREATE TABLE IF NOT EXISTS table_homes (
-        character_id INTEGER PRIMARY KEY
-            REFERENCES characters(id) ON DELETE CASCADE,
-        place TEXT NOT NULL,
-        hidden INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE IF NOT EXISTS table_turns (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -153,6 +131,7 @@ def ensure_tables(db) -> None:
         data TEXT NOT NULL
     );
     """)
+    world.carry_over(db)
 
 
 # --- secrets -----------------------------------------------------------------
@@ -211,12 +190,13 @@ def set_present(db, character_id: int, *, visible: bool = True) -> None:
 
 def put_on_scene(db, character_id: int, visible: bool) -> None:
     """Part of a larger transaction. Someone who was deleted is skipped."""
-    db.execute(
-        "INSERT INTO table_scene (character_id, visible) "
-        "SELECT id, ? FROM characters WHERE id=? "
-        "ON CONFLICT (character_id) DO UPDATE SET visible=excluded.visible",
-        (int(visible), character_id),
-    )
+    world.put(db, character_id, world.party_place(db, make=True), hidden=not visible)
+
+
+def put_attacked(db, character_id: int) -> None:
+    """Blows have fallen between them and the party. Part of a larger transaction."""
+    db.execute("INSERT OR REPLACE INTO table_scene (character_id, attacked) "
+               "SELECT id, 1 FROM characters WHERE id=?", (character_id,))
 
 
 def set_home(db, character_id: int, place: str, *, hidden: bool = False) -> None:
@@ -225,33 +205,18 @@ def set_home(db, character_id: int, place: str, *, hidden: bool = False) -> None
     An empty place means nowhere: they went away, whatever place the desk recorded.
     """
     with db:
-        put_home(db, character_id, place, hidden=hidden)
-
-
-def put_home(db, character_id: int, place: str, *, hidden: bool = False) -> None:
-    """Part of a larger transaction. Someone who was deleted is skipped."""
-    db.execute(
-        "INSERT OR REPLACE INTO table_homes (character_id, place, hidden) "
-        "SELECT id, ?, ? FROM characters WHERE id=?",
-        (place.strip(), int(hidden), character_id),
-    )
-
-
-def stay_behind(db, place: str) -> None:
-    """The party moves on; the others stay where they are and can be met again. Only whom
-    the party takes along stays with it."""
-    along = [p.id for p in load_scene(db).people if p.along]
-    others = f"character_id NOT IN ({','.join('?' * len(along))})"
-    if place:
-        db.execute(
-            "INSERT OR REPLACE INTO table_homes (character_id, place, hidden) "
-            f"SELECT character_id, ?, NOT visible FROM table_scene WHERE {others}", (place, *along),
-        )
-    db.execute(f"DELETE FROM table_scene WHERE {others}", along)
+        at = world.place_id(db, place, make=True) if place.strip() else None
+        spot, here = world.spots(db).get(character_id), world.party_place(db)
+        stays = spot and spot.place == here == at and not spot.away
+        world.put(db, character_id, at, hidden=hidden, away=at == here and not stays)
 
 
 def go_away(db, character_id: int) -> None:
-    """They are gone, and nobody has them along any more. Part of a transaction."""
+    """They leave the scene, and nobody has them along any more. The party meets them when it
+    comes to this place again. Part of a transaction."""
+    spot = world.spots(db).get(character_id)
+    if spot and spot.place == world.party_place(db):
+        world.put(db, character_id, spot.place, hidden=spot.hidden, away=True)
     db.execute("DELETE FROM table_scene WHERE character_id=?", (character_id,))
     row = db.execute("SELECT data FROM table_state WHERE character_id=?", (character_id,)).fetchone()
     if row:
@@ -304,15 +269,24 @@ def keep_label(db, character_id: int, label: str) -> None:
 
 
 def release_labels(db) -> None:
-    """When the party moves on, whoever was gone already gives up their number.
+    """Before the party moves on, whoever is gone already gives up their number.
 
     The players still know the name, so nobody new may take it.
     """
+    here = world.party_place(db)
+    keep = {person for person, spot in world.spots(db).items() if spot.place == here and not spot.away} | {
+        row[0] for row in db.execute("SELECT character_id FROM table_companions")}
     db.execute("INSERT OR REPLACE INTO table_met SELECT character_id, label FROM table_labels")
-    db.execute(
-        "DELETE FROM table_labels WHERE character_id NOT IN "
-        "(SELECT character_id FROM table_scene UNION SELECT character_id FROM table_companions)"
-    )
+    db.executemany("DELETE FROM table_labels WHERE character_id=?", [
+        (row[0],) for row in db.execute("SELECT character_id FROM table_labels").fetchall() if row[0] not in keep])
+
+
+def travel(db, place: str, along=()) -> None:
+    """The party goes there, with whom it takes along. The others stay where they are and
+    can be met again. Part of a larger transaction."""
+    release_labels(db)
+    world.go(db, place, along)
+    db.execute(f"DELETE FROM table_scene WHERE character_id NOT IN ({','.join('?' * len(along))})", tuple(along))
 
 
 def free_name(name: str, taken: set[str]) -> str:
@@ -389,97 +363,6 @@ def put_hit_points(db, character_id: int, hp: int, hp_max: int | None) -> None:
         "UPDATE characters SET data=? WHERE id=?",
         (json.dumps(data, ensure_ascii=False), character_id),
     )
-
-
-# Marks an item that somebody came by in the story.
-FROM_STORY = "from_story"
-
-
-def hand_over(db, character_id: int, name: str) -> None:
-    """Somebody has a thing of the story from now on. Part of a larger transaction."""
-    # The campaign may know the thing already, for example when it was given away before.
-    known = db.execute("SELECT object_id FROM objects WHERE name=? COLLATE NOCASE AND object_type='item'", (name,)).fetchone()
-    item = known["object_id"] if known else create_item(db, name, "Came to the party in the story.", commit=False)
-    db.execute("INSERT INTO object_links (relation, from_object_id, to_object_id, properties) "
-               "VALUES ('contains', ?, ?, ?)",
-               (get_character_inventory_container(db, character_id),
-                create_item_instance(db, item, overrides={FROM_STORY: True}),
-                json.dumps({"quantity": 1, "attuned": False, "equipment_location": ""})))
-
-
-def pass_on(db, giver: int, item_id: str, receiver: int, amount: int = 1) -> None:
-    """So many of an item go from one person to another. Part of a larger transaction."""
-    row = db.execute("SELECT properties, object_type FROM objects WHERE object_id=?", (item_id,)).fetchone()
-    if row is None or not (amount := use_up(db, giver, item_id, amount, delete=False)):
-        return  # the GM took it away while the turn waited
-    if row["object_type"] != "item" and db.execute(
-            "SELECT 1 FROM object_links WHERE relation='contains' AND to_object_id=?", (item_id,)).fetchone():
-        # The giver keeps some of them, so these become a thing of their own.
-        if of := archetype_id_for_instance(db, item_id):
-            item_id = create_item_instance(db, of, overrides=read_sheet(row["properties"]))
-        else:  # written by hand, so there is no catalog entry to make another one from
-            copy = f"{ITEM_INSTANCE_PREFIX}{uuid.uuid4().hex}"
-            db.execute("INSERT INTO objects (object_id, name, object_type, geography_kind, description, properties) "
-                       "SELECT ?, name, object_type, geography_kind, description, properties FROM objects WHERE object_id=?", (copy, item_id))
-            item_id = copy
-    bag = get_character_inventory_container(db, receiver)
-    if same := _same_stack(db, bag, item_id):
-        db.execute("UPDATE object_links SET properties=? WHERE id=?",
-                   (json.dumps({**same[1], "quantity": max(_whole(same[1].get("quantity", 1)) or 1, 1) + amount}, ensure_ascii=False), same[0]))
-        _delete_orphan_item_instance(db, item_id)
-        return
-    db.execute("INSERT INTO object_links (relation, from_object_id, to_object_id, properties) "
-               "VALUES ('contains', ?, ?, ?)",
-               (bag, item_id, json.dumps({"quantity": amount, "attuned": False, "equipment_location": ""})))
-
-
-def _same_stack(db, bag: str, item_id: str) -> tuple[int, dict] | None:
-    """The link to just such a thing in this bag, with its properties. Nothing that is worn, no bag,
-    and nothing without an entry in the catalog: two of those only look alike."""
-    def kind(object_id: str):
-        row = db.execute("SELECT name, description, properties, object_type FROM objects WHERE object_id=?", (object_id,)).fetchone()
-        full = db.execute("SELECT 1 FROM object_links WHERE relation='contains' AND from_object_id=?", (object_id,)).fetchone()
-        of = object_id if row["object_type"] == "item" else archetype_id_for_instance(db, object_id)
-        single = full or of is None or row["object_type"] == "container"
-        return None if single else (of, row["name"], row["description"], read_sheet(row["properties"]), row["object_type"])
-
-    wanted = kind(item_id)
-    for link in db.execute("SELECT id, to_object_id, properties FROM object_links "
-                           "WHERE relation='contains' AND from_object_id=? ORDER BY id", (bag,)).fetchall():
-        properties = read_sheet(link["properties"])
-        if wanted and not (properties.get("attuned") or properties.get("equipment_location")) and kind(link["to_object_id"]) == wanted:
-            return link["id"], properties
-    return None
-
-
-def use_up(db, character_id: int, item_id: str, amount: int = 1, delete: bool = True) -> int:
-    """So many fewer of an item somebody carries, and how many there were to take. Part of a
-    larger transaction."""
-    open_nodes = [get_character_inventory_tree(db, character_id)]
-    while open_nodes:
-        node = open_nodes.pop()
-        open_nodes.extend(node["children"])
-        if not any(child["object_id"] == item_id for child in node["children"]):
-            continue
-        link = db.execute(
-            "SELECT id, properties FROM object_links "
-            "WHERE relation='contains' AND from_object_id=? AND to_object_id=? ORDER BY id",
-            (node["object_id"], item_id),
-        ).fetchone()
-        properties = read_sheet(link["properties"])
-        had = max(_whole(properties.get("quantity", 1)) or 1, 1)
-        left = had - amount
-        if left > 0:
-            db.execute(
-                "UPDATE object_links SET properties=? WHERE id=?",
-                (json.dumps({**properties, "quantity": left}, ensure_ascii=False), link["id"]),
-            )
-        else:
-            db.execute("DELETE FROM object_links WHERE id=?", (link["id"],))
-            if delete:
-                _delete_orphan_item_instance(db, item_id)
-        return min(amount, had)
-    return 0
 
 
 def set_absent(db, character_id: int) -> None:
@@ -833,8 +716,7 @@ def _tell_apart(db, people: list[Person]) -> None:
         person.name = labels.get(person.id) or free_name(person.sheet_name, taken)
 
 
-# Things that can share a word with a place's name without being the place.
-NOT_PLACES = ("character", "container", "item", "item_instance")
+NOT_PLACES = world.NOT_PLACES
 
 
 def find_place(db, text: str) -> dict | None:
@@ -871,17 +753,14 @@ def load_scene(db, played=None) -> Scene:
             if _is_place(row["target"], row["relation"])
         })
         place = {**place, "public": public_text(db, "place", place["object_id"])}
-    present = {
-        row["character_id"]: row
-        for row in db.execute("SELECT * FROM table_scene")
-    }
+    attacked = {row[0] for row in db.execute("SELECT character_id FROM table_scene WHERE attacked")}
+    at, here = world.spots(db), world.party_place(db)
     states = {
         row["character_id"]: read_sheet(row["data"])
         for row in db.execute("SELECT * FROM table_state")
     }
     spell_names = catalog(db)
     were = dict(db.execute("SELECT character_id, old_role FROM table_companions").fetchall())
-    homes = {row["character_id"]: row for row in db.execute("SELECT * FROM table_homes")}
     people = []
     killed = _killed_before(db)
     for row in db.execute(
@@ -891,14 +770,12 @@ def load_scene(db, played=None) -> Scene:
         if _is_design_scaffold(data):
             continue
         role = campaign_role_tokens(row["campaign_role"])
-        party = role <= _PARTY_WORDS and bool(
-            role & (PLAYERISH_ROLE_TOKENS | ALLYISH_ROLE_TOKENS)
-        )
+        party = world.of_the_party(row["campaign_role"])
         if not party and row["id"] in killed:
             states[row["id"]] = {"dead": True, **states.get(row["id"], {})}
-        places = character_recorded_places(db, row["object_id"])
-        on_scene = present.get(row["id"])
-        home = homes.get(row["id"])
+        spot = None if party else at.get(row["id"])
+        on_scene = bool(spot) and spot.place == here and not spot.away
+        fought = on_scene and row["id"] in attacked
         people.append(Person(
             id=row["id"],
             name=row["name"],
@@ -906,24 +783,24 @@ def load_scene(db, played=None) -> Scene:
             role=row["campaign_role"],
             data=data,
             party=party,
-            here=party or on_scene is not None,
-            visible=party or bool(on_scene and on_scene["visible"]),
+            here=party or on_scene,
+            visible=party or on_scene and not spot.hidden,
             player=party and bool(role & PLAYERISH_ROLE_TOKENS),
             companion=party and not role & PLAYERISH_ROLE_TOKENS,
             was=were.get(row["id"], ""),
             hostile=not party and not states.get(row["id"], {}).get("surrendered") and (
                 role_has_any(row["campaign_role"], HOSTILE_ROLE_TOKENS)
                 and not states.get(row["id"], {}).get("calm")
-                or bool(on_scene and on_scene["attacked"])
+                or fought
             ),
-            fought=bool(on_scene and on_scene["attacked"]),
+            fought=fought,
             public=public_text(db, "character", row["id"]),
             items=get_character_items(db, row["id"]),
             skills=[dict(skill) for skill in get_character_skills(db, row["id"])],
             state=_state_now(states.get(row["id"], {}), hit_points(data)),
             spells=known_spells(db, row["id"], data, spell_names),
-            place=home["place"] if home else places[0]["name"] if places else "",
-            lurks=bool(home and home["hidden"]),
+            place=spot.name if spot else "",
+            lurks=bool(spot) and spot.hidden and not on_scene,
         ))
     _tell_apart(db, people)
     fight = _fight_now(db, people)
@@ -931,7 +808,7 @@ def load_scene(db, played=None) -> Scene:
         person.player |= person.party and person.id in (
             (fight or {}).get("played", ()) if played is None else played)
     recap = db.execute("SELECT text FROM table_recap WHERE id=1").fetchone()
-    world = world_value(db, "prompt", "")
+    prompt = world_value(db, "prompt", "")
     open_facts = db.execute(
         "SELECT id, text, needs_roll FROM table_facts WHERE revealed_turn IS NULL ORDER BY id"
     ).fetchall()
@@ -958,7 +835,7 @@ def load_scene(db, played=None) -> Scene:
             {**dict(row), "public": public_text(db, "note", row["id"])}
             for row in db.execute("SELECT id, title, content FROM notes ORDER BY id").fetchall()
         ],
-        world=world if isinstance(world, str) else "",
+        world=prompt if isinstance(prompt, str) else "",
         world_public=public_text(db, "world", "prompt"),
         recap=recap["text"] if recap else "",
         lines=public_lines(db, limit=STORY_LINES),

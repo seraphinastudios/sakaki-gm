@@ -7,6 +7,7 @@ the same dice.
 
 from __future__ import annotations
 
+import copy
 import json
 import random
 import sqlite3
@@ -17,7 +18,7 @@ from dataclasses import dataclass, replace
 
 from sakaki_gm.character_db import delete_character, update_character
 from sakaki_gm.gm import _write_events
-from sakaki_gm.table import combat, companions, judge, plans, prompts, rules, spells, store
+from sakaki_gm.table import combat, companions, judge, plans, prompts, rules, spells, store, world
 from sakaki_gm.table.rules import TurnRefused
 from sakaki_gm.table.teller import Answer, NoAnswer, Question, Teller, _clean
 
@@ -32,6 +33,7 @@ THINK_SECONDS = 20
 CHECK_SECONDS, LATE_SECONDS = 10, 60
 # The role of somebody whose arrival is being told. It counts for nothing.
 ARRIVING = "arriving"
+MISTAKE = "The table made a mistake. Nothing has changed; please try again or say it differently."
 
 
 class StoryWaiting(RuntimeError):
@@ -40,6 +42,10 @@ class StoryWaiting(RuntimeError):
     The text names models and server errors. Like that of ``NoAnswer``, it is for
     the GM page; players only need to know that the table waits.
     """
+
+
+class Outdated(RuntimeError):
+    """The list changed between the story and the saving, so the story is no longer true."""
 
 
 class ChangedSinceTurn(RuntimeError):
@@ -70,6 +76,57 @@ class Turn:
     machine: str
 
 
+def _still_there(now: world.List, item: dict) -> bool:
+    """Whether a thing can still change hands, or the Game Master took it or its holder away."""
+    return item["holder"] in now.people and (item["change"] == "gets" or now.has(item["holder"], item["id"]))
+
+
+def turn_changes(now: world.List, people: list, outcome: dict, tally: rules.Tally, left=()) -> list[dict]:
+    """What a settled turn changes on the list, in order, written down before anything is changed."""
+    changes, by_id, place = [], {p.id: p for p in people}, now.party
+    change = outcome.get("party_change") or {}
+    joins = change.get("id") if change.get("change") == "joins" else None
+    for person_id, person in by_id.items():
+        if (person_id in tally.touched or person_id == joins) and tally.hp[person_id] != person.hp:
+            changes.append({"do": "hp", "who": person_id, "hp": tally.hp[person_id], "most": tally.hp_max(person)})
+    changes += [{"do": "spend", "who": who, "thing": thing, "amount": 1} for who, thing in tally.used
+                if now.has(who, thing)]
+    if (item := outcome.get("item")) and _still_there(now, item):
+        who = item["holder"]
+        if item["change"] != "gets":
+            to = {"person": item["to_id"]} if item.get("to_id") in by_id else {"place": place}
+            changes.append({"do": "hand", "who": who, "thing": item["id"], "to": to, "amount": item.get("amount", 1)})
+        # A thing that lies here is this thing, and not a second one.
+        elif there := next((h for h in now.lying(place) if h.name.casefold() == item["name"].casefold()), None):
+            changes.append({"do": "pick up", "who": who, "place": place, "thing": there.thing})
+        elif held := next(((p.id, i["id"]) for p in people if p.visible and not p.party for i in p.items
+                           if i["name"].casefold() == item["name"].casefold()), None):
+            changes.append({"do": "hand", "who": held[0], "thing": held[1], "to": {"person": who}, "amount": 1})
+        else:
+            changes.append({"do": "get", "who": who, "name": item["name"]})
+    person = by_id.get(change.get("id"))
+    # Before they travel: whoever joins comes along, and whoever leaves stays here.
+    if person and joins and not person.party and not tally.down(person):
+        changes.append({"do": "join", "who": person.id})
+    elif person and change.get("change") == "leaves" and person.companion:
+        changes.append({"do": "leave", "who": person.id})
+    appears = [outcome["ids"][name] for name in outcome["appears"]]
+    others = [p for p in people if not p.party and p.id != joins]
+    if outcome["move_to"]:
+        place = outcome["move_to"]
+        changes.append({"do": "go", "place": place, "along": [
+            p.id for p in others if p.visible and tally.state[p.id].get("along")
+            and (tally.down(p) or tally.surrendered(p))]})
+        changes += [
+            {"do": "put", "who": p.id, "place": place, "hidden": True, "away": False} for p in others
+            if (p.lurks or p.here and not p.visible) and p.id not in appears and store.same_area(place, p.place)]
+    changes += [{"do": "put", "who": p.id, "place": place, "hidden": False, "away": False}
+                for p in others if p.id in appears]
+    changes += [{"do": "put", "who": p.id, "place": place, "hidden": False, "away": True}
+                for p in others if p.id in left]
+    return changes
+
+
 def _strikes(verdict: dict, scene) -> bool:
     spell = verdict["spell"]
     return bool(spell and spell["targets"] and spells.harms(spell["name"])) or any(
@@ -83,7 +140,7 @@ class TurnEngine:
 
     ``emit(kind, data)`` receives what the pages show: ``dice`` (public lines),
     ``story`` (a piece of text), ``withdrawn`` (drop the partial story),
-    ``told`` (the final text), ``corrected`` (that text with a slip put right, perhaps after
+    ``told`` (the final text), ``broken`` (why ``world.check`` stopped a turn, for the GM), ``corrected`` (that text with a slip put right, perhaps after
     the turn) and ``undone``. ``gm`` carries what only the GM
     page may show. ``dice``, ``told`` and ``gm`` name their turn, because a
     resumed turn sends them again.
@@ -365,6 +422,8 @@ class TurnEngine:
         self.db.commit()
         row = self.db.execute("SELECT seq FROM sqlite_sequence WHERE name='table_turns'").fetchone()
         turn_id = (row["seq"] if row else 0) + 1
+        if not create:
+            self._try(outcome)
         self.snapshots.take(turn_id)
         with self.db:
             if create:
@@ -403,9 +462,11 @@ class TurnEngine:
             notes = self._take_notes(scene, actor, outcome, story, sure=not checking)
         try:
             self._save(row, scene, actor, outcome, dice, story, notes, told)
-        except BaseException:
+        except BaseException as exc:
             if checking:
                 checking.drop()
+            if isinstance(exc, (Outdated, world.Broken)):
+                self._take_story_back(turn_id, exc)
             raise
         if checking and self.later:
             self._check = checking
@@ -416,8 +477,14 @@ class TurnEngine:
 
     def _tell(self, row, scene, actor, outcome) -> Answer:
         """Tell the story and keep it, so that nobody hears two versions of it."""
-        # The GM may have changed hit points while the turn was waiting.
-        rules.replay(scene, outcome)
+        # The GM may have changed something while the turn was waiting. The story is told of
+        # what is true now, and it is saved only while that is still so.
+        tally = rules.replay(scene, outcome)
+        if not outcome.get("arrivals"):
+            now = world.look(self.db, scene.people)
+            if outcome.get("item") and not _still_there(now, outcome["item"]):
+                outcome["item"] = None
+            outcome["changes"] = turn_changes(now, scene.people, outcome, tally)
         place = scene.place
         if outcome["move_to"]:
             place = store.find_place(self.db, outcome["move_to"])
@@ -613,37 +680,9 @@ class TurnEngine:
             store.put_telling(db, row["id"], line.lastrowid, place)
             if store.load_scene(db).fight is None:
                 store.no_fight(db)  # also when the GM ended it by hand
-            # Counted from what is there now; the GM may have changed it meanwhile.
             tally = rules.replay(store.load_scene(db), outcome)
-            for person_id in tally.touched:
-                person = tally.people[person_id]
-                if tally.hp[person_id] != person.hp:
-                    store.put_hit_points(db, person_id, tally.hp[person_id], tally.hp_max(person))
-                store.put_state(db, person_id, tally.state[person_id])
-            for person_id, item in tally.used:
-                store.use_up(db, person_id, item)
-            if item := outcome.get("item"):
-                if item["change"] == "gets":
-                    store.hand_over(db, item["holder"], item["name"])
-                elif item.get("to_id"):
-                    store.pass_on(db, item["holder"], item["id"], item["to_id"], item.get("amount", 1))
-                else:
-                    store.use_up(db, item["holder"], item["id"])
-            # Before they travel: whoever joined comes along, and whoever left stays here.
-            companions.settle(db, outcome.get("party_change"))
-            if outcome["move_to"]:
-                db.execute(
-                    "INSERT OR REPLACE INTO world (key, value) VALUES ('location', ?)",
-                    (outcome["move_to"],),
-                )
-                # Whoever does not travel with the party stays behind.
-                store.release_labels(db)
-                store.stay_behind(db, scene.location)
-                for person in store.load_scene(db).people:
-                    if person.lurks and store.same_area(outcome["move_to"], person.place):
-                        store.put_on_scene(db, person.id, False)
-            for name in outcome["appears"]:
-                store.put_on_scene(db, ids[name], True)
+            self._change_world(outcome, tally, [
+                (scene.by_id(ids.get(name)) or scene.by_name(name)).id for name in notes["left"]])
             for person in outcome.get("arrivals", []):
                 self._welcome(person["id"])
             for name, person_id in ids.items():
@@ -652,15 +691,7 @@ class TurnEngine:
                 target = scene.by_id(ids.get(roll["target"]))
                 hostile = rules.hostile_act(roll["kind"], roll.get("inflicts", ""), target)
                 if hostile and not roll["reaction"]:
-                    db.execute(
-                        "UPDATE table_scene SET attacked=1 WHERE character_id=?",
-                        (ids[roll["target"]],),
-                    )
-            for name in notes["left"]:
-                person = scene.by_id(ids.get(name)) or scene.by_name(name)
-                store.go_away(db, person.id)
-                if not person.place:  # else they are at home again
-                    store.put_home(db, person.id, scene.location)
+                    store.put_attacked(db, ids[roll["target"]])
             for fact in outcome["facts"]:
                 db.execute(
                     "UPDATE table_facts SET revealed_turn=? WHERE id=?",
@@ -678,6 +709,52 @@ class TurnEngine:
             )
             after = self.snapshots.fingerprint()
         self.snapshots.mark_done(row["id"], edited, after)
+
+    def _take_story_back(self, turn_id: int, why: Exception) -> None:
+        """Nothing was saved. The turn waits, to be told again with what is true now or dropped."""
+        with self.db:
+            self.db.execute("UPDATE table_turns SET story='' WHERE id=?", (turn_id,))
+        self.emit("withdrawn", None)
+        if isinstance(why, world.Broken):
+            self.emit("broken", {"rules": why.rules})
+        raise StoryWaiting(str(why)) from why
+
+    def _change_world(self, outcome: dict, tally: rules.Tally, left=()) -> None:
+        """Bring the list to where the turn leaves it, and see that nothing else happened to it.
+        Part of a transaction, which a ``world.Broken`` has to take back."""
+        db = self.db
+        people = list(tally.people.values())
+        before = world.look(db, people)
+        if outcome.get("changes") not in (None, turn_changes(before, people, outcome, tally)):
+            raise Outdated("The Game Master changed something that this story tells of.")
+        changes = turn_changes(before, people, outcome, tally, left)
+        for person_id in tally.touched:
+            store.put_state(db, person_id, tally.state[person_id])
+        for change in changes:
+            if change["do"] == "hp":
+                store.put_hit_points(db, change["who"], change["hp"], change["most"])
+            elif change["do"] in ("join", "leave"):
+                companions.settle(db, outcome["party_change"])
+            elif change["do"] == "go":
+                store.travel(db, change["place"], change["along"])
+            else:
+                world.change(db, change)
+        for person_id in left:
+            store.go_away(db, person_id)
+        world.check(before, world.look(db, store.load_scene(db).people), changes)
+
+    def _try(self, outcome: dict) -> None:
+        """The turn on the list before its story is told, and all of it taken back again."""
+        self.db.commit()
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            scene = store.load_scene(self.db, self.played)
+            self._change_world(outcome, rules.replay(scene, copy.deepcopy(outcome)))
+        except world.Broken as exc:
+            self.emit("broken", {"rules": exc.rules})
+            raise TurnRefused(MISTAKE) from exc
+        finally:
+            self.db.rollback()
 
     def _welcome(self, person_id: int) -> None:
         """Whoever arrived belongs to the party from now on. Part of a transaction."""

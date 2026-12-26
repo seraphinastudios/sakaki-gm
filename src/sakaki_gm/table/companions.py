@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 
 from sakaki_gm.campaign_roles import HOSTILE_ROLE_TOKENS, role_has_any
-from sakaki_gm.table import prompts, rules, spells, store
+from sakaki_gm.table import prompts, rules, spells, store, world
 from sakaki_gm.table.store import Person, Scene
 from sakaki_gm.table.teller import NoAnswer
 
@@ -29,7 +29,7 @@ def recruit(db, person: Person) -> None:
                (person.id, person.role or ""))
     _put_role(db, person.id, "companion")
     db.execute("DELETE FROM table_scene WHERE character_id=?", (person.id,))
-    db.execute("DELETE FROM table_homes WHERE character_id=?", (person.id,))
+    world.put(db, person.id, None)  # the party is together
     if person.hp is None:
         store.put_hit_points(db, person.id, rules.PLAIN_HP, rules.PLAIN_HP)
     gave_up = bool(person.state.get("surrendered"))

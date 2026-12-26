@@ -1,6 +1,6 @@
 # One list of the whole world (design for the next update)
 
-Status: approved on 2026-12-25 and being built, see [the order](#pull-requests-in-order). It builds on the
+Status: approved on 2026-12-25 and being built, see [the order](#pull-requests-in-order). Numbers 1 and 2 are done. It builds on the
 [turn engine](turn-engine.md), [items and copies](item-instances.md) and the [web table](web-table.md). Names and numbers of the
 program as it is now are those of `eb0ebed`. Times and sizes marked "target" are aims that nobody has measured yet.
 
@@ -511,6 +511,10 @@ Each one leaves a game that can be played.
 | 6 | `questions.py`, with what the search finds: both judges, comparing, the buttons for the player, not on the list; recorder and playback. The game switches over | The exam reaches the numbers above with the real AI. Its recordings are in. |
 | 7 | Delete the old referee and judge | No exam sentence gets worse. About 2,000 lines are gone (target). |
 | 8 | Shorter story, check and recap prompts from the list | The recap knows who lives. No weighty thing from nowhere stays in a story. |
+
+Number 2 leaves three things of its chapters to later numbers, where they are used first: who can tell a secret and what it is about, healing in the entry of a potion, and the page
+that tells the Game Master which things had two holders (until then `metadata` keeps their names). Of the check, rules 1 to 3, 5 and 6 hold for all
+that a turn writes down; what a new thing may be, and who may act, comes with the moves.
 
 If number 6 misses its numbers, the game stays with the old referee, on top of the list and the check from number 2. The worst faults are cured by then.
 

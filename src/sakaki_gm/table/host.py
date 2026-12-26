@@ -655,6 +655,8 @@ class Table:
                 self.publish("corrected", data)
             elif kind == "gm":
                 self.publish("gm", data, to="gm")
+            elif kind == "broken":
+                self.trouble = f"The turn does not fit the list of the world: {' '.join(data['rules'])}"
             elif kind == "undone":
                 pass  # "changed" follows
 

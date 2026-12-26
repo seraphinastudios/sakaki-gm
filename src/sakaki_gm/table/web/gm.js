@@ -11,8 +11,8 @@ const STATUS = {
 const EDITED = {
   characters: "people and their numbers", log: "the story or whispers", notes: "notes",
   quests: "quests", world: "the world or the place", objects: "places and items",
-  object_links: "places and items", table_facts: "secrets", table_public: "public texts",
-  table_scene: "who is present", table_turns: "the story or whispers",
+  object_links: "where people and things are", table_facts: "secrets", table_public: "public texts",
+  table_scene: "who was attacked", table_turns: "the story or whispers",
   table_state: "conditions and spell slots", table_fight: "the fight",
   table_whispers: "the story or whispers",
   character_skills: "skills",
