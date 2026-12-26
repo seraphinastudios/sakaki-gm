@@ -371,7 +371,7 @@ What counts as known to everybody is meant strictly: the stories and actions tha
 Of people, places and things that are not here, players find what the stories told. The public text of somebody who is away may be written for the next meeting already.
 A past event comes with the part of its story that the words are about. The check of the new story knows it too, and an old story told again word for word is noticed.
 
-Limits: Chinese and Japanese names are found only as they stand between two signs or spaces, not as a part of a longer run.
+Limits: Chinese and Japanese names are found only as they stand between two signs or spaces, not as a part of a longer run, and of a long story in them the part that is shown may miss the words.
 
 ### After every turn
 

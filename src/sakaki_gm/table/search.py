@@ -28,10 +28,15 @@ _SMALL = frozenset(
     "tell tells say says said want wants try tries wait waits open opens close closes go goes went walk walks come comes "
     "turn turns stand stands sit sits about there here back out off again very just also "
     "ich und der die das den dem des ein eine einen einem einer mit von auf aus bei nach ist sind war nicht "
-    "sie wir ihr ihm ihn sein seine mein meine dass wie wer was wenn dann noch auch zum zur".split())
+    "sie wir ihr ihm ihn sein seine mein meine dass wie wer was wenn dann noch auch zum zur "
+    "we he me my it is am be do go so no if in on at to of or as by up us an ok oh ah hm "
+    "er es wo da ja zu im ob um du".split())
 
 
 def ensure(db) -> None:
+    columns = [row["name"] for row in db.execute("PRAGMA table_info(table_search)")]
+    if columns and columns != ["title", "body", "told", "key", "secret"]:
+        db.execute("DROP TABLE table_search")  # of another version, and all of it can be made again
     db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS table_search USING fts5("
                "title, body, told, key UNINDEXED, secret UNINDEXED, tokenize='porter unicode61 remove_diacritics 2')")
 
@@ -135,7 +140,7 @@ def refresh(db) -> int:
 
 def _query(text: str) -> str:
     words = dict.fromkeys(w.lower() for w in _WORD.findall(text) if w.lower() not in _SMALL and (
-        len(w) > 2 or not w.isascii() or len(w) == 2 and w[0].isupper()))
+        len(w) > 2 or len(w) == 2 and w[0].isupper() or w[0] > "\u2e7f"))  # "Bo" and "李"
     return " OR ".join(f'"{word}"' for word in list(words)[:40])
 
 

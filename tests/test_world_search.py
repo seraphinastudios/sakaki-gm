@@ -199,6 +199,24 @@ def test_names_are_found_in_any_letters(tmp_path):
         assert search.find(db, text, whom=search.PLAYERS) == [("event", line)]
 
 
+def test_small_words_are_no_names(tmp_path):
+    db, _path, _ids = campaign(tmp_path)
+    tell(db, ("GM", "We wait. It is late."), *[("GM", f"Day {n} goes by.") for n in range(store.STORY_LINES)],
+         ("GM", "Something rings: the silver bell!"))
+    look_up(db, "x")
+    for text in ("We take it.", "Is it here?", "In we go!", "à"):
+        assert not search.find(db, text, whom=search.PLAYERS)
+    assert look_up(db, "We take it.").hits["gm"][0][0] == "thing"
+
+
+def test_an_index_of_another_version_is_made_anew(tmp_path):
+    db, _path, _ids = campaign(tmp_path)
+    db.execute("DROP TABLE table_search")
+    db.execute("CREATE VIRTUAL TABLE table_search USING fts5(title, body, key UNINDEXED, secret UNINDEXED)")
+    store.ensure_tables(db)
+    assert search.find(db, "bell", whom=search.GM)
+
+
 def test_a_thing_that_is_nowhere_says_no_place(tmp_path):
     db, _path, _ids = campaign(tmp_path)
     with db:

@@ -429,7 +429,7 @@ def check_facts(scene: Scene, actor: Person, action: str, outcome: dict, facts: 
     # The storyteller read these too, so what they name is not invented.
     remembered = scene.looked_up.get("players", {})
     lines += [f"Known for long: {record['known']}" for record in remembered.get("records", ())]
-    lines += [f"Told long ago: {event['part']}" for event in remembered.get("earlier", ())
+    lines += [f"Told long ago, may be different now, and nobody finds or gets it again: {event['part']}" for event in remembered.get("earlier", ())
               if not prompts.told_dead(event["told"], scene)]
     return lines
 
