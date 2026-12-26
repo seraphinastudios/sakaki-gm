@@ -41,7 +41,7 @@ sleeps: "the night" when they go to sleep or rest until morning, "an hour" for a
 # A question of its own, for an action that names somebody who is elsewhere. Inside the long one,
 # and as a plain yes or no, models did not see it.
 NOW = "now"
-FACING = (NOW, "later", "goes there first", "letter or magic", "only about them", "shouts far", "somebody else")
+FACING = (NOW, "later", "goes there first", "letter or magic", "only about them", "shouts far", "somebody else here")
 _AFAR = """A player of a D&D game writes what NAME does; "I" is NAME. WHO is at another place, far away. Which one fits the words? Answer in JSON.
 First "verb": the words that say what NAME does with WHO. Then "how":
 "now": NAME speaks to WHO or touches them, as if WHO stood here. "I ask WHO for bread." "WHO, come here!" "I give WHO a kiss."
@@ -50,7 +50,7 @@ First "verb": the words that say what NAME does with WHO. Then "how":
 "letter or magic": "I send WHO a note." "I cast Sending and tell WHO that we live."
 "only about them": "I ask Cole where WHO is." "I think of WHO." "What would WHO do?" "I look for WHO." "I look at the picture of WHO: I miss you, WHO."
 "shouts far": "I yell as loud as I can, so that WHO hears it in the village."
-"somebody else": another one who is only called alike, such as the guard or the innkeeper of this place. "I ask the guard here for the way."
+"somebody else here": another one of that name or trade, who does stand here. "I ask the guard at this door." "Innkeeper, a beer!" "I bow to the priest of this temple."
 """
 JUDGE = """You watch over fair play at a D&D table. The player of NAME wrote what NAME does; "I" is NAME.
 Code cut it into numbered parts. Players say what their own character tries, says, thinks and feels.

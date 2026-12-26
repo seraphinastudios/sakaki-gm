@@ -340,9 +340,26 @@ def test_only_who_is_addressed_and_elsewhere_is_asked_about(tmp_path, action, as
         assert asked(**change) == ""
 
 
+@pytest.mark.parametrize("known_as, action, asks", [
+    ("Odile the innkeeper", "Odile, wait for me!", True), ("Odile the innkeeper", "Innkeeper, two beers!", False),
+    ("the guard", "Guard, let us in!", False), ("Guard", "Guard, let us in!", False),
+    ("Innkeeper", "Innkeeper, two beers!", False), ("Old smith", "I ask the smith for nails.", False),
+    ("Miller", "I ask the miller for flour.", False), ("Miller", "I ask Miller for flour.", True),
+    ("Captain Rook", "I ask Rook for help.", True), ("Captain Rook", "I ask the captain for help.", False)])
+def test_a_trade_is_no_name(tmp_path, known_as, action, asks):
+    """Any place may have a guard of its own, and to refuse wrongly is worse than to miss one."""
+    _game, db, ids, _rng = table(tmp_path, 1)
+    scene = store.load_scene(db)
+    scene.location = "The inn"
+    odile = scene.by_id(ids.odile)
+    odile.visible, odile.here, odile.place, odile.known_as = False, False, "The far mill", known_as
+    odile.public = "The innkeeper."
+    assert bool(prompts.addressed_from_afar(scene, action)) is asks
+
+
 @pytest.mark.parametrize("how, refused", [
     ({"verb": "ask", "how": "now"}, True), ({"verb": "ask", "how": "later"}, False),
-    ({"verb": "ask", "how": "somebody else"}, False), ({"how": "perhaps"}, False), ("now", False), (None, False)])
+    ({"verb": "ask", "how": "somebody else here"}, False), ({"how": "perhaps"}, False), ("now", False), (None, False)])
 def test_whoever_is_elsewhere_is_not_spoken_to(tmp_path, how, refused):
     game, db, ids, _rng = table(tmp_path, 1)
     asked = []
@@ -404,7 +421,7 @@ def test_a_story_that_shows_somebody_who_is_elsewhere_goes_to_the_editor(tmp_pat
 
 @pytest.mark.parametrize("known_as, text, named", [
     ("Man with the scar", "Rain falls with a hiss, and a man laughs.", False),
-    ("Man with the scar", "The man with the scar nods.", True),
+    ("Man with the scar", "The man with the scar nods.", False),
     ("Man with the scar", "The man nods. Rain falls with a hiss on a scar in the rock.", False),
     ("Odile the innkeeper", "Tess gives it to Odile's hand.", True), ("Brother Will", "She will nod.", False),
     ("Captain Odile", "Odile nods.", True), ("Bo", "Bo nods.", True),

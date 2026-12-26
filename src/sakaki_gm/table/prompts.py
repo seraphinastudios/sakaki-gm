@@ -1940,33 +1940,35 @@ def elsewhere(scene: Scene, place: str) -> list[Person]:
     return found
 
 
+def _own_names(person: Person, text: str) -> set[str]:
+    """What only this person is called: "odile" for "Odile the innkeeper". Never a trade or a
+    description, since any place may have a guard or a man with a scar of its own."""
+    common = {word for token in _WORD.findall(person.public) if token[:1].islower() for word in _words(token)}
+    names = {word for token in _WORD.findall(person.name) if token[:1].isupper() for word in _words(token)}
+    return {name for name in names - common - _TITLES - _FOLK
+            if not re.search(rf"\b(?:the|this|that|an?|my|our)\s+{re.escape(name)}\b", text, re.IGNORECASE)}
+
+
 def absent(scene: Scene, outcome: dict, text: str) -> list[Person]:
-    """Whom a text names and who is not there in this part of the story: by the whole name, or by a
-    part of it with a capital letter, as "Odile" for "Odile the innkeeper". Never "a man" for "Man with
-    the scar", and never by what somebody here is called too."""
-    said = f" {' '.join(_words(text))} "
-    capital = {word for token in _WORD.findall(text) if token[:1].isupper() for word in _words(token)}
+    """Whom a text calls by name and who is not there in this part of the story. Never by what
+    somebody here is called too."""
+    said = {word for token in _WORD.findall(text) if token[:1].isupper() for word in _words(token)}
     new = {person["id"] for person in outcome.get("arrivals", ())}
     here = [p for p in scene.people if p.party or p.visible or p.id in new
             or p.name in outcome["appears"] or p.name in outcome.get("along", ())]
-    called = [set(_words(p.name)) for p in here]
-    found = []
-    for person in elsewhere(scene, outcome["move_to"] or scene.location):
-        words = _words(person.name)
-        if not words or person.id in {p.id for p in here}:
-            continue
-        whole = f" {' '.join(words)} " in said and not any(set(words) <= names for names in called)
-        own = {word for token in _WORD.findall(person.name) if token[:1].isupper() for word in _words(token)}
-        if whole or own & capital - _TITLES - set().union(*called):
-            found.append(person)
-    return found
+    taken, there = {word for p in here for word in _words(p.name)}, {p.id for p in here}
+    return [person for person in elsewhere(scene, outcome["move_to"] or scene.location)
+            if person.id not in there and _own_names(person, text) & said - taken]
 
 
 def addressed_from_afar(scene: Scene, action: str) -> Person | None:
-    """Somebody at another place whom the action may address. Whether it does, a model says."""
+    """Somebody at another place whom the action may address by name. Whether it does, a model says."""
     if _addressed([p for p in scene.people if p.party or p.here], action):
         return None
-    return next(iter(_addressed(elsewhere(scene, scene.location), action)), None)
+    for person in elsewhere(scene, scene.location):
+        if any(_addressed([replace(person, name=name)], action) for name in _own_names(person, action)):
+            return person
+    return None
 
 
 def _really_missing(thing: str, actor: Person) -> None:
