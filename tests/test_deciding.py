@@ -751,13 +751,14 @@ def test_a_tool_of_somebody_else_is_no_talk_unless_the_other_judge_heard_talk(pl
 
 
 def test_another_spell_is_asked_about_without_the_second_judge_too(play):
-    t = play("fight")
+    t = play("Snikket stands there")
     wrong = {"do": "cast", "it": "Sacred Flame", "to": "Snikket", "words": "Fireball"}
-    assert t.refused(Judges([wrong], None), "I cast Fireball at Snikket.", who="Bram")
+    ask = t.refused(Judges([wrong], None), "I cast Fireball at Snikket.", who="Bram")
+    assert [label for label, _ in ask.options] == ["Bram casts Sacred Flame on Snikket"]
 
 
 def test_a_spell_that_is_none_is_never_told_as_cast(play):
-    t = play("fight")
+    t = play("Snikket stands there")
     said = t.refused(Judges([{"do": "cast", "to": "Snikket", "words": "Fireball"}], [("words", "")]), "I cast Fireball at Snikket.", who="Bram")
     assert "does not know that spell" in str(said)
 
