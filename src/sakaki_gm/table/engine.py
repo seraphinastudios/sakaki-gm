@@ -675,10 +675,12 @@ class TurnEngine:
         edited = self.snapshots.changed_since(turn_id)
         with self.db:
             self.db.execute("UPDATE table_turns SET story=? WHERE id=?", (new, turn_id))
-            self.db.execute(
-                "UPDATE log SET message=? WHERE message=? AND id=("
-                "SELECT log_id FROM table_tellings WHERE turn_id=? ORDER BY rowid DESC LIMIT 1)",
-                (new, story, turn_id))
+            line = self.db.execute("SELECT id FROM log WHERE message=? AND id=("
+                                   "SELECT log_id FROM table_tellings WHERE turn_id=? ORDER BY rowid DESC LIMIT 1)",
+                                   (story, turn_id)).fetchone()
+            if line:
+                self.db.execute("UPDATE log SET message=? WHERE id=?", (new, line["id"]))
+                store.forget_chapters(self.db, line["id"])
             search.refresh(self.db)
         if edited is not None:  # this was the turn itself, and nobody's edit
             self.snapshots.mark_done(turn_id, edited, self.snapshots.fingerprint())
@@ -885,7 +887,11 @@ class TurnEngine:
         lines = store.public_lines(self.db, after=through)
         if not lines or (len(lines) < RECAP_AFTER_LINES and not force):
             return None
-        batch = prompts.recap_batch(lines)
+        stories = [n for n, line in enumerate(lines) if line["speaker"] == "GM"]
+        if not stories:
+            return None
+        # A long log from before becomes several chapters. Each has a story, or nothing could be told.
+        batch = prompts.recap_batch(lines[:max(RECAP_AFTER_LINES, stories[0] + 1)])
         heroes = [person.name for person in store.load_scene(self.db).people if person.party]
         return {"through": through, "heroes": heroes, "lines": batch, "source": lines[:len(batch)]}
 
@@ -899,7 +905,7 @@ class TurnEngine:
             return prompts.read_recap(self.recapper.tell(
                 prompts.recap_messages(work["heroes"], work["lines"]),
                 max_tokens=500, temperature=0.2,
-            ).value)
+            ).value, {*work["heroes"], *(line.get("actor") or line["speaker"] for line in work["lines"])})
         except NoAnswer:
             return None
 

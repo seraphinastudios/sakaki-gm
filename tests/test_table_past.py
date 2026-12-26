@@ -1,4 +1,5 @@
 """Past events that say the same in other words, with an invented embedding model."""
+import random
 import re
 
 import long_memory
@@ -98,10 +99,39 @@ def test_a_vector_of_another_length_is_no_reason_to_stop(long):
     db, _names = long
     meaning = Invented()
     earlier(db, "I wait.", meaning)
+    many = len(meaning.kept)
     with db:
         db.execute("UPDATE table_vectors SET vector=?", (b"\0" * 8,))
-    assert past.like(db, {n: {"action": "", "told": str(n)} for n in range(3)}, "x", meaning) == []
-    assert earlier(db, "I ask in Karst for Milo.", meaning)[0][0] == story("prisoner")
+    assert earlier(db, "Where is my armour?", meaning)[0][0] == story("smith-order")
+    assert len(meaning.kept) == 2 * many
+
+
+def test_a_slow_server_gets_there_in_several_turns(long, monkeypatch):
+    db, names = long
+    meaning = Invented()
+    monkeypatch.setattr(past, "SECONDS", 1e-9)
+    for turn in range(1, 5):
+        earlier(db, "I wait.", meaning)
+        kept = db.execute("SELECT count(*) FROM table_vectors").fetchone()[0]
+        assert kept == len(meaning.kept) and (kept == 32 * turn or kept >= len(names))
+    assert len(meaning.asked) == 1, "the same action is asked once"
+
+
+def test_words_that_nobody_can_search_for_stop_no_turn(long):
+    db, _names = long
+    with db:
+        db.execute("INSERT INTO log (timestamp, speaker, message, visibility) VALUES ('', 'GM', 'You can.', 'table')")
+    meaning = Invented()
+    meaning.of = lambda texts, *, asked=False, deadline=3: [
+        [1.0, 0.0] if asked or "Orvik" in text else [0.0, 1.0] for text in texts]
+    assert earlier(db, "Can we go to him?", meaning)[0] == [story("miller-debt")]
+
+
+def test_the_longer_the_campaign_the_more_an_event_has_to_stand_out():
+    rng = random.Random(1)
+    for many in (100, 1000, 3000):
+        best = sum(max(rng.gauss(0, 1) for _ in range(many)) for _ in range(40)) / 40
+        assert abs(best - past.by_chance(many)) < 0.25
 
 
 def test_what_both_find_comes_first():

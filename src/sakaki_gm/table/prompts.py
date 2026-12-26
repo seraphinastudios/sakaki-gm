@@ -3191,10 +3191,12 @@ def recap_batch(lines: list[dict]) -> list[dict]:
     return _limited(lines, 7000) or lines[:1]
 
 
-def read_recap(text: str) -> str:
-    """Without the notes in brackets, which some models copy."""
+def read_recap(text: str, names=()) -> str:
+    """Without the marks of the prompt, which some models copy: notes in brackets, and who acts."""
     text = re.sub(r"\s*\[(?:Settled|In truth)[^\]]*\]?", "", text)
-    return re.sub(r"(?:^|(?<=\s))\([^()\n]{1,60}\)\s*(?:GM:\s*)?(?=[A-Z])", "", text).strip()
+    for name in names:
+        text = re.sub(rf"\({re.escape(name)}\)\s*(?:GM:\s*)?", "", text)
+    return text.strip()
 
 
 _HEADLESS = re.compile(

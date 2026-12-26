@@ -125,10 +125,30 @@ ASKED = (  # kind, what a player writes, the event that it is about
 SEEN = 3  # as many past events as a prompt shows
 
 
-def told(db) -> dict[int, str]:
-    """Writes the campaign's past into the log, then more lines than a prompt shows."""
+_WHO = ("the cooper", "a tailor", "the ferry boy", "an old soldier", "the weaver", "two nuns", "a juggler", "the beekeeper",
+        "a tinker", "the bellringer", "a fishwife", "the clerk", "a shepherd", "the barber", "three sailors", "the potter",
+        "a pilgrim", "the falconer", "a gravedigger", "the ropemaker", "a scholar", "the glassblower", "a charcoal burner",
+        "the night watchman", "a midwife")
+_DOES = ("tells of a cousin in the hills", "sells them dried pears", "asks the way to the market", "complains about the taxes",
+         "sings a song about rain", "plays dice and wins", "shows them a scar on one knee", "offers a bed in the barn",
+         "wants to buy their boots", "warns of bandits in the pass", "has lost a glove", "praises the harvest", "drinks too much beer",
+         "prays under an oak", "quarrels with a goose", "mends a net", "carries firewood home", "dreams of the sea", "counts the stars",
+         "sharpens a pair of scissors", "laughs at the mayor's hat", "waits for a coach that is late", "hides from a creditor",
+         "trades salt for wool", "swears never to marry again", "paints a door red", "forgets what day it is", "falls into the ditch",
+         "sneezes all morning", "feeds the pigeons", "teaches them a card trick", "sits by the road and weeps", "looks for a runaway goat",
+         "burns the porridge", "knows a shortcut through the marsh", "boasts of a duel", "reads tea leaves", "repairs a wheel",
+         "refuses to say good morning", "buys a round for everybody")
+
+
+def told(db, many: int = 0) -> dict[int, str]:
+    """Writes the campaign's past into the log, then more lines than a prompt shows. ``many`` ordinary
+    events that nobody asks about make it longer."""
     names = {}
     with db:
+        for number in range(many):
+            who, does = _WHO[number % len(_WHO)], _DOES[(number // len(_WHO) + number) % len(_DOES)]
+            for speaker, text in (("Tess", f"I talk to {who}."), ("GM", f"{who.capitalize()} {does}, on day {number}.")):
+                db.execute("INSERT INTO log (timestamp, speaker, message, visibility) VALUES ('', ?, ?, 'table')", (speaker, text))
         for name, (who, action, story) in EVENTS.items():
             for speaker, text in ((who, action), ("GM", story)):
                 line = db.execute("INSERT INTO log (timestamp, speaker, message, visibility) VALUES ('', ?, ?, 'table')", (speaker, text)).lastrowid
@@ -150,27 +170,34 @@ def score(find) -> dict[str, tuple[int, int, list[str]]]:
     return {kind: (right[kind], sum(k == kind for k, _t, _e in ASKED), missed[kind]) for kind in dict.fromkeys(k for k, _t, _e in ASKED)}
 
 
-def main(folder: Path, meaning=None, pause: float = 0) -> None:
+def main(folder: Path, meaning=None, many: int = 0) -> None:
     """Through ``search.remember``, as in a turn, so with everything that a prompt would show."""
     from table_campaign import campaign
 
-    from sakaki_gm.table import search, store
+    from sakaki_gm.table import past, search, store
 
     db, _path, _ids = campaign(folder)
-    told(db)
+    told(db, many)
     names, took = {story: name for name, (_who, _action, story) in EVENTS.items()}, []
 
     def find(text):
-        time.sleep(pause)
+        if meaning:
+            past._asked[meaning] = text, asked[text]
         scene, begun = store.load_scene(db), time.monotonic()
         search.remember(db, scene, text, meaning)
         took.append(time.monotonic() - begun)
-        return [names.get(event["told"], "the road") for event in scene.looked_up["players"].get("earlier", ())]
+        return [names.get(event["told"], "something ordinary") for event in scene.looked_up["players"].get("earlier", ())]
 
+    if meaning:  # a table gets the vectors of a long past in its first turns
+        while db.execute("SELECT count(*) FROM table_vectors").fetchone()[0] < many + len(EVENTS):
+            search.remember(db, store.load_scene(db), "I wait.", meaning)
+        # All in one request, because a server may limit how many there are in a minute.
+        texts = [text for _kind, text, _event in ASKED]
+        asked = dict(zip(texts, meaning.of(texts, asked=True, deadline=30), strict=True))
     for kind, (right, of, missed) in score(find).items():
         print(f"{kind}: {right} of {of}")
         print("".join(f"   {line}\n" for line in missed), end="")
-    print(f"{sorted(took)[len(took) // 2]:.2f} s in the middle, {max(took):.2f} s at most")
+    print(f"{sorted(took)[len(took) // 2]:.2f} s in the middle, {max(took):.2f} s at most, without asking the model")
 
 
 if __name__ == "__main__":
@@ -184,8 +211,8 @@ if __name__ == "__main__":
     parser.add_argument("--meaning", default="", help="the embedding model; without it only the words count")
     parser.add_argument("--url", default="")
     parser.add_argument("--key-file", type=Path)
-    parser.add_argument("--pause", type=float, default=0, help="seconds between two questions, for a server with a limit")
+    parser.add_argument("--many", type=int, default=0, help="so many ordinary events more")
     args = parser.parse_args()
     key = args.key_file.read_text().strip() if args.key_file else "local"
     with tempfile.TemporaryDirectory() as folder:
-        main(Path(folder), Meaning({"base_url": args.url, "api_key": key}, args.meaning) if args.meaning else None, args.pause)
+        main(Path(folder), Meaning({"base_url": args.url, "api_key": key}, args.meaning) if args.meaning else None, args.many)

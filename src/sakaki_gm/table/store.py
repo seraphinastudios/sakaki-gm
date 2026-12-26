@@ -666,6 +666,11 @@ def _killed_before(db) -> set[int]:
     return found - {None}
 
 
+def forget_chapters(db, line: int) -> None:
+    """The story of this line was corrected. The chapters that were made from it are made again."""
+    db.execute("DELETE FROM table_chapters WHERE through_log_id >= ?", (line,))
+
+
 def public_lines(db, *, after: int = 0, limit: int | None = None) -> list[dict]:
     """Story lines everybody at the table may read, oldest first.
 
