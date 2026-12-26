@@ -274,3 +274,60 @@ def test_a_story_is_told_again_when_the_game_master_changed_what_it_tells_of(tmp
         game.resume()
         assert "silver bell" in asked[0] and "silver bell" not in asked[1]
     assert ("silver bell" in [i["name"] for i in store.load_scene(db).by_id(ids.tess).items]) is not matters
+
+
+@pytest.mark.parametrize("action, reason", [
+    ("I throw my dagger at the wall.", "not theirs"),
+    ("I quickly draw my dagger!", "not theirs"),
+    ("I hand Bram my dagger.", "not theirs"),
+    ("I cut the rope with my dagger.", "not theirs"),
+    ("I ask Odile for my dagger.", ""),
+    ("I grab my dagger and throw it.", ""),
+    ("I throw my mug at the dagger.", ""),
+    ("I raise my hand to the dagger.", ""),
+    ("I throw Odile's dagger at the wall.", ""),
+    ('I say: "I throw my dagger."', ""),
+])
+def test_only_what_the_list_gives_a_hero_is_theirs(tmp_path, action, reason):
+    game, db, ids, _rng = table(tmp_path, 1)
+    scene = store.load_scene(db)
+    tess, odile = scene.by_id(ids.tess), scene.by_id(ids.odile)
+    names = store.known_names(db, scene)
+    assert prompts.not_there(scene, tess, {"Tess"}, action, names) is None
+    odile.items, tess.items = tess.items, []
+    refused = prompts.not_there(scene, tess, {"Tess"}, action, names)
+    assert (refused or {"reason": ""})["reason"] == reason
+    if refused:
+        assert "Odile" not in str(rules.refusal(refused, "Tess"))
+
+
+@pytest.mark.parametrize("action, refused", [
+    ("I ask Odile what she thinks of this place.", True),
+    ("Odile, what do you think?", True),
+    ('"Odile, what do you think?"', True),
+    ("I whisper to Odile that it is cold.", True),
+    ("I ask Bram about Odile.", False),
+    ("I ask Bram whether we should ask Odile.", False),
+    ("I walk to the inn and ask Odile for a room.", False),
+    ("I talk to Odile's horse.", False),
+    ("I shout for Odile.", False),
+    ("Where is Odile?", False),
+])
+def test_nobody_talks_to_somebody_at_another_place(tmp_path, action, refused):
+    game, db, ids, _rng = table(tmp_path, 1)
+    names = store.known_names(db, store.load_scene(db))
+
+    def answer(known, **changes):
+        scene = store.load_scene(db)
+        odile = scene.by_id(ids.odile)
+        for key, value in changes.items():
+            setattr(odile, key, value)
+        return prompts.not_there(scene, scene.by_id(ids.tess), {"Tess"}, action, known)
+
+    gone = {"visible": False, "here": False, "place": "The far mill"}
+    assert answer(names) is None
+    said = answer(names, **gone)
+    assert (str(rules.refusal(said, "Tess")) if said else "") == ("Odile is not here." if refused else "")
+    # Hidden here, or never met: that is not for the players to learn.
+    assert answer(names, visible=False, lurks=True) is None
+    assert answer({}, **gone) is None

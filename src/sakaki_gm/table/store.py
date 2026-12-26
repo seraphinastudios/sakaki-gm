@@ -281,6 +281,12 @@ def release_labels(db) -> None:
         (row[0],) for row in db.execute("SELECT character_id FROM table_labels").fetchall() if row[0] not in keep])
 
 
+def known_names(db, scene) -> dict[int, str]:
+    """By which name the players know everybody they ever met."""
+    return {**{row["character_id"]: row["name"] for row in db.execute("SELECT character_id, name FROM table_met")},
+            **{person.id: person.name for person in scene.people if person.seen}}
+
+
 def travel(db, place: str, along=()) -> None:
     """The party goes there, with whom it takes along. The others stay where they are and
     can be met again. Part of a larger transaction."""
