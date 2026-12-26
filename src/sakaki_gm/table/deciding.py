@@ -6,6 +6,7 @@ for moves that a player chose with a button: then no judge is asked again."""
 from __future__ import annotations
 
 import random
+import re
 import time
 
 from sakaki_gm.table import judge, moves, prompts, world
@@ -15,7 +16,7 @@ from sakaki_gm.table.store import Person, Scene
 from sakaki_gm.table.teller import NoAnswer, Question
 
 # How long the first judge may take, the second once the first has answered, and a small question.
-FIRST, SECOND, SMALL = 15, 6, 8
+FIRST, SECOND, SMALL, AGAIN = 15, 6, 8, 10
 TOGETHER = "The party travels together. Shall all of them go?"
 MEANT = "Is this what you mean?"
 SURE = "That could mean two things. Which one is it?"
@@ -26,7 +27,8 @@ _EARNED = {"comes along": "Persuasion", "gives up": "Intimidation"}
 
 
 # Of these no player's word makes one, whatever a model thinks of it.
-_NEVER_PLAIN = {"potion", "potions", "elixir", "draught", "trank", "heiltrank", "elixier"}
+_NEVER_PLAIN = {"potion", "elixir", "draught", "trank", "heiltrank", "elixier"} | judge._WEAPONS - {"net"}
+_WEAPONS = judge._WEAPONS | {"bow", "axe", "knife"}
 _IT = {"it", "them", "this", "that", "these", "those", "both", "everything", "all"}
 
 
@@ -54,6 +56,7 @@ class Decider:
         self.tally = Tally(scene.people)
         # What the story hears of the action when a part of it was only claimed, and what was not there.
         self.does, self.lost = None, []
+        self.settled = False  # a third question has already said what was meant
 
     def ask(self, asked: tuple, tokens: int = 200) -> Question:
         messages, schema, read = asked
@@ -78,6 +81,7 @@ class Decider:
         finally:
             if second:
                 second.drop()
+        parts = self.parts_kept(parts or {}) if parts is not None else None
         if first is None:
             return self.second_alone(parts)
         found = self.ready(first, parts or {})
@@ -103,6 +107,7 @@ class Decider:
             ask = self.choose(talk, found)
             meant = self.meant(ask)
             if meant is not None and ask.options[meant][1] is talk:
+                self.settled = True
                 return talk
         return found
 
@@ -125,16 +130,24 @@ class Decider:
         """Judge A saw only talk or looks, but something is done. So it is asked once more, without those two,
         and a third question says which of the two answers was meant."""
         try:
-            first = self.teller.ask_json(*q.which(self.scene, self.sheet, self.action, deed=True), max_tokens=500, attempts=1, deadline=FIRST).value
+            first = self.teller.ask_json(
+                *q.which(self.scene, self.sheet, self.action, self.heroes, deed=True), max_tokens=500, attempts=1, deadline=AGAIN).value
         except NoAnswer:
-            raise TurnRefused(f"What exactly does {self.actor.name} do, and with what? Please say it in other words.") from None
-        found, does = self.ready(first, {}), self.does
+            first = None
+        if not first or self.who_acts(first) is not self.actor:
+            raise TurnRefused(f"What exactly does {self.actor.name} do, and with what? Please say it in other words.")
+        before, found = self.does, self.ready(first, {})
+        if all(move["move"] == "missing" for move in found):
+            return found  # perhaps it is plain enough to be here
         self.aimed(found)
-        if all(move["move"] in moves.FREE or move["move"] in ("use", "take") and not q.effects([move], self.actor, self.now) for move in found):
+        if all(move["move"] in moves.FREE or move["move"] in ("use", "take") and not isinstance(
+                move["to"], str) and not q.effects([move], self.actor, self.now) for move in found):
+            self.does = before
             return talk  # to lift a mace while talking
         self.possible(found)
         found = self.settle(self.choose(found, talk))
-        self.does = does if found is not talk else None
+        if found is talk:
+            self.does = before
         return found
 
     def who_acts(self, first: list[dict]) -> Person:
@@ -159,8 +172,11 @@ class Decider:
             other = self.scene.by_id(move["what"]) if move["move"] == "strike" and isinstance(move["what"], int) else None
             if other and not other.party and not move["finish"] and self.tally.down(other) and not self.tally.dead(other):
                 move |= {"finish": True, "guessed": True}  # only when the player says so
-            if other and not move["with"] and set(prompts._words(move["words"])) & set(prompts._words(self.action)) & judge._WEAPONS:
-                raise self.not_there(move["words"])  # no fist in place of a crossbow
+            if other and not move["with"] and set(prompts._words(move["words"])) & set(prompts._words(self.action)) & _WEAPONS:
+                own = [{"name": item["name"], "hidden": False, "id": item["id"]} for item in self.actor.items]
+                if not (fits := prompts._meant_thing(own, move["words"])):
+                    raise self.not_there(move["words"])  # no fist in place of a crossbow
+                move["with"] = fits["id"]
             held = self.now.find(move["what"]) if isinstance(move.get("what"), str) else None
             if move["move"] == "strike" and isinstance(move["what"], str) and (held and held.sort == "money" or (
                     move["what"] not in touched and not self.named(self.name(move["what"])))):
@@ -197,17 +213,33 @@ class Decider:
                     move["count"] -= mine["count"]
         return [move for move in found if move not in own] or [{"move": "look", "part": 1}]
 
+    def parts_kept(self, parts: dict[int, tuple]) -> dict[int, tuple]:
+        """The same for what judge B saw."""
+        def given(part: tuple) -> tuple | None:
+            kind, effect, _many = part
+            return effect if kind == "gives" and effect and self.now.has(self.actor.id, effect[1]) else None
+
+        own = {n: part for n, part in parts.items() if (effect := given(part)) and effect[2] == self.actor.id}
+        parts = {n: (kind, () if n in own else effect, many) for n, (kind, effect, many) in parts.items()}
+        for _kind, (_does, thing, _to), many in own.values():
+            for n, part in parts.items():
+                if given(part) and part[1][1] == thing and part[2] in ("all", self.now.find(thing).amount) and isinstance(many, int):
+                    parts[n] = (*part[:2], -many)  # all but so many
+        return parts
+
     def numbered(self, found: list[dict], ours: dict, theirs: dict) -> None:
         """One judge says how many, and the other only copies how many there are: the number that the player wrote counts."""
-        said = {q._count(word) for word in prompts._words(self.action)}
+        said = {q._count(word) for word in prompts._words(self.action)} - {1}
         if said & {"all", "half"}:
             return
         for effect, many in theirs.items():
             count, held = ours.get(effect), self.now.find(effect[1])
+            names = "|".join(map(re.escape, prompts._words(held.name))) if held else ""
+            one = names and re.search(rf"\b(?:one|1)\s+(?:of\s+\w+\s+)?(?:\w+\s+)?(?:{names}|coin|piece)", self.action, re.IGNORECASE)
             giving = [move for move in found if effect in q.effects([move], self.actor, self.now)]
             if held and len(giving) == 1 and count != many and held.amount in (count, many) and not held.amount in said:
                 stated = many if count == held.amount else count
-                if isinstance(stated, int) and stated in said:
+                if isinstance(stated, int) and stated in (said | {1} if one else said):
                     giving[0]["count"] = ours[effect] = theirs[effect] = stated
 
     def settle(self, ask: Ask) -> list[dict]:
@@ -218,6 +250,7 @@ class Decider:
         if meant is None or self.harsh(ask.options[meant][1]) or any(move.get("guessed") for move in ask.options[meant][1]):
             raise ask
         self.together(ask.options[meant][1])
+        self.settled = len(ask.options) > 1
         return ask.options[meant][1]
 
     def meant(self, ask: Ask) -> int | None:
@@ -252,7 +285,7 @@ class Decider:
         """Whether both judges saw the same change. If not, the player is asked."""
         # The second judge can say nothing of what had no room on the list.
         shown = {line.ref for line in self.sheet.lines}
-        struck = {move["what"] for move in found if move["move"] == "strike"}
+        struck = {move["what"] for move in found if move["move"] == "strike" and not self.harsh([move])}
 
         def aimed(one: tuple) -> tuple:  # to break the club in his hands is to strike him
             holder = self.sight.holder(held) if one[0] == "broken" and (held := self.now.find(one[1])) else None
@@ -336,8 +369,9 @@ class Decider:
                 # A stool that is in the way: nobody needs to have it.
                 or move["move"] == "missing" and len(found) > 1 and (
                     kind in ("words", "looks", "plan", "other") or self.scene.fight and any(one["move"] == "strike" for one in found))
-                # "... and tuck it into my belt" is no thing to use.
-                or move["move"] == "missing" and move["for"] == "use" and kept and kept[-1]["move"] in ("take", "missing") and kind != "drinks"
+                # "... and tuck it into my belt" is no thing to use: judge B sees the same thing taken.
+                or move["move"] == "missing" and move["for"] == "use" and kept and (
+                    (effect := parts.get(move["part"], ("", ()))[1]) and effect == parts.get(kept[-1]["part"], ("", ()))[1])
                 # In a fight there is time for one thing, and the blow is what counts.
                 or (move["move"] == "try" or move["move"] == "say" and kind != "words") and deeds and self.scene.fight
                 or move["move"] == "break" and self.scene.fight and self.unnamed(move) and any(one["move"] == "strike" for one in found)
@@ -454,7 +488,7 @@ class Decider:
 
         deed = []
         try:
-            if not sure and all(move["move"] in ("say", "look") for move in found):
+            if not sure and not self.settled and all(move["move"] in ("say", "look") for move in found):
                 ask(q.any_deed(self.actor, self.action), deed.append)
             for move in found:
                 # What somebody says who gives up is no threat and no lie.
@@ -481,7 +515,7 @@ class Decider:
         kind, what = move["move"], move.get("what")
         if kind == "missing":
             def here(yes) -> None:
-                if yes and not set(prompts._words(move["words"])) & (_NEVER_PLAIN | judge._WEAPONS) and move["for"] in ("take", "use", "break", "make"):
+                if yes and not judge._single(move["words"]) & _NEVER_PLAIN and move["for"] in ("take", "use", "break", "make"):
                     move.update(move=move["for"], what=None, adds=" ".join(move["words"].split()))
 
             if move["words"]:

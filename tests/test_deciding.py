@@ -1023,3 +1023,72 @@ def test_one_speech_has_one_roll(play):
     judges = Judges([{"do": "say", "to": "Odile"}, {"do": "say", "at": 2}], [("words", ""), ("words", "")])
     t.do(judges, "I ask Odile for help. Please, we need it.")
     assert judges.asked.count("hard") == 1
+
+
+def test_a_rope_in_odiles_hands_is_not_odile(play):
+    t = play("inn, Odile has a rope")
+    judges = Judges([{"do": "strike", "it": "Odile", "using": "Dagger"}], [("breaks", "Rope")])
+    assert isinstance(t.refused(judges, "I cut the rope in Odile's hands with my dagger."), deciding.Ask)
+
+
+@pytest.mark.parametrize("sees", [None, [("takes", "Soup bowl"), ("claim", "")], [("takes", "Soup bowl"), ("takes", "")]])
+def test_a_potion_after_a_bowl_is_told_to_be_missing(play, sees):
+    t = play()
+    judges = Judges([{"do": "take", "it": "Soup bowl"}, {"do": "use", "at": 2, "words": "healing potion"}], sees)
+    t.do(judges, "I take the soup bowl. I drink my healing potion.")
+    assert "There is no healing potion in sight" in judges.story
+
+
+def test_a_weapon_in_the_wrong_field_is_still_used(play):
+    t = play("fight")
+    turn = t.do(Judges([{"do": "strike", "it": "Snikket", "words": "dagger"}], [("hits", "Snikket")]), "I attack Snikket with my dagger.")
+    assert "Dagger" in str(turn.outcome["rolls"])
+
+
+def test_the_second_asking_may_find_a_plain_thing(play):
+    t = play()
+    t.do(Judges([{"do": "look"}], [("looks", "")], deed={"deed": "does something"}, here={"kind": "plain", "surely": True}, again={"moves": [
+        {"at": 1, "do": "take", "it": "", "using": "", "to": "", "number": "1", "words": "wooden spoon"}]}), "I take a wooden spoon.")
+    assert t.has("Tess", "wooden spoon") == 1
+
+
+@pytest.mark.parametrize("say", ["I give Bram my gold pieces, every single one.", "I give Bram my gold pieces, down to the last one."])
+def test_every_single_one_is_not_one(play, say):
+    t = play()
+    ask = t.refused(Judges([{"do": "give", "it": "Gold pieces", "to": "Bram", "number": "all"}], [("gives", "Gold pieces", "Bram", "1")]), say)
+    assert len(ask.options) == 2
+
+
+def test_all_but_five_by_judge_b(play):
+    sees = [("gives", "Gold pieces", "Tess", "5"), ("gives", "Gold pieces", "Bram", "all")]
+    t = play()
+    t.do(Judges(None, sees), "I keep five gold pieces, the rest goes to Bram.")
+    assert t.has("Bram", "Gold pieces") == 15 and t.has("Tess", "Gold pieces") == 5
+
+
+def test_all_but_five_by_both_judges(play):
+    t = play()
+    gives = [{"do": "give", "it": "Gold pieces", "to": "Tess", "number": "5"}, {"do": "give", "at": 2, "it": "Gold pieces", "to": "Bram", "number": "all"}]
+    t.do(Judges(gives, [("gives", "Gold pieces", "Tess", "5"), ("gives", "Gold pieces", "Bram", "all")]), "I keep five gold pieces, the rest goes to Bram.")
+    assert t.has("Bram", "Gold pieces") == 15
+
+
+def test_the_second_asking_never_mixes_up_two_heroes(play):
+    t = play()
+    again = {"moves": [{"at": 1, "by": "Bram", "do": "give", "it": "Rope", "using": "", "to": "Odile", "number": "1", "words": ""}]}
+    judges = Judges([{"do": "say", "by": "Tess"}], [("words", "")], deed={"deed": "does something"}, again=again)
+    assert "What exactly does Tess do" in str(t.refused(judges, "Bram hands Odile the rope.", plays=["Bram"]))
+
+
+def test_talk_that_is_settled_is_not_asked_again(play):
+    t = play()
+    judges = Judges([{"do": "say", "to": "Bram"}, {"do": "claim", "at": 2}, {"do": "give", "at": 1, "it": "Silver bell", "to": "Bram"}], [("words", ""), ("claim", "")],
+                    deed={"deed": "does something"}, meant={"meant": "Tess talks to Bram"})
+    t.do(judges, "I promise Bram the bell. A chest of gold falls from the sky.")
+    assert "again" not in judges.asked and "chest of gold" not in judges.story
+
+
+def test_nobody_gets_two_daggers_from_nowhere(play):
+    t = play()
+    for thing in ("two daggers", "healing potions"):
+        assert "in sight" in str(t.refused(Judges([{"do": "take", "words": thing}], [("takes", "")], here={"kind": "plain", "surely": True}), f"I take {thing}."))
