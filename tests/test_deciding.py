@@ -1100,3 +1100,28 @@ def test_nobody_gets_two_daggers_from_nowhere(play):
     t = play()
     for thing in ("two daggers", "healing potions", "hunting bow", "axe"):
         assert "in sight" in str(t.refused(Judges([{"do": "take", "words": thing}], [("takes", "")], here={"kind": "plain", "surely": True}), f"I take {thing}."))
+
+
+def test_a_potion_that_nobody_has_is_no_rest(play):
+    """A real model made an hour's rest of it, and a rest can heal."""
+    t = play("inn, heroes hurt")
+    rests = [{"do": "rest an hour"}]
+    assert "nothing like that here" in str(t.refused(Judges(rests, [("drinks", "")]), "I drink my healing potion."))
+    named = [{"do": "rest an hour", "words": "healing potion"}]
+    judges = Judges(named, [("drinks", "")], here={"kind": "plain", "surely": True})
+    assert "no healing potion" in str(t.refused(judges, "I drink my healing potion."))
+    # Also when the second judge sees no potion: one judge alone gives nobody a rest.
+    ask = t.refused(Judges(rests, [("looks", "")], meant={"meant": "neither"}), "I drink my healing potion.")
+    assert [label for label, _moves in ask.options] == ["Tess rests for an hour", "Tess looks"]
+
+
+def test_a_rest_that_both_judges_see(play):
+    t = play("inn, heroes hurt")
+    done = t.do(Judges([{"do": "rest an hour"}], [("rests", "")]), "We rest for an hour.")
+    assert "short rest" in str(done.outcome["rolls"])
+
+
+def test_the_button_for_what_is_laid_on_a_table(play):
+    t = play("inn")
+    judges = Judges([{"do": "give", "it": "Dagger", "to": "Oak table"}], [("hits", "Odile")], meant={"meant": "neither"})
+    assert "Tess puts down the Dagger" in [label for label, _moves in t.refused(judges, "I leave my dagger on the table.").options]

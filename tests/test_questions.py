@@ -150,11 +150,11 @@ def test_a_table_chopped_or_a_person_struck_is_a_difference_that_matters(at):
     assert other[0]["with"] == t.ref("Dagger")
 
 
-def test_leaving_and_sleeping_matter_and_an_hour_does_not(at):
+def test_leaving_sleeping_and_resting_matter(at):
     t = at("inn")
     assert t.differ(t.picks({"do": "go", "to": "The mill"}), t.sees(("leaves",))) == (set(), set())
     assert t.differ(t.picks({"do": "sleep the night"}), t.sees())[0] == {("sleeps the night",)}
-    assert t.differ(t.picks({"do": "rest an hour"}), t.sees()) == (set(), set())
+    assert t.differ(t.picks({"do": "rest an hour"}), t.sees()) == ({("rests an hour",)}, set())
 
 
 def test_a_new_place_keeps_its_words(at):

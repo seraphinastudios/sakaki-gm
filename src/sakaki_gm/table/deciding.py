@@ -167,6 +167,9 @@ class Decider:
         if any(move["move"] == "missing" and move["for"] == "cast" for move in first):
             raise TurnRefused(_SENTENCES[UNKNOWN_SPELL].format(name=self.actor.name))
         touched = {effect[1] for _kind, effect, _many in parts.values() if effect[1:]}
+        # Who drinks a potion that is on no list does not rest instead.
+        first = [{**move, "move": "missing", "for": "use", "what": None, "to": None}
+                 if move["move"] == "rest" and parts.get(move["part"], ("",))[0] == "drinks" else move for move in first]
         found = self.tidy(self.kept(q.settle_counts(self.on_the_list([self.misnamed(move, touched) if parts else move for move in first]), self.now)), parts)
         for move in found:
             other = self.scene.by_id(move["what"]) if move["move"] == "strike" and isinstance(move["what"], int) else None
