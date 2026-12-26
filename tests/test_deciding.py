@@ -756,9 +756,10 @@ def test_another_spell_is_asked_about_without_the_second_judge_too(play):
     assert t.refused(Judges([wrong], None), "I cast Fireball at Snikket.", who="Bram")
 
 
-def test_odile_is_asked_for_a_spell(play):
-    t = play()
-    t.do(Judges([{"do": "cast", "to": "Odile", "words": "Bless"}], [("words", "")]), "Odile, cast Bless on us!", who="Bram")
+def test_a_spell_that_is_none_is_never_told_as_cast(play):
+    t = play("fight")
+    said = t.refused(Judges([{"do": "cast", "to": "Snikket", "words": "Fireball"}], [("words", "")]), "I cast Fireball at Snikket.", who="Bram")
+    assert "does not know that spell" in str(said)
 
 
 def test_to_draw_ones_own_dagger_is_no_second_move(play):

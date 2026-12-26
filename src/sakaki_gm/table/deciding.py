@@ -113,11 +113,8 @@ class Decider:
         if gone := next((move for move in first if move["move"] == "away"), None):
             raise not_here(self.scene.by_id(gone["what"]).known_as)
         self.does = q.without_claims(first, self.action)
-        for move in first:
-            if move["move"] == "missing" and move["for"] == "cast":
-                if parts.get(move["part"], ("",))[0] != "words":
-                    raise TurnRefused(_SENTENCES[UNKNOWN_SPELL].format(name=self.actor.name))
-                move |= {"move": "say", "to": move["to"] if isinstance(move["to"], int) else None}  # "Odile, cast it!"
+        if any(move["move"] == "missing" and move["for"] == "cast" for move in first):
+            raise TurnRefused(_SENTENCES[UNKNOWN_SPELL].format(name=self.actor.name))
         found = self.tidy(q.settle_counts(self.on_the_list(first), self.now), parts)
         for move in found:
             if move.get("count") == "?":
