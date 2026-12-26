@@ -1920,7 +1920,7 @@ def uses_what_is_gone(scene: Scene, actor: Person, controls: set[str], action: s
             if item["id"] in given and name and not any(word.endswith(name[-1]) for word in owned) and re.match(
                     rf"(?:(?!(?:the|an?|to|at|of|on|in|and|with|from|for)\b)\w+\s+){{0,2}}?{re.escape(name[-1])}s?\b"
                     # and not "my dagger belt"
-                    r"(?=\s*(?:$|[^\w\s'’])|\s+(?:a[st]|to|into|onto|on|in|and|from|for|over|through|against|behind|under|away|aside|"
+                    r"(?=\s*(?:$|[^\w\s'’-])|\s+(?:a[st]|to|into|onto|on|in|and|from|for|over|through|against|behind|under|away|aside|"
                     r"down|out|off|up|with|while|until|then|but|so|across|towards?|like)\b)",
                     uses[1], re.IGNORECASE):
                 return {**no_verdict(""), "possible": False, "reason": NOT_THEIRS}

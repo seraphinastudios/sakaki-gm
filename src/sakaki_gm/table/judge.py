@@ -40,8 +40,9 @@ sleeps: "the night" when they go to sleep or rest until morning, "an hour" for a
 """ + prompts.CAPTIVES
 # Only when the action addresses somebody who is elsewhere.
 _AFAR = """face_to_face: WHO is not here but at another place. true when NAME talks to WHO as if WHO stood here now.
-false for a letter, magic or a thought, for what NAME means to do later, when NAME goes to WHO first, and when NAME
-only talks about WHO or to somebody else.
+false for a letter, magic or a thought, for what NAME means to do later, when NAME goes to WHO first, when NAME
+only talks about WHO or to somebody else, and when NAME may mean another one of that name or trade, such as the guard or the
+innkeeper of this place.
 """
 JUDGE = """You watch over fair play at a D&D table. The player of NAME wrote what NAME does; "I" is NAME.
 Code cut it into numbered parts. Players say what their own character tries, says, thinks and feels.

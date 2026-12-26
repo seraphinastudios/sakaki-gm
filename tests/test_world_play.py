@@ -285,6 +285,7 @@ def test_a_story_is_told_again_when_the_game_master_changed_what_it_tells_of(tmp
     ("I grab my dagger and throw it.", False),
     ("I throw my knife at the target.", False),
     ("I drop my dagger belt.", False),
+    ("I drop my dagger-belt.", False),
     ("I raise my mug and drink.", False),
     ("I raise my hand to the dagger.", False),
     ("I show my friends the dagger on the wall.", False),
