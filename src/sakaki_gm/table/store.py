@@ -560,6 +560,8 @@ class Scene:
     lines: list[dict]
     # Where the party has been so far.
     been: list[str]
+    # The names of all places that the campaign records.
+    places: list[str]
     # The last stories told at this place, with the one about coming here.
     told_here: list[str]
     # Every spell there is a name for, with its level.
@@ -932,6 +934,8 @@ def load_scene(db, played=None) -> Scene:
             "SELECT DISTINCT place FROM (SELECT json_extract(outcome, '$.at') AS place, status FROM table_turns "
             "UNION ALL SELECT json_extract(outcome, '$.move_to'), status FROM table_turns) "
             "WHERE status='done' AND place != ''")],
+        places=[row["name"] for row in db.execute("SELECT name, object_type, geography_kind FROM objects")
+                if _is_place(row, "contains")],
         told_here=_told_here(db),
         spell_names=spell_names,
         searched=_searched(db, location),

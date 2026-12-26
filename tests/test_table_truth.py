@@ -8,7 +8,7 @@ from table_campaign import (  # noqa: F401 - no_fight is a fixture
 from test_table_judge import captive, fine, go, person, play, thing
 
 from sakaki_gm.character_db import create_character
-from sakaki_gm.object_graph_db import create_object
+from sakaki_gm.object_graph_db import create_object, create_object_link
 from sakaki_gm.table import engine, judge, prompts, rules, store
 from sakaki_gm.table.teller import NoAnswer
 
@@ -404,11 +404,38 @@ def test_a_blow_at_somebody_by_another_name_meets_them(tmp_path, no_fight, actio
     assert [(r["kind"], r["target"]) for r in done.outcome["rolls"]] == [("attack", "Odile")]
 
 
+@pytest.mark.parametrize("action", [
+    "I kick a stool aside, raise my shield and swing my dagger at Odile.", "I swing my dagger at Odile."])
+def test_a_blow_beside_a_thing_meets_whoever_the_story_still_shows(tmp_path, no_fight, action):
+    script = Pair([verdict(), verdict(checks=[attack(target="Odile")])], ["Odile sets down his spoon.", "Fine."],
+                  views=[sees("I look."), sees(action, strikes=True)], checks=[fine()] * 2)
+    game, db, ids, _seen = play(tmp_path, script, 15, 1, foe=False)
+    turn(game, ids, "I look.")
+    with db:
+        store.go_away(db, ids.odile)
+    done = turn(game, ids, action)
+    assert [(r["kind"], r["target"]) for r in done.outcome["rolls"]] == [("attack", "Odile")]
+
+
+@pytest.mark.parametrize("action, along", [
+    ("I raise my shield, shove past the cart and stab Snikket.", False),
+    ("I lift my shield, step past the cart and stab Snikket.", False),
+    ("I stab Snikket, and then I tie him up and drag him with us.", True),
+    ("I stab Snikket, then take him along.", True)])
+def test_a_blow_takes_nobody_along_unless_the_player_says_so(tmp_path, no_fight, action, along):
+    script = Pair([verdict(checks=[attack()])], ["Snikket falls."],
+                  views=[sees(action, strikes=True, captives={"Snikket": "taken"})], checks=[fine()])
+    game, db, ids, _seen = play(tmp_path, script, 15, 4)
+    done = turn(game, ids, action)
+    assert done.outcome["along"] == (["Snikket"] if along else []) and not done.outcome.get("not_along")
+    assert person(db, ids.snikket).down and bool(person(db, ids.snikket).state.get("along")) is along
+
+
 @pytest.mark.parametrize("speaks_to", ["nobody", "Snikket"])
 @pytest.mark.parametrize("action", [
     "I drop the torch and step back.", "I put down the lantern.", "I put down the bag and look around.",
     "I throw down the rope to Bram.", "I won't give up!", "I shout: We will never surrender!", "“We will never surrender!”",
-    "“I won’t give up!”", "I drop that rope.", "“Bram, drop that rope!”", "No surrender!"])
+    "“I won’t give up!”", "I drop that rope.", "I step back and drop the torch.", "I look around and put it down. Then I drop it.", "“Bram, drop the rope!”", "“Bram, drop that rope!”", "No surrender!"])
 def test_nobody_gives_up_because_of_other_words(tmp_path, action, speaks_to):
     if "Bram" in action and speaks_to != "nobody":
         return
@@ -417,6 +444,8 @@ def test_nobody_gives_up_because_of_other_words(tmp_path, action, speaks_to):
 
 
 @pytest.mark.parametrize("action, speaks_to", [
+    ("Snikket, drop the club!", "nobody"), ("“Drop the weapon!”", "nobody"), ("“Drop it, Snikket!”", "nobody"),
+    ("“Snikket, put down the knife!”", "Snikket"), ("I tell Snikket to drop the club.", "Snikket"),
     ("I shout: “Surrender!”", "nobody"), ("I tell him to give up.", "Snikket"), ("Snikket, drop your club!", "nobody")])
 def test_plain_calls_to_give_up_still_get_a_roll(tmp_path, action, speaks_to):
     done, db, ids = in_a_fight(tmp_path, action, verdict(involves=["talk"]), 19, hp=4, speaks_to=speaks_to)
@@ -572,6 +601,9 @@ def searched(tmp_path, texts, *dice, skill="Perception", place="Docks"):
     with db:
         db.execute("INSERT OR REPLACE INTO world (key, value) VALUES ('location', ?)", (place,))
     create_object(db, "docks", place, "place")
+    for number, other in enumerate(("Toll House", "Smuggler's Hut", "Old Mill")):
+        create_object(db, f"other{number}", other, "location")
+    create_object_link(db, "route", "docks", "other2")
     facts = [store.add_fact(db, text, needs_roll=True) for text in texts]
     script.verdicts.append(verdict(involves=["search"], checks=[check(skill=skill)], reveals=[
         {"fact": f"F{fact}", "when": "success", "check": "c1"} for fact in facts]))
@@ -590,6 +622,13 @@ def test_a_search_brings_no_secret_of_another_place(tmp_path):
 def test_a_search_brings_one_secret_of_this_place(tmp_path):
     here = "A boat has a false floor. (Docks)"
     assert searched(tmp_path, [LEDGER, here, "The harbor master sleeps in a boat. (Docks)"], 20) == [here]
+
+
+@pytest.mark.parametrize("secret", [
+    "A tunnel under the pier leads to the Old Mill.", "A tunnel leads to the Old Mill. (Docks)",
+    "A rusty key lies in the ashes (behind the door).", "Wren hides here since Tuesday. (Cass)"])
+def test_a_secret_here_may_speak_of_another_place(tmp_path, secret):
+    assert searched(tmp_path, [secret], 20) == [secret]
 
 
 def test_brute_strength_finds_no_secret(tmp_path):

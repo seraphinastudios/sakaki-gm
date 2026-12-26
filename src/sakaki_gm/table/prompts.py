@@ -1081,8 +1081,7 @@ def read_verdict(
     going = _texts(raw.get("move")).get("place", "") if "travel" in involves else ""
     for item in _entries(raw, "reveals"):
         fact = item.get("fact")
-        if fact not in facts or len(verdict["reveals"]) >= MAX_REVEALS or _found_elsewhere(
-                scene, facts[fact], going, "talk" in involves):
+        if fact not in facts or len(verdict["reveals"]) >= MAX_REVEALS or _found_elsewhere(scene, facts[fact], going):
             continue
         if fact in scene.needs_roll and (item.get("when") == "always" or not clear(item)) and skill and not (
             scene.fight or verdict["spell"] or verdict["dropped"] or said and said["proposed"]
@@ -1346,22 +1345,20 @@ def _within_reach(scene: Scene, fact: str, involves: list, arriving: set) -> boo
     return True
 
 
-def _found_elsewhere(scene: Scene, fact: str, going: str, talk: bool) -> bool:
-    """Whether a fact belongs to another place than this one and the one they go to. Facts of a
-    made world end with theirs, "(Old Mill)". A talk may well be about other places."""
+def _found_elsewhere(scene: Scene, fact: str, going: str) -> bool:
+    """Whether a fact belongs to another place than this one and the one they go to. It says so by
+    ending with the name of a place that is known or recorded, "(Old Mill)"."""
     if scene.place is None:
         return False  # a cellar that nobody recorded may be part of any place
-    known, end = [*scene.exits, *scene.been], re.search(r"\(([^()]+)\)\W*$", fact)
-    if end and (end[1] in known or _head(end[1]) in _PLACE_WORDS):
-        places = [end[1]]
-    else:
-        places = [] if talk else [name for name in known if name.casefold() in fact.casefold()]
+    end = re.search(r"\(([^()]+)\)\W*$", fact)
+    if not end or _words(end[1]) not in map(_words, [*scene.exits, *scene.been, *scene.places]):
+        return False
 
-    def there(here: str, place: str) -> bool:
-        words, of_it = set(_words(here)), set(_words(place))
-        return bool(words) and (words <= of_it or _head(place) in words and of_it - _PLACE_WORDS <= words)
+    def there(here: str) -> bool:
+        words, of_it = set(_words(here)), set(_words(end[1]))
+        return bool(words) and (words <= of_it or _head(end[1]) in words and of_it - _PLACE_WORDS <= words)
 
-    return bool(places) and not any(there(here, place) for here in (scene.location, going) for place in places)
+    return not any(map(there, (scene.location, going)))
 
 
 def _elsewhere(scene: Scene, place: str, action: str) -> set[str]:
@@ -1952,12 +1949,18 @@ def _mentions(people: list[Person], action: str) -> bool:
     return bool(people) and bool((_names_of(people) | _FOLK) & set(_words(_silent(action))))
 
 
+def _near(scene: Scene, actor: Person) -> list[Person]:
+    """Whom a blow can meet: also somebody whom only the last stories keep around."""
+    return [p for p in scene.people if p is not actor and (p.party or p.visible or scene.just_described(p))]
+
+
 def _struck(scene: Scene, actor: Person, action: str) -> str:
     """What the blows of an action are aimed at in its own words: "somebody", a "thing",
     "something" that code doesn't know, or "" when it doesn't say."""
     silent, found = _silent(action), ""
-    names = {w for p in scene.people if p is not actor and (p.party or p.visible) for w in _words(p.name)} - _TITLES
-    folk = _names_of([p for p in scene.visible if not p.party]) | names | _FOLK
+    near = _near(scene, actor)
+    names = {w for p in near for w in _words(p.name)} - _TITLES
+    folk = _names_of([p for p in near if not p.party]) | names | _FOLK
     for a, b in parts(action):
         if not (blow := _HITTING.search(silent[a:b])):
             continue
@@ -1994,7 +1997,7 @@ def _at_a_thing(check: dict, scene: Scene, actor: Person, action: str, again: bo
     foes = [p for p in scene.visible if p.hostile]
     nobody = target not in foes if target else again or not foes
     struck = _struck(scene, actor, action)
-    if not struck and not _mentions([p for p in scene.people if p is not actor and (p.party or p.visible)], action):
+    if not struck and not _mentions(_near(scene, actor), action):
         # "I duck behind the barrel and attack" is meant for the enemy.
         silent = _silent(action)
         return (nobody or not target and not _HITTING.search(silent)) and bool(_THINGS & set(_words(silent)))
@@ -2015,15 +2018,23 @@ def _meant(scene: Scene, actor: Person, targets: set, action: str) -> bool:
 # With what stands before it when it is not asked of anybody: "I won't give up", "I drop that rope".
 _GIVE_UP = re.compile(
     r"(\b(?:(?:i|we)(?:['’]\w+)?|not|no|never|cannot|than|\w+n['’]t)\s+(?:(?:will|would|shall|must|can|ever)\s+)?)?"
-    r"\b(?:surrender|give (?:up|in|yourself up)|yield|(?:drop|lay down|put down|throw down) (?:your|that)|"
+    r"\b(?:surrender|give (?:up|in|yourself up)|yield|(?:drop|lay down|put down|throw down) (?:your|that|(the|it))|"
     r"stand down|or (?:you )?die|or else|ends badly)\b", re.IGNORECASE)
 
 
 def _told_to_give_up(scene: Scene, view: dict | None, action: str) -> Person | None:
     """The enemy whom the action only calls on to stop fighting, in words that are said to them.
     The dice say whether they do."""
-    calls = [found.start() for found in _GIVE_UP.finditer(action) if not found[1]]
-    if not calls or _BLOW.search(_silent(action)):
+    silent = _silent(action)
+
+    def own(call: re.Match) -> bool:
+        """ "I step back and drop the torch", but not "I tell him to drop the club"."""
+        before = re.split(r"[.!?;…]", silent[:call.start()])[-1]
+        return bool(call[2] and silent[call.start()] != "“" and re.search(r"\b(?:i|we)\b", before, re.IGNORECASE)
+                    and not re.search(r"\b(?:tell|order|ask|warn|command|call|shout|yell)\b.*\bto\s+$", before, re.IGNORECASE))
+
+    calls = [found.start() for found in _GIVE_UP.finditer(action) if not found[1] and not own(found)]
+    if not calls or _BLOW.search(silent):
         return None
     foes = [p for p in scene.visible if p.hostile and not p.down]
     named = [p for p in foes if view and view["speaks_to"] == p.name] or _addressed(foes, action)

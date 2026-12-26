@@ -163,7 +163,7 @@ Players say what their hero tries, and never what comes of it.
 - An action that involves an attack needs an attack roll, and travel needs a place.
 - A blow at a door or a table is a try of strength. It hurts nobody who stands beside it and starts no fight.
   "I duck behind the barrel and attack" is still a blow at the enemy whom the referee names.
-- To call on an enemy in a fight to give up is a roll of Intimidation, when the words are said to them. "I drop the torch" and "I won't give up" are not.
+- To call on an enemy in a fight to give up is a roll of Intimidation, when the words are said to them ("Drop the club!"). "I drop the torch" and "I won't give up" are not.
   To find what a quest or a secret is about is a search.
 - Outside a fight, only enemies strike back, and a captive only when somebody strikes them. Someone who fell
   or is out of view does not. When nothing was rolled and the party did not pass them, only somebody strikes who has
@@ -172,8 +172,8 @@ Players say what their hero tries, and never what comes of it.
 - A fact or a person tied to a check appears only with that result. If the link is
   unclear, nothing is revealed. One action reveals at most three facts. A fact that begins with "Odile says"
   needs Odile there and a talk. Sneaking, strength, blows and sleep earn no fact that
-  needs a roll, and one roll earns at most one. At a recorded place, a fact that ends with the name of another place, "(Old Mill)", stays secret,
-  and so does one that names another known place, unless people talk.
+  needs a roll, and one roll earns at most one. At a recorded place, a fact that ends with the name of another known or recorded place, "(Old Mill)", stays secret.
+  One that only speaks of another place, such as a tunnel from here to there, belongs here.
 - Plain walking always gets there. Only a roll that stands in the way, such as
   sneaking or climbing, can stop it.
 - The name of a new place keeps only words the players have already seen, common
@@ -199,6 +199,7 @@ elsewhere doesn't turn up by themselves: the players have to name them.
 **Taken along:** an enemy who lies unconscious or has given up comes along from the moment
 somebody ties, carries, drags or leads them, until somebody lets them go ("we leave him here"). The judge
 says which it is, and without the judge the referee. A captive who is healed or wakes up is still a captive.
+A blow takes nobody along unless another part of the action says so ("and I tie him up").
 Whoever still stands and is nobody's captive is not taken along, and the storyteller hears so.
 Everybody else who wants to come joins the party, see [Companions](#companions).
 

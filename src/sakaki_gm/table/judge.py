@@ -151,19 +151,31 @@ def read_view(raw, scene: Scene, actor: Person, mine: set[str], action: str) -> 
         "rest": "long" if raw["sleeps"] == "an hour" and _MORNING.search(action) else RESTS[raw["sleeps"]], **{key: raw[key] for key in FLAGS},
         "only_asks": raw["only_asks"] and not deed, "invites": invited.name if invited else "",
         "speaks_to": raw["speaks_to"] if raw.get("speaks_to") in people else "",
-        # A blow and nothing else takes nobody along.
-        "along": prompts.read_captives({} if raw["strikes"] and len(spans) == 1 else raw, scene)}
+        "along": _led(raw, scene, action)}
 
 
 _MORNING = re.compile(
     r"\b(?:un)?till? (?:the )?(?:next )?(?:morning|dawn|sunrise|daybreak)\b|\bfor the night\b|\bovernight\b|\bthrough the night\b",
     re.IGNORECASE)
 _TIES = re.compile(r"\b(?:tie|bind|shackle|chain|gag|carry|drag|lift)\b", re.IGNORECASE)
+_LEADS = re.compile(rf"{_TIES.pattern}|\b(?:lead|haul)\b|\b(?:take|bring)\b.*\b(?:along|with (?:me|us))\b", re.IGNORECASE)
 _SEEKS = re.compile(r"\b(?:ask|look|search|want|need|wish|where|wonder|hope|beg|demand)\b", re.IGNORECASE)
 # What must not come out of a player's memory.
 _WORTH = frozenset("key gold silver coin money purse gem jewel ruby diamond treasure map".split())
 _SMALL_CHANGE = frozenset("gold silver coin money purse".split())
 _REQUEST = re.compile(r"\?|\bplease\b|\b(?:give|hand|pass|lend|throw|show|tell|bring) (?:me|us)\b", re.IGNORECASE)
+
+
+def _led(raw: dict, scene: Scene, action: str) -> dict:
+    """Whom the action takes along or lets go. A blow takes nobody along, unless the action says so beside it."""
+    along, spans = prompts.read_captives(raw, scene), prompts.parts(action)
+    if raw["strikes"]:
+        beside = [action[a:b] for a, b in spans if not prompts._BLOW.search(prompts._silent(action)[a:b])]
+        if not any(_LEADS.search(text) and prompts._mentions(prompts._captives(scene), text) for text in beside):
+            along["takes"] = []
+        if len(spans) == 1:
+            along["leaves"] = []
+    return along
 
 
 def _single(text) -> set[str]:
