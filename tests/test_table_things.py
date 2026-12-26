@@ -8,7 +8,7 @@ from test_table_gm import App, Table
 from test_table_server import act, play, ready, wait_for  # noqa: F401 - a fixture
 
 from sakaki_gm.object_graph_db import create_object, create_object_link
-from sakaki_gm.table import store, things, world
+from sakaki_gm.table import gm_actions, store, things, world
 from sakaki_gm.table.engine import ChangedSinceTurn, TurnEngine
 from sakaki_gm.table.helper import Helper
 from sakaki_gm.table.server import Refused
@@ -231,8 +231,7 @@ def test_nothing_dear_appears_where_the_party_was_moved(tmp_path):
     step(game)
     work = things.prepare(db)
     assert work["special"] and work["place"]["name"] == "The mill"
-    with db:
-        world.move_party(db, "The mill")
+    gm_actions.set_location(db, {"place": "The mill"})
     assert not things.save(game, work, things.think(Asked(), work))
     assert not things.prepare(db)["special"]
 
