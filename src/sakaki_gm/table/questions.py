@@ -440,10 +440,10 @@ def _weapon(actor: Person) -> str | None:
 
 
 _LABELS = {
-    "say": "talks", "look": "looks", "search": "searches {what}", "take": "takes {what}", "give": "gives {what} to {to}", "use": "uses {what}",
+    "say": "talks to {to}", "look": "looks", "search": "searches {what}", "take": "takes {what}", "give": "gives {what} to {to}", "use": "uses {what}",
     "open": "{how}s {what}", "break": "breaks {what}", "make": "works on {what}", "strike": "strikes {what}", "grab": "grabs {what}",
     "shove": "shoves {what}", "tie": "ties up {what}", "let go": "lets {what} go", "cast": "casts {spell} on {what}", "go": "leaves for {to}",
-    "rest": "rests", "give up": "gives up", "try": "tries it",
+    "rest": "rests for an hour", "give up": "gives up", "try": "tries it",
 }
 
 
@@ -465,6 +465,8 @@ def label(found: list[dict], actor: Person, scene: Scene, now: world.List) -> st
         words = "puts down {what}" if kind == "give" and move.get("to") is None else _LABELS[kind]
         if kind == "rest" and move.get("how") == "night":
             words = "sleeps until morning"
+        if kind == "say" and move.get("to") is None:
+            words = "talks"
         said.append(words.format(what=called(move.get("what")), to=called(move.get("to")), how=move.get("how") or "open",
                                  spell=move.get("spell")))
     said = list(dict.fromkeys(said)) or ["does nothing that changes anything"]
@@ -495,6 +497,8 @@ and all that is rare or worth something are not plain. "surely": true only for a
 _LEFT = """Something breaks in a D&D game. What is left of it? Answer in JSON.
 "made_of": of all it is made of, what breaks first: a lantern is fragile. fragile (glass, clay, cloth, paper), wood (also rope and leather), stone, iron (all metal).
 "pieces": one to four kinds of plain pieces with how many of each, such as "table leg" 4 and "half of a table top" 2. Short names, one thing each."""
+_MEANT = """A player of a D&D game writes what NAME does. Which of the ANSWERS did the player mean? Answer in JSON with one of them, letter by letter.
+What NAME tells or asks somebody else to do is only talk of NAME. What does not happen in the text is not meant. "neither" if no answer fits."""
 _LIKE = """A hero of a D&D game uses THING as a weapon. Which of these is it most like? Answer in JSON. "none" if it is no weapon at all."""
 
 
@@ -581,6 +585,21 @@ def what_is_left(name: str) -> tuple:
     return ([{"role": "system", "content": _LEFT}, {"role": "user", "content": f"IT BREAKS: {name}"}],
             prompts._object({"made_of": prompts._choice(moves.STRENGTHS),
                              "pieces": {"type": "array", "items": piece, "maxItems": moves.PIECES}}), read)
+
+
+def which_one(scene: Scene, actor: Person, action: str, answers: list[str]) -> tuple:
+    """The two judges disagree: which of these did the player mean? Reads into its place, or None."""
+    def read(raw) -> int | None:
+        said = raw.get("meant") if isinstance(raw, dict) else None
+        if said not in (*answers, "neither"):
+            raise InvalidAnswer('"meant" must be one of the answers, or "neither".')
+        return answers.index(said) if said in answers else None
+
+    told = prompts.newest([line["message"] for line in scene.lines if line["speaker"] == "GM"][-1:], 800)
+    listed = "\n".join(f"- {answer}" for answer in answers)
+    return ([{"role": "system", "content": _MEANT.replace("NAME", actor.name)},
+             {"role": "user", "content": f"STORY\n{told or '(nothing yet)'}\n\nTHE PLAYER WRITES\n{action}\n\nANSWERS\n{listed}\n- neither"}],
+            prompts._object({"meant": prompts._choice((*answers, "neither"))}), read)
 
 
 def most_like(name: str) -> tuple:

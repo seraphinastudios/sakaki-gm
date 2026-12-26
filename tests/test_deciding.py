@@ -16,7 +16,7 @@ class Judges:
     def __init__(self, moves, changes=(), **small):
         self.said = {"moves": moves if moves is None else {"moves": [
             {"at": 1, "it": "", "using": "", "to": "", "number": "1", "words": "", **move} for move in moves]},
-            "thought": None, "changes": changes if changes is None else [(does, it, to[0] if to else "") for does, it, *to in changes], **small}
+            "changes": changes if changes is None else [(does, it, to[0] if to else "") for does, it, *to in changes], **small}
         self.asked, self.seen = [], []
 
     def aside(self, patience=1):
@@ -25,10 +25,8 @@ class Judges:
     def cancel(self):
         pass
 
-    def ask_json(self, messages, schema, read, *, think=False, **_options):
+    def ask_json(self, messages, schema, read, **_options):
         what = kind(schema)
-        if think:
-            what = "thought"
         self.asked.append(what)
         self.seen.append(str(messages))
         said = self.said.get(what)
@@ -320,37 +318,33 @@ def test_the_spell_is_enough_for_both_judges(play):
     assert decider.decide()[0]["move"] == "cast"
 
 
-def thought(*moves):
-    return {"moves": [{"at": 1, "it": "nothing", "using": "nothing", "to": "nothing", "number": "1", "words": "", **move} for move in moves]}
-
-
 TALK = {"do": "say", "to": "Bram"}
 
 
-@pytest.mark.parametrize("thinks, bells", [(GIVE, 1), (TALK, 0), (None, None)])
-def test_judges_who_disagree_let_one_think_and_two_of_three_decide(play, thinks, bells):
+@pytest.mark.parametrize("meant, bells", [("Tess gives the Silver bell to Bram", 1), ("Tess talks to Bram", 0), ("neither", None), (None, None)])
+def test_one_short_question_settles_it_when_the_judges_disagree(play, meant, bells):
     t = play()
-    judges = Judges([TALK], [("gives", "Silver bell", "Bram")], thought=thinks and thought(thinks))
-    if thinks:
+    judges = Judges([TALK], [("gives", "Silver bell", "Bram")], meant=meant and {"meant": meant})
+    if bells is not None:
         t.do(judges, "Bram, here is the silver bell.")
         assert t.has("Bram", "Silver bell") == bells
     else:
         assert len(t.refused(judges, "Bram, here is the silver bell.").options) == 2
 
 
-def test_what_another_one_is_told_to_do_is_thought_over(play):
+def test_what_another_one_is_told_to_do_is_looked_at_again(play):
     t = play()
     both = [{"do": "say", "to": "Odile"}, {"do": "give", "it": "Dagger", "to": "Bram"}]
-    judges = Judges(both, [("words", ""), ("gives", "Dagger", "Bram")], thought=thought(both[0]))
+    judges = Judges(both, [("words", ""), ("gives", "Dagger", "Bram")], meant={"meant": "Tess talks to Odile"})
     t.do(judges, "I tell Odile that she should go and give Bram my dagger.")
-    assert t.has("Tess", "Dagger") == 1 and "thought" in judges.asked
+    assert t.has("Tess", "Dagger") == 1 and "meant" in judges.asked
 
 
 def test_a_thing_that_nobody_named_is_not_broken_unasked(play):
     t = play()
     judges = Judges([{"do": "break", "it": "Oak table", "using": "Dagger"}], [("breaks", "Oak table")])
     ask = t.refused(judges, "I throw my dagger at the wall.")
-    assert [label for label, _ in ask.options] == ["Tess breaks the Oak table"]
+    assert [label for label, _ in ask.options] == ["Tess breaks the Oak table", "Tess tries it"]
     t.do(Judges([{"do": "break", "it": "Oak table", "using": "Dagger"}], [("breaks", "Oak table")], left={"made_of": "wood", "pieces": []}),
          "I chop the table with my dagger.")
     assert t.has("The inn", "Oak table") == 0

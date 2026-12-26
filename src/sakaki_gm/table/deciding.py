@@ -14,10 +14,10 @@ from sakaki_gm.table.rules import NOT_HERE, Tally, TurnRefused, refusal
 from sakaki_gm.table.store import Person, Scene
 from sakaki_gm.table.teller import NoAnswer, Question
 
-# How long the first judge may take, the second once the first has answered, a small question,
-# and the first judge when it thinks an answer over.
-FIRST, SECOND, SMALL, THINK = 15, 6, 8, 20
+# How long the first judge may take, the second once the first has answered, and a small question.
+FIRST, SECOND, SMALL = 15, 6, 8
 TOGETHER = "The party travels together. Shall all of them go?"
+MEANT = "Is this what you mean?"
 SURE = "That could mean two things. Which one is it?"
 ELSE = "Something else: I'll write it again"
 UNCLEAR = "That could mean two different things. Please say it a little more exactly."
@@ -32,8 +32,8 @@ class Ask(TurnRefused):
     """The judges disagree about something that matters, so the player says which it is.
     ``options`` are pairs of a button's text and its moves. No turn is lost."""
 
-    def __init__(self, options: list[tuple[str, list[dict]]], why: str = SURE):
-        super().__init__(why)
+    def __init__(self, options: list[tuple[str, list[dict]]], why: str = ""):
+        super().__init__(why or (SURE if len(options) > 1 else MEANT))
         self.options = options
 
 
@@ -81,15 +81,16 @@ class Decider:
             if self.harsh(found) or any(self.unnamed(move) for move in found):
                 raise self.choose(found)
             return found
+        if all(move["move"] == "claim" for move in found):
+            return found
         try:
             self.compare(found, parts)
-            # What NAME tells somebody else to do is easily taken for what NAME does.
-            if not (found[0]["move"] == "say" and len(q.effects(found, self.actor, self.now)) > 0):
-                return found
-            ask = None
-        except Ask as why:
-            ask = why
-        return self.thought_over(found, parts, ask)
+        except Ask as ask:
+            return self.settle(ask)
+        # What NAME tells somebody else to do is easily taken for what NAME does.
+        if found[0]["move"] == "say" and q.effects(found, self.actor, self.now):
+            return self.settle(self.choose([move for move in found if move["move"] == "say"], found))
+        return found
 
     def ready(self, first: list[dict], parts: dict[int, tuple]) -> list[dict]:
         """The answer of judge A without its small slips. Raises when it is about somebody who is elsewhere."""
@@ -100,27 +101,18 @@ class Decider:
             return [{**move, "move": "claim"} for move in found]
         return found
 
-    def thought_over(self, found: list[dict], parts: dict[int, tuple], ask: Ask | None) -> list[dict]:
-        """Judge A takes its time. What two of three answers say is done. So is less than what was
-        said before: words that change nothing can't be taken back, but they do no harm."""
+    def settle(self, ask: Ask) -> list[dict]:
+        """One short question more: which of these did the player mean? Only what it can't say is
+        left to the player, and a blow at somebody who is no enemy."""
+        question = self.ask(q.which_one(self.scene, self.actor, self.action, [label for label, _moves in ask.options]))
         try:
-            thought = self.ready(self.teller.ask_json(
-                *q.which(self.scene, self.sheet, self.action), max_tokens=500, deadline=THINK, think=True).value, parts)
-        except NoAnswer:
-            if ask:
-                raise ask from None
-            return found
-        if any(self.unnamed(move) for move in thought) or any(move["move"] == "unclear" for move in thought):
-            raise ask or self.choose(found)
-        now, before = (q.effects(one, self.actor, self.now) for one in (thought, found))
-        if now == before or not ask and now < before:
-            self.together(thought)
-            return thought
-        try:
-            self.compare(thought, parts)
-        except Ask as why:
-            raise why from None
-        return thought
+            meant = question.wait(SMALL)
+        finally:
+            question.drop()
+        if meant is None or self.harsh(ask.options[meant][1]):
+            raise ask
+        self.together(ask.options[meant][1])
+        return ask.options[meant][1]
 
     def together(self, found: list[dict]) -> None:
         if any(move["move"] == "go" and move["how"] == "alone" for move in found):
@@ -154,7 +146,8 @@ class Decider:
         if any(move["move"] == "unclear" for move in found):
             raise TurnRefused(UNCLEAR)
         if any(self.unnamed(move) for move in found):
-            raise self.choose(found, q.as_moves(seen, found, self.actor, self.now))
+            thing = any(move["move"] in ("break", "strike") for move in found)  # that isn't on the list
+            raise self.choose(found, [{"move": "try", "part": 1, "words": ""}] if thing else q.as_moves(seen, found, self.actor, self.now))
         self.together(found)
         only_first, only_second = q.compare(mine, seen)
         if not only_first and (lost or not only_second):

@@ -538,8 +538,8 @@ What the first runs with real models changed in number 6: models pick a line of 
 gave the number of the line next to it. The second judge names one of a few fixed kinds for each part of the action, because in a free list of changes it
 invented some for harmless sentences. The fields of an answer are named so that their alphabetical order makes sense, since some servers fill them in that way.
 Whoever says that they go alone is asked whether the whole party goes.
-When the two judges disagree, or a player tells somebody else to do something, judge A thinks it over first, and what two of three answers say is done.
-Only then is the player asked. A thing that the action does not name, while it names others, is never broken, taken or given without asking.
+When the two judges disagree, or a player tells somebody else to do something, one short question more asks
+which of the two the player meant. Only when that has no answer, or somebody peaceful would be hit, is the player asked. A thing that the action does not name, while it names others, is never broken, taken or given without asking.
 
 If number 6 misses its numbers, the game stays with the old referee, on top of the list and the check from number 2. The worst faults are cured by then.
 

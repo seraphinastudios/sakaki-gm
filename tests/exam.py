@@ -41,8 +41,8 @@ KEYS = {"name", "scene", "who", "say", "after", "rolls", "or", "refused", "luck"
 PLACES = ("The inn", "The mill", "The docks")
 
 
-def lines() -> list[dict]:
-    text = (HERE / "exam.jsonl").read_text(encoding="utf-8")
+def lines(path: Path | None = None) -> list[dict]:
+    text = (path or HERE / "exam.jsonl").read_text(encoding="utf-8")
     return [json.loads(line) for line in text.splitlines() if line.strip()]
 
 

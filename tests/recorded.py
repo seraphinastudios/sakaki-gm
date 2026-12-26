@@ -14,7 +14,7 @@ from sakaki_gm.table.teller import Answer, NoAnswer
 
 # A question is known by one key of its answer.
 KINDS = {"moves": "moves", "parts": "changes", "how_hard": "hard", "secret": "secret", "surely": "here",
-         "made_of": "left", "like": "like", "does": "now"}
+         "made_of": "left", "like": "like", "meant": "meant", "does": "now"}
 
 
 def kind(schema: dict) -> str:
@@ -82,8 +82,8 @@ class Recorder:
         began = time.monotonic()
         answer = self.teller.ask_json(messages, schema, reads, **options)
         with self.lock:
-            self.seconds.append((what + ", thinking" * options.get("think", False), time.monotonic() - began))
-            self.kept[about(messages, what) + ", thinking" * options.get("think", False)] = {"mark": mark(messages), "said": to_names(said[-1], messages, what)}
+            self.seconds.append((what, time.monotonic() - began))
+            self.kept[about(messages, what)] = {"mark": mark(messages), "said": to_names(said[-1], messages, what)}
         return answer
 
     def tell(self, _messages, on_text=lambda _t: None, on_withdrawn=lambda: None, **_options):
@@ -102,9 +102,9 @@ class Playback:
     def cancel(self):
         pass
 
-    def ask_json(self, messages, schema, read, **options):
+    def ask_json(self, messages, schema, read, **_options):
         what = kind(schema)
-        key = about(messages, what) + ", thinking" * options.get("think", False) if what else ""
+        key = about(messages, what) if what else ""
         if key not in self.kept:
             raise NoAnswer(f"nothing was recorded for {key or 'this question'}")
         if self.kept[key]["mark"] != mark(messages):

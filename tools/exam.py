@@ -31,6 +31,7 @@ def main():
     parser.add_argument("--key-file", type=Path)
     parser.add_argument("--model", action="append", required=True)
     parser.add_argument("--times", type=int, default=1)
+    parser.add_argument("--lines", type=Path, help="another file of sentences instead of tests/exam.jsonl")
     parser.add_argument("--only", default="")
     parser.add_argument("--side", type=int, default=1, help="how many sentences at the same time")
     parser.add_argument("--first-words", type=float, default=20)
@@ -38,14 +39,14 @@ def main():
     parser.add_argument("--show", action="store_true", help="print the answers to what went wrong")
     parser.add_argument("--as-now", action="store_true", help="the game without the list, to compare; nothing is written")
     args = parser.parse_args()
-    if args.as_now and args.write:
-        parser.error("the answers of the old questions are not kept")
+    if args.write and (args.as_now or args.lines):
+        parser.error("only answers to the questions over the list and to tests/exam.jsonl are kept")
     models = []
     for text in args.model:
         name, _, effort = text.partition("@")
         models.append(Model(name, {"reasoning_effort": effort} if effort else {}))
     key = args.key_file.read_text().strip() if args.key_file else "local"
-    lines = [line for line in exam.lines() if args.only.casefold() in f"{line['name']} {line['say']}".casefold()]
+    lines = [line for line in exam.lines(args.lines) if args.only.casefold() in f"{line['name']} {line['say']}".casefold()]
     seconds, recorded = [], {}
 
     def one(job):
