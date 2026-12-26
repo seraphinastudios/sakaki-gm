@@ -210,8 +210,10 @@ class TurnEngine:
                     else rules.lie_still(scene, actor, self.rng)
                 )
             else:
-                search.remember(self.db, scene, action)
-                verdict = self._verdict(scene, actor, mine, action)
+                verdict = prompts.uses_what_is_gone(scene, actor, mine, action, store.given_away(self.db, actor.id))
+                if not verdict:
+                    search.remember(self.db, scene, action)
+                    verdict = self._verdict(scene, actor, mine, action)
                 if not verdict["possible"]:
                     raise rules.refusal(verdict, actor.name)
                 if scene.fight or _strikes(verdict, scene):
@@ -241,8 +243,14 @@ class TurnEngine:
             return prompts.read_verdict(raw, scene, actor, mine, action, again=again,
                                         view=beside.wait(0) if beside and again else None)
 
+        def face_to_face(verdict, view):
+            """Nobody talks to somebody who is at another place."""
+            if not view["afar"] or verdict["move"]:
+                return verdict
+            return {**prompts.no_verdict(""), "possible": False, "reason": rules.NOT_HERE, "who": view["afar"]}
+
         def judged(raw, view):
-            return prompts.read_verdict(raw, scene, actor, mine, action, again=True, view=view)
+            return face_to_face(prompts.read_verdict(raw, scene, actor, mine, action, again=True, view=view), view)
 
         try:
             verdict = self.teller.ask_json(messages, schema, read).value
@@ -262,6 +270,8 @@ class TurnEngine:
                 beside.drop()
         if view is None:
             return verdict
+        if view["afar"] and not verdict["move"]:
+            return face_to_face(verdict, view)
         if view["does"] and verdict["reason"] in rules.REFUSALS:
             # The judge took out what the referee refuses. What is left may be fine.
             rest = view["does"]

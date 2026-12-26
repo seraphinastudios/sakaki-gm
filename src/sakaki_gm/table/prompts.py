@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
+from dataclasses import replace
 
 from sakaki_gm.checks import ABILITY_NAMES
 from sakaki_gm.spell_db import find_spell_names_in_text
@@ -19,6 +20,7 @@ from sakaki_gm.table.rules import (
     NO_REST,
     NO_SLOT,
     NOBODY_THERE,
+    NOT_THEIRS,
     NOT_THEIR_TURN,
     REFUSALS,
     UNARMED,
@@ -1894,6 +1896,52 @@ def _move_condition(move: dict, checks: list[dict], involves: list, hidden: bool
 
 def _same_place(a: str, b: str) -> bool:
     return _words(a) == _words(b) or _STAYING.issuperset(_words(a))
+
+
+_USES_MINE = re.compile(
+    r"\W*(?:i|we)\s+(?:\w+ly\s+)?(?:(?:draw|raise|lift|swing|wield|ready|use|throw|hurl|toss|fling|drop|sheathe|give|"
+    r"hand|sell|lend|offer|show|hold)\s+(?:\w+\s+)?|(?:\w+\s+){1,6}?with\s+)my\s+(.*)", re.IGNORECASE | re.DOTALL)
+
+
+def uses_what_is_gone(scene: Scene, actor: Person, controls: set[str], action: str, given: set[str]) -> dict | None:
+    """Refuses to use "my dagger" when this hero gave it away and somebody else still has it.
+    ``given`` are the ids of what the hero gave away in earlier turns."""
+    uses = _USES_MINE.match(_silent(action))
+    if not uses or not given or re.search(r"\b(?:back|take|grab|get|fetch|pick)\b", action, re.IGNORECASE):
+        return None  # or they get it first
+    mine = [actor, *(p for p in scene.people if p.name in controls)]
+    owned = {word for p in mine for i in p.items for word in _stems(i["name"])}
+    for person in scene.people:
+        if person in mine or _called(person, set(_words(action))):
+            continue
+        for item in person.items:
+            name = _stems(item["name"])
+            # "My trusty dagger", but not "my friends the dagger". Another blade of theirs will do as well.
+            if item["id"] in given and name and not any(word.endswith(name[-1]) for word in owned) and re.match(
+                    rf"(?:(?!(?:the|an?|to|at|of|on|in|and|with|from|for)\b)\w+\s+){{0,2}}?{re.escape(name[-1])}s?\b"
+                    # and not "my dagger belt"
+                    r"(?=\s*(?:$|[^\w\s'’-])|\s+(?:a[st]|to|into|onto|on|in|and|from|for|over|through|against|behind|under|away|aside|"
+                    r"down|out|off|up|with|while|until|then|but|so|across|towards?|like)\b)",
+                    uses[1], re.IGNORECASE):
+                return {**no_verdict(""), "possible": False, "reason": NOT_THEIRS}
+    return None
+
+
+def addressed_from_afar(scene: Scene, action: str) -> Person | None:
+    """Whom the action addresses although the list has them at another place. Only somebody the
+    players have met, and nobody who hides, here or there: that is not for the players to learn."""
+    if not scene.location or _addressed([p for p in scene.people if p.party or p.here], action):
+        return None
+    here = set(_words(scene.location))
+    for person in scene.people:
+        there = set(_words(person.place))
+        if (person.known_as and there and not (person.party or person.here or person.lurks)
+                # Not another corner of the same place.
+                and not (there <= here or here <= there or same_area(person.place, scene.location)
+                         or same_area(scene.location, person.place))
+                and _addressed([replace(person, name=person.known_as)], action)):
+            return person
+    return None
 
 
 def _really_missing(thing: str, actor: Person) -> None:

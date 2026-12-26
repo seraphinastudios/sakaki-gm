@@ -295,6 +295,13 @@ def release_labels(db) -> None:
         (row[0],) for row in db.execute("SELECT character_id FROM table_labels").fetchall() if row[0] not in keep])
 
 
+def given_away(db, character_id: int) -> set[str]:
+    """The ids of all things that this hero ever gave to somebody."""
+    return {row[0] for row in db.execute(
+        "SELECT json_extract(outcome, '$.item.id') FROM table_turns WHERE status='done' "
+        "AND json_extract(outcome, '$.item.change')='gives' AND json_extract(outcome, '$.item.holder')=?", (character_id,))}
+
+
 def travel(db, place: str, along=()) -> None:
     """The party goes there, with whom it takes along. The others stay where they are and
     can be met again. Part of a larger transaction."""
@@ -409,6 +416,8 @@ class Person:
     # The name on the sheet, and whether the players know this person by ``name``.
     sheet_name: str = ""
     seen: bool = False
+    # What the players call them, also when they were met long ago. Empty for whoever they never met.
+    known_as: str = ""
     public: str = ""
     items: list = field(default_factory=list)
     skills: list = field(default_factory=list)
@@ -727,10 +736,12 @@ def _tell_apart(db, people: list[Person]) -> None:
             "ON characters.id = character_id AND characters.name = table_labels.name"
         )
     }
+    met = dict(db.execute("SELECT character_id, name FROM table_met").fetchall())
     taken = {label.casefold() for label in labels.values()}
     for person in sorted(people, key=lambda p: (not p.party, not p.visible, p.id)):
         person.seen = person.party or person.visible or person.id in labels
         person.name = labels.get(person.id) or free_name(person.sheet_name, taken)
+        person.known_as = person.name if person.seen else met.get(person.id, "")
 
 
 NOT_PLACES = world.NOT_PLACES

@@ -9,11 +9,11 @@ import time
 from contextlib import nullcontext
 
 import pytest
-from table_campaign import campaign
+from table_campaign import campaign, sees
 
 from sakaki_gm import item_db
 from sakaki_gm.object_graph_db import create_object
-from sakaki_gm.table import companions, engine, prompts, rules, store, world
+from sakaki_gm.table import companions, engine, judge, prompts, rules, store, world
 from sakaki_gm.table.teller import Answer, NoAnswer
 
 SEED = int(os.environ.get("SEED") or random.randrange(10**6))
@@ -274,3 +274,86 @@ def test_a_story_is_told_again_when_the_game_master_changed_what_it_tells_of(tmp
         game.resume()
         assert "silver bell" in asked[0] and "silver bell" not in asked[1]
     assert ("silver bell" in [i["name"] for i in store.load_scene(db).by_id(ids.tess).items]) is not matters
+
+
+@pytest.mark.parametrize("action, refused", [
+    ("I throw my dagger at the wall.", True),
+    ("I quickly draw my trusty dagger!", True),
+    ("I hand Bram my dagger.", True),
+    ("I cut the rope with my dagger.", True),
+    ("I ask Odile for my dagger.", False),
+    ("I grab my dagger and throw it.", False),
+    ("I throw my knife at the target.", False),
+    ("I drop my dagger belt.", False),
+    ("I drop my dagger-belt.", False),
+    ("I raise my mug and drink.", False),
+    ("I raise my hand to the dagger.", False),
+    ("I show my friends the dagger on the wall.", False),
+    ("I throw Odile's dagger at the wall.", False),
+    ('I say: "I throw my dagger."', False),
+])
+def test_what_a_hero_gave_away_is_gone(tmp_path, action, refused):
+    _game, db, ids, _rng = table(tmp_path, 1)
+    scene = store.load_scene(db)
+    tess, odile = scene.by_id(ids.tess), scene.by_id(ids.odile)
+    dagger = next(item for item in tess.items if item["name"] == "Dagger")
+
+    def answer(given):
+        return prompts.uses_what_is_gone(scene, tess, {"Tess"}, action, given)
+
+    assert answer({dagger["id"]}) is None  # it came back
+    tess.items.remove(dagger)
+    odile.items.append(dagger)
+    assert answer(set()) is None  # never theirs, as far as anybody knows
+    said = answer({dagger["id"]})
+    assert bool(said) == refused
+    if said:
+        assert str(rules.refusal(said, "Tess")) == "Tess does not have that now."
+        tess.items.append({**dagger, "name": "Silver dagger", "id": "another"})
+        assert answer({dagger["id"]}) is None
+
+
+@pytest.mark.parametrize("action, asks", [
+    ("I ask Odile what she thinks of this place.", True),
+    ("Odile, what do you think?", True),
+    ('"Odile, what do you think?"', True),
+    ("I whisper to Odile that it is cold.", True),
+    ("I ask Bram about Odile.", False),
+    ("I ask Bram and Odile what they think.", False),
+    ("I look for Odile.", False),
+    ("Where is Odile?", False),
+])
+def test_the_judge_says_whether_somebody_elsewhere_is_spoken_to(tmp_path, action, asks):
+    _game, db, ids, _rng = table(tmp_path, 1)
+
+    def view(face=True, leaves=False, **changes):
+        scene = store.load_scene(db)
+        scene.location = "The inn"
+        for key, value in {"visible": False, "here": False, "place": "The far mill", **changes}.items():
+            setattr(scene.by_id(ids.odile), key, value)
+        tess = scene.by_id(ids.tess)
+        asked = "face_to_face" in judge.judge_schema(scene, action)["properties"]
+        assert asked == ("Odile stood here" in judge.judge_messages(scene, tess, action)[0]["content"])
+        said = judge.read_view(sees(action, face_to_face=face, leaves=leaves), scene, tess, {"Tess"}, action)
+        return asked, said["afar"]
+
+    assert view() == (asks, "Odile" if asks else "")
+    assert view(face=False)[1] == view(leaves=True)[1] == ""
+    for change in ({"place": "The inn, common room"}, {"place": "The inn entrance"}, {"place": ""},
+                   {"here": True}, {"lurks": True}, {"known_as": ""}):  # the last three are not for the players to learn
+        assert view(**change) == (False, "")
+
+
+def test_a_refused_turn_leaves_nothing_behind(tmp_path):
+    game, db, ids, _rng = table(tmp_path, 1)
+    scene = store.load_scene(db)
+    dagger = next(item["id"] for item in scene.by_id(ids.tess).items if item["name"] == "Dagger")
+    game._verdict = lambda *_args: {**prompts.no_verdict(""), "item": {
+        "change": "gives", "when": "always", "check": None, "name": "Dagger", "who": "Tess", "id": dagger, "to": "Odile"}}
+    game.take_turn(ids.tess, {ids.tess}, "I give Odile my dagger.")
+    assert store.given_away(db, ids.tess) == {dagger} and not store.given_away(db, ids.bram)
+    asked, before = [], list(db.iterdump())
+    game._verdict = lambda *_args: asked.append(1)
+    with pytest.raises(rules.TurnRefused, match="Tess does not have that now."):
+        game.take_turn(ids.tess, {ids.tess}, "I throw my dagger at the wall.")
+    assert not asked and list(db.iterdump()) == before

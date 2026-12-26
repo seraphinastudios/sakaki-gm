@@ -35,7 +35,7 @@ REFUSALS = {
 # Set by code, never offered to the model.
 NOBODY_THERE = "nobody there"
 UNKNOWN_SPELL, NO_SLOT, NO_REST = "unknown spell", "no slot", "no rest"
-NOT_SEEN = "not seen"
+NOT_SEEN, NOT_HERE, NOT_THEIRS = "not seen", "not here", "not theirs"
 NOT_THEIR_TURN = "not their turn"
 _SENTENCES = {
     **REFUSALS,
@@ -43,6 +43,8 @@ _SENTENCES = {
     NO_SLOT: "{name} is too drained to cast that before a rest.",
     NOT_THEIR_TURN: "It is {name}'s turn, and only {name} can act now.",
     NOT_SEEN: "Nobody has seen such a thing here. {name} can look or ask for it first.",
+    NOT_HERE: "{name} is not here.",
+    NOT_THEIRS: "{name} does not have that now.",
     NO_REST: "Nobody can rest with enemies so close.",
 }
 

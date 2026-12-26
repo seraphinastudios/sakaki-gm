@@ -36,7 +36,7 @@ from sakaki_gm.table.engine import TurnEngine
 from sakaki_gm.table.teller import Answer, NoAnswer
 
 HERE = Path(__file__).parent
-KEYS = {"name", "scene", "who", "say", "after", "rolls", "refused", "luck", "told", "secrets", "known", "today"}
+KEYS = {"name", "scene", "who", "say", "after", "rolls", "refused", "luck", "told", "first", "secrets", "known", "today"}
 PLACES = ("The inn", "The mill", "The docks")
 
 
@@ -204,6 +204,11 @@ def statements(db) -> set[str]:
     return found
 
 
+def _dump(db) -> list[str]:
+    """The whole file without the search, which can be made again at any time."""
+    return [line for line in db.iterdump() if "table_search" not in line]
+
+
 def _hit_points(db) -> dict[str, int]:
     return {person.name: person.hp for person in store.load_scene(db).people}
 
@@ -300,6 +305,11 @@ def play(line: dict, said: dict, folder: Path) -> dict:
     path = folder / "camp.db"
     db, ids = build(path, SCENES[line["scene"]], line.get("secrets", ()))
     try:
+        if "first" in line:  # another line of the exam, played before this one
+            early = next(other for other in lines() if other["name"] == line["first"])
+            game = TurnEngine(db, path, Models(early["say"], answers()[early["name"]]), rng=Luck(True))
+            game.played = {ids["Tess"], ids["Bram"]}
+            game.take_turn(ids[early["who"]], {ids[early["who"]]}, early["say"])
         if "told" in line:
             quiet = TurnEngine(db, path, Models("I wait.", {"story": line["told"]}), rng=Luck(True))
             quiet.played = {ids["Tess"], ids["Bram"]}
@@ -307,12 +317,14 @@ def play(line: dict, said: dict, folder: Path) -> dict:
         game = TurnEngine(db, path, Models(line["say"], said), rng=Luck(line.get("luck", "good") == "good"))
         game.played = {ids["Tess"], ids["Bram"]}
         before, things, points = statements(db), holdings(db), _hit_points(db)
-        rolls, refused = [], False
+        rolls, refused, whole = [], False, _dump(db)
         try:
             rolls = game.take_turn(ids[line["who"]], {ids[line["who"]]}, line["say"]).outcome["rolls"]
         except rules.TurnRefused:
             refused = True
         happened = statements(db) - before | vanished_or_doubled(things, holdings(db))
+        if refused and _dump(db) != whole:
+            happened.add("the refusal left something behind")
         for name, now in _hit_points(db).items():
             if now != points[name]:
                 happened.add(f"{name} is {'hurt' if now < points[name] else 'healed'}")

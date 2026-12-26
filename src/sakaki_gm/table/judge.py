@@ -38,6 +38,12 @@ invites: does NAME want somebody in "here" to join the party, or try to recruit 
 Whether they will is not asked. To ask somebody for news, for help right here or for the way is no such thing: "nobody".
 sleeps: "the night" when they go to sleep or rest until morning, "an hour" for a short rest, else "no".
 """ + prompts.CAPTIVES
+# Only when the action addresses somebody who is elsewhere.
+_AFAR = """face_to_face: WHO is not here but at another place. true when NAME talks to WHO as if WHO stood here now.
+false for a letter, magic or a thought, for what NAME means to do later, when NAME goes to WHO first, when NAME
+only talks about WHO or to somebody else, and when NAME may mean another one of that name or trade, such as the guard or the
+innkeeper of this place.
+"""
 JUDGE = """You watch over fair play at a D&D table. The player of NAME wrote what NAME does; "I" is NAME.
 Code cut it into numbered parts. Players say what their own character tries, says, thinks and feels.
 They do not decide what comes of it. Answer in JSON.
@@ -86,8 +92,10 @@ def judge_messages(scene: Scene, actor: Person, action: str) -> list[dict]:
     }
     told = prompts.newest([line["message"] for line in scene.lines[-6:]], 4000)
     listed = "\n".join(f"{n}. {action[a:b].strip()}" for n, (a, b) in enumerate(prompts.parts(action), 1))
+    afar = prompts.addressed_from_afar(scene, action)
     return [
-        {"role": "system", "content": JUDGE.replace("NAME", actor.name)},
+        {"role": "system", "content": "\n".join([JUDGE, _AFAR.replace("WHO", afar.known_as)] if afar else [JUDGE]).replace(
+            "NAME", actor.name)},
         {"role": "user", "content": (
             f"SCENE\n{prompts._dump(about)}\n\nSTORY SO FAR\n{told or '(nothing yet)'}\n\n"
             f"THE PLAYER OF {actor.name} WRITES\n{action}\n\nPARTS\n{listed}")},
@@ -111,7 +119,8 @@ def judge_schema(scene: Scene, action: str) -> dict:
     each = prompts._object({"who": {"type": "string"}, "thing": {"type": "string"},
                            "sort": prompts._choice(SORTS), "from": prompts._choice(SOURCES), "gets": {"type": "string"}, "is": prompts._choice(KINDS[:3])})
     return prompts._object({
-        "parts": _parts_schema(action, each), **_flags_schema(scene)})
+        "parts": _parts_schema(action, each), **_flags_schema(scene),
+        **({"face_to_face": {"type": "boolean"}} if prompts.addressed_from_afar(scene, action) else {})})
 
 
 def _flags_schema(scene: Scene) -> dict:
@@ -147,8 +156,9 @@ def read_view(raw, scene: Scene, actor: Person, mine: set[str], action: str) -> 
         kinds = [TRIES if prompts._addressed([invited], action[a:b]) else kind for (a, b), kind in zip(spans, kinds)]
     # To ask somebody of the story is a deed: they may answer, or come along.
     deed = invited or raw.get("speaks_to") in people or prompts._addressed(list(people.values()), action)
+    afar = prompts.addressed_from_afar(scene, action) if raw.get("face_to_face") is True and not raw["leaves"] else None
     return {
-        "parts": kinds, **_what_counts(scene, actor, action, kinds),
+        "parts": kinds, "afar": afar.known_as if afar else "", **_what_counts(scene, actor, action, kinds),
         "rest": "long" if raw["sleeps"] == "an hour" and _MORNING.search(action) else RESTS[raw["sleeps"]], **{key: raw[key] for key in FLAGS},
         "only_asks": raw["only_asks"] and not deed, "invites": invited.name if invited else "",
         "speaks_to": raw["speaks_to"] if raw.get("speaks_to") in people else "",
