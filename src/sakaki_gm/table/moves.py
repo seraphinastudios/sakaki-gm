@@ -95,7 +95,7 @@ def _read(move: dict) -> dict:
     """A move with only what it may hold. A model may write anything, and a slip is no crash."""
     ref = (int, str)
     found = {key: move[key] if isinstance(move.get(key), kind) and not isinstance(move[key], bool) else None
-             for key, kind in {"what": (*ref, list), "with": str, "to": ref, "count": int, "spell": str, "like": str,
+             for key, kind in {"what": (*ref, list), "with": str, "to": ref, "count": int, "asks_for": int, "spell": str, "like": str,
                                "strength": str, "how": str, "finds": ref, "asks": str, "adds": str, "pieces": list}.items()}
     many = found["what"] if isinstance(found["what"], list) else [found["what"]]
     found["what"], found["others"] = next(iter(many), None), [who for who in many if type(who) is int]
@@ -288,16 +288,16 @@ class _Hand(Sight):
                 if (change := self.run._inflict(person, other, "surrender"))["do"] == "surrender":
                     self.run.add(other, "yield", target=other, changes=[change])
             elif does == "hands it over" and (held := self.held(move["asks"], other)) and self.holder(held) is other:
-                self.pass_on(other, held, move.get("count"), {"person": person.id}, [other.id, " gives ", person.id])
+                self.pass_on(other, held, move.get("asks_for"), {"person": person.id}, [other.id, " gives ", person.id])
 
-    def pass_on(self, person: Person, held: world.Held, count, to: dict, told: list, **more) -> str:
+    def pass_on(self, person: Person, held: world.Held, count, to: dict, told: list, after=(), **more) -> str:
         """So many of a thing go from whoever has it, or from where it lies."""
         many = min(max(count or 1, 1), held.amount)
         who = self.holder(held)
         source = {"do": "hand", "who": who.id, "to": to} if who else {
             "do": "pick up", "who": person.id, "place": self.now.place}
-        name = f"{many} × {held.name}" if many > 1 else f"the {held.name}"
-        return self.change(person, source.pop("do"), [*told, f" {name}."], **source, thing=held.thing, amount=many,
+        name = f"{many} × {held.name}" if held.amount > 1 else f"the {held.name}"
+        return self.change(person, source.pop("do"), [*told, f" {name}", *after, "."], **source, thing=held.thing, amount=many,
                            new=_new() if many < held.amount or held.shared else None, **more)
 
     # --- the moves ---
@@ -381,11 +381,13 @@ class _Hand(Sight):
                 return False
             won = True
         self.pass_on(person, held, move.get("count"), {"person": person.id},
-                     [person.id, " takes ", *([who.id, "'s "] if who else [])], won=won or bool(who and who.party))
+                     [person.id, " takes"], [" from ", who.id] if who else [], won=won or bool(who and who.party))
         return True
 
     def give(self, person: Person, move: dict) -> None:
         held, to = self.mine(person, move.get("what")), move.get("to")
+        if (move.get("count") or 1) > held.amount:
+            raise Cannot(f"{person.name} has only {held.amount} × {held.name}.")
         if isinstance(to, int):
             other = self.someone(person, to)
             if other is person:

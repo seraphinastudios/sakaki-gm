@@ -96,9 +96,9 @@ class Decider:
         return found
 
     def who_acts(self, first: list[dict]) -> Person:
-        """One hero of this player in one action: the first who does more than talk."""
+        """One hero of this player in one action: the first who does more than talk. The party travels and rests together."""
         by = [other if (other := self.scene.by_id(move.get("by"))) and other.id in self.heroes else self.actor for move in first]
-        doing = [other for other, move in zip(by, first) if move["move"] not in moves.FREE]
+        doing = [other for other, move in zip(by, first) if move["move"] not in (*moves.FREE, "go", "rest")]
         if any(other is not doing[0] for other in doing):
             raise TurnRefused(f"One after the other, please: first what {doing[0].name} does, and then the rest.")
         return (doing or by)[0]
@@ -111,8 +111,8 @@ class Decider:
         found = self.tidy(q.settle_counts(self.on_the_list(first), self.now), parts)
         for move in found:
             if move.get("count") == "?":
-                move["count"] = next((many for _kind, effect, many in parts.values() if effect[1:] and effect[1] == move["what"]), "?")
-                if q.settle_counts([move], self.now)[0]["count"] == "?":
+                move["count"] = next((q.of_parts(parts, self.now).get(one, "?") for one in q.effects([move], self.actor, self.now)), 1)
+                if move["count"] == "?":
                     raise TurnRefused(f"How many of the {self.name(move['what'])}? Please say it with a number.")
         if parts and {kind for kind, _effect, _many in parts.values()} == {"claim"} and all(move["move"] in ("say", "look") for move in found):
             return [{**move, "move": "claim"} for move in found]
@@ -126,7 +126,8 @@ class Decider:
             meant = question.wait(SMALL)
         finally:
             question.drop()
-        if meant is None or self.harsh(ask.options[meant][1]):
+        # Nor does it say how many "some" are.
+        if meant is None or self.harsh(ask.options[meant][1]) or any(move.get("guessed") for move in ask.options[meant][1]):
             raise ask
         self.together(ask.options[meant][1])
         return ask.options[meant][1]
@@ -156,8 +157,11 @@ class Decider:
         shown = {line.ref for line in self.sheet.lines}
         seen = {one for one in self.matter(q.seen(parts)) if not self.is_unnamed(one[1] if one[1:] else None)}
         lost = [move for move in found if move["move"] == "missing"]
-        before = found[:found.index(lost[0])] if lost else found  # what follows a missing thing falls away
+        before = found
         if any(kind == "casts" for kind, _effect, _many in parts.values()):  # what a spell does is for the rules to say
+            aimed = {effect[1] for _kind, effect, _many in parts.values() if effect[1:]}
+            if any(move["move"] == "cast" and move["what"] not in aimed and self.harsh([move]) for move in found):
+                raise self.choose(found)
             before = [move for move in before if move["move"] != "cast"]
         mine = {one for one in self.matter(q.effects(before, self.actor, self.now)) if not one[1:] or one[1] in shown}
         if seen and (any(move["move"] == "unclear" for move in found) or lost and not any(move["words"] for move in lost)):
@@ -170,7 +174,9 @@ class Decider:
             raise self.choose(found, [{"move": "try", "part": 1, "words": ""}] if thing else self.other(seen, found, parts) or found)
         self.together(found)
         only_first, only_second = q.compare(mine, seen)
-        if not only_first and (lost or not only_second):
+        ours, theirs = q.of_moves(found, self.actor, self.now), q.of_parts(parts, self.now)
+        counted = all(ours.get(one, "?") in (many, "?") or many == "?" for one, many in theirs.items())
+        if not only_first and (lost or not only_second) and counted:
             return
         other = self.other(seen, found, parts)
         if not other:
@@ -182,9 +188,9 @@ class Decider:
             raise ask
 
     def other(self, seen: set[tuple], found: list[dict], parts: dict[int, tuple]) -> list[dict]:
-        """What judge B saw, as moves. How many it can't say is one."""
+        """What judge B saw, as moves. How many it can't say is one, if the player says so."""
         made = q.as_moves(seen, found, self.actor, self.now, parts)
-        return [{**move, "count": 1} if move.get("count") == "?" else move for move in made]
+        return [{**move, "count": 1, "guessed": True} if move.get("count") == "?" else move for move in made]
 
     def tidy(self, found: list[dict], parts: dict[int, tuple]) -> list[dict]:
         """Small slips of judge A that code can see."""
@@ -270,10 +276,15 @@ class Decider:
         return Ask(list(options.items()))
 
     def possible(self, way: list[dict]) -> None:
-        """Try it with dice that count for nothing. All of it is taken back."""
+        """Try it with dice that count for nothing. All of it is taken back, also what everybody holds."""
         if way and all(move["move"] == "missing" for move in way):
             raise self.not_there(way[0]["words"])
-        moves.play(self.db, self.scene, self.actor, [move for move in way if move["move"] != "missing"], random.Random(0))
+        held = [(person, person.items) for person in self.scene.people]
+        try:
+            moves.play(self.db, self.scene, self.actor, [move for move in way if move["move"] != "missing"], random.Random(0))
+        finally:
+            for person, items in held:
+                person.items = items
 
     # --- what is not on the list ---
 
@@ -303,10 +314,6 @@ class Decider:
     def finish(self, found: list[dict]) -> list[dict]:
         """Everything that these moves need to know, asked side by side."""
         found = [dict(move) for move in found]
-        if first := next((move for move in found if move["move"] == "missing"), None):
-            before = found[:found.index(first)]
-            if any(move["move"] not in moves.FREE for move in before):
-                found, self.lost = before, [self.bare(first["words"]) or "such thing"]  # what follows leans on what is not there
         asked: list[tuple[Question, object]] = []
 
         def ask(what: tuple, then) -> None:
@@ -321,19 +328,22 @@ class Decider:
         finally:
             for question, _then in asked:
                 question.drop()
+        if gone := next((move for move in found if move["move"] == "missing"), None):
+            before = found[:found.index(gone)]
+            if all(move["move"] in moves.FREE for move in before):
+                raise self.not_there(gone["words"])
+            found, self.lost = before, [self.bare(gone["words"]) or "such thing"]  # what follows leans on what is not there
         return [self.earned(move) for move in found]
 
     def needs(self, move: dict, ask) -> None:
         kind, what = move["move"], move.get("what")
         if kind == "missing":
             def here(yes) -> None:
-                if not yes or move["for"] not in ("take", "use", "break", "make"):
-                    raise self.not_there(move["words"])
-                move.update(move=move["for"], what=None, adds=" ".join(move["words"].split()))
+                if yes and move["for"] in ("take", "use", "break", "make"):
+                    move.update(move=move["for"], what=None, adds=" ".join(move["words"].split()))
 
-            if not move["words"]:
-                raise self.not_there("")
-            ask(q.surely_here(self.scene, move["words"]), here)
+            if move["words"]:
+                ask(q.surely_here(self.scene, move["words"]), here)
             return
         target = move.get("to") if kind == "say" else what
         other = self.scene.by_id(target) if isinstance(target, int) else None
@@ -391,14 +401,16 @@ class Decider:
             ask(q.which_secret(self.action, listed), touches)
 
     def answers(self, move: dict, other: Person, found) -> None:
-        does, thing, asked = found or ("nothing", None, False)
+        does, thing, asked, many = found or ("nothing", None, False, 1)
         if does == "hands it over" and move.get("facts"):
             if not asked:
                 return  # they were asked for what they know
             move["facts"] = []
         if does != "nothing":
             move["does"] = [(other.id, does)]
-            move["asks"] = thing
+            effect = "goes to", thing, self.actor.id
+            many = q.amounts([(effect, many)], self.now).get(effect)
+            move["asks"], move["asks_for"] = thing, many if many != "?" else 1
 
     def earned(self, move: dict) -> dict:
         """Nobody gives away a secret or anything of worth, gives up or joins without a roll."""

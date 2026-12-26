@@ -245,7 +245,6 @@ class TurnEngine:
                 outcome = (moves.play(self.db, scene, actor, verdict["moves"], *rest) if verdict.get("moves")
                            else rules.resolve(scene, actor, verdict, *rest))
             turn_id = self._store_pending(actor_id, action, verdict, outcome)
-            self._choices.clear()  # the world is another one now
             return self._finish(turn_id)
 
     def _by_list(self, scene, actor, controls: set[int], action: str, choice: int | None) -> tuple:
@@ -425,6 +424,7 @@ class TurnEngine:
                 raise TurnRefused("Finish or drop the waiting turn first.")
             with self.db:
                 store.no_fight(self.db)
+            self._choices.clear()
 
     def resume(self, *, plainly: bool = False) -> Turn:
         """Tell the story of a stored turn, with the dice it already has.
@@ -481,6 +481,7 @@ class TurnEngine:
         """``create`` makes the people of the turn after the copy and gives the actor's id."""
         story = story or prompts.only_words(action, outcome)
         self.drop_check()  # not before: a refused action leaves the last story as it is
+        self._choices.clear()  # the world is another one now
         self.db.commit()
         row = self.db.execute("SELECT seq FROM sqlite_sequence WHERE name='table_turns'").fetchone()
         turn_id = (row["seq"] if row else 0) + 1
@@ -856,6 +857,7 @@ class TurnEngine:
                 raise ChangedSinceTurn(changed)
             self.drop_check()
             self.snapshots.restore(turn_id)
+            self._choices.clear()
             self.emit("undone", turn_id)
             return turn_id
 

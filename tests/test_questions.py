@@ -177,8 +177,8 @@ def test_the_small_questions_read_only_fixed_choices(at):
         "skill": "Stealth", "difficulty": "medium", "inflicts": "none"}
     odile = t.scene.by_id(t.ids["Odile"])
     does = q.what_now("Tess", odile, "Tess asks for the key.", [("k", "Cellar key")])[2]
-    assert does({"does": "hands it over", "thing": "Cellar key"}) == ("hands it over", "k", False)
-    assert does({"does": "hands it over", "thing": "Crown"}) == ("nothing", None, False)
+    assert does({"does": "hands it over", "thing": "Cellar key"}) == ("hands it over", "k", False, 1)
+    assert does({"does": "hands it over", "thing": "Crown"}) == ("nothing", None, False, 1)
     secret = q.which_secret("Where is it?", [("F1", "one"), ("F2", "two")])[2]
     assert (secret({"secret": 2}), secret({"secret": 0})) == ("F2", None)
     here = q.surely_here(t.scene, "a mug")[2]

@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 
 from sakaki_gm.table import moves, prompts, spells, world
 from sakaki_gm.table.prompts import InvalidAnswer
-from sakaki_gm.table.rules import DIFFICULTIES, Tally
+from sakaki_gm.table.rules import DIFFICULTIES, Tally, blows_at_once
 from sakaki_gm.table.store import Person, Scene
 
 MOST_LINES, NAMED_PLACES = 24, 4
@@ -258,9 +258,10 @@ def read_moves(raw, listed: Sheet, offer=tuple(_MEANS)) -> list[dict]:
             move = {**move, "move": "missing", "for": kind, "what": None} if words or kind != "use" else {**move, "move": "look"}
         if found and kind == "let go" and found[-1]["move"] == "tie" and found[-1]["what"] == move["what"]:
             found.pop()  # to untie somebody
-        # Two blows are two blows, and a mug and a plate are two things.
-        said = found and kind != "strike" and all(found[-1].get(key) == move.get(key) for key in (
-            "move", "what", "to", "with", *(() if kind in moves.FREE else ("words",))))
+        # A mug and a plate are two things, and two blows are two for somebody who has them.
+        same = ("move", "for", "what", "to", "with", *(("words",) if move["move"] in ("missing", "try") else ()))
+        said = found and not (kind == "strike" and blows_at_once(listed.actor) > 1) and all(
+            found[-1].get(key) == move.get(key) for key in same)
         if not said:  # one speech in two parts is one speech
             found.append(move)
     return found
@@ -375,13 +376,34 @@ def read_parts(raw, listed: Sheet, many: int) -> dict[int, tuple]:
             effect = (does, thing.ref) if thing else ("hurt", person.ref)
         elif kind in ("holds", "frees") and person or kind == "drinks" and thing:
             effect = (does, (person if kind != "drinks" else thing).ref)
-        found[number] = (kind, effect, _count(str(one.get("number") or "").strip().casefold()))
+        elif kind == "casts" and person:
+            effect = (kind, person.ref)  # whether it harms them is for the rules to say
+        found[number] = (kind, effect, _count(str(one.get("number") or NOTHING).strip().casefold()))
     return found
 
 
 def seen(parts: dict[int, tuple]) -> set[tuple]:
     """All that judge B sees change."""
-    return {effect for _kind, effect, _many in parts.values() if effect}
+    return {effect for _kind, effect, _many in parts.values() if effect and effect[0] != "casts"}
+
+
+def amounts(said: list[tuple], now: world.List) -> dict[tuple, int | str]:
+    """How many of a thing go to whom, from pairs of an effect and a number. "?" when that isn't clear."""
+    many = {}
+    for effect, count in said:
+        if effect and effect[0] == "goes to" and count is not None and (held := now.find(effect[1])):
+            count = {"all": held.amount, "half": max(held.amount // 2, 1)}.get(count, count)
+            count = 1 if held.amount == 1 else count if count == "?" else min(count, held.amount)
+            many[effect] = count if many.get(effect, count) == count else "?"
+    return many
+
+
+def of_moves(found: list[dict], actor: Person, now: world.List) -> dict[tuple, int | str]:
+    return amounts([(effect, move.get("count")) for move in found for effect in effects([move], actor, now)], now)
+
+
+def of_parts(parts: dict[int, tuple], now: world.List) -> dict[tuple, int | str]:
+    return amounts([(effect, many) for _kind, effect, many in parts.values()], now)
 
 
 # --- code compares -------------------------------------------------------------------------
@@ -427,9 +449,8 @@ def compare(mine: set[tuple], other: set[tuple]) -> tuple[set, set]:
 
 
 def as_moves(changed: set[tuple], found: list[dict], actor: Person, now: world.List, parts: dict) -> list[dict]:
-    """The moves that B's answer stands for, for a button. The tool is that of A, and so is a number."""
-    many = {effect[1]: count for _kind, effect, count in parts.values() if effect[1:]}
-    many |= {move["what"]: move["count"] for move in found if move.get("what") in many and move.get("count") not in (None, "?")}
+    """The moves that B's answer stands for, for a button. The tool is that of A, and a number too when B has none."""
+    many = of_moves(found, actor, now) | {effect: count for effect, count in of_parts(parts, now).items() if count != "?"}
     tool = next((move["with"] for move in found if move.get("with")), None)
     order = ("goes to", "used up", "broken", "held", "free", "hurt", "leaves this place", "sleeps the night")
     made = []
@@ -441,7 +462,7 @@ def as_moves(changed: set[tuple], found: list[dict], actor: Person, now: world.L
                 "broken": {"move": "break", "with": tool}, "used up": {"move": "use"}, "held": {"move": "grab"},
                 "free": {"move": "let go"}, "hurt": {"move": "strike", "with": tool or _weapon(actor)}}.get(does)
         if move:
-            made.append({**move, "what": what, "how": "", "words": "", **({"count": many.get(what, 1)} if does == "goes to" else {})})
+            made.append({**move, "what": what, "how": "", "words": "", **({"count": many.get(change, "?")} if does == "goes to" else {})})
         elif does == "sleeps the night":
             made.append({"move": "rest", "how": "night"})
         # Where they go only A can say, so there is no button for just "leaves".
@@ -482,7 +503,8 @@ def label(found: list[dict], actor: Person, scene: Scene, now: world.List) -> st
             words = "talks"
         what, held = called(move.get("what")), now.find(move["what"]) if isinstance(move.get("what"), str) else None
         if kind in ("take", "give") and held and held.amount > 1:
-            what = f"{'all' if move.get('count') == held.amount else str(move.get('count') or 1) + ' of the'} {held.amount} {held.name}"
+            many = min(move.get("count") or 1, held.amount)
+            what = f"{'all' if many == held.amount else f'{many} of the'} {held.amount} {held.name}"
         said.append(words.format(what=what, to=called(move.get("to")), how=move.get("how") or "open",
                                  spell=move.get("spell")))
     said = list(dict.fromkeys(said)) or ["does nothing that changes anything"]
@@ -503,7 +525,7 @@ _ROLLS = {"plain": "", "lie": "Deception", "threat": "Intimidation", "persuasion
 _ANSWER = """You play WHO in a D&D game, and nobody else. What does WHO do now, right after this? WHO decides as they are. Answer in JSON.
 "nothing": goes on, or only talks. "strikes back": attacks. "leaves": goes away from here. "comes along": joins the party for good, only if asked to.
 "gives up": surrenders. "hands it over": only when NAME asks for a thing and WHO gives it; then "thing" is what they give, else "nothing".
-First "asked_for": what thing NAME wants to get from WHO, or "nothing"."""
+First "asked_for": what thing NAME wants to get from WHO, or "nothing". "number": how many of it WHO gives, such as "1", "5" or "all"."""
 _SECRET = """A player of a D&D game asks about something or looks for it. Would one of these SECRETS answer that? Answer in JSON.
 "looks_for": what the player wants to know or to find, in a few words. "secret": the number of the secret that is about just that, else 0.
 One word in common is not enough: who asks for a rope does not ask about a rope bridge."""
@@ -542,22 +564,25 @@ def how_hard(scene: Scene, actor: Person, action: str, move: dict, label_: str) 
 def what_now(name: str, who: Person, happened: str, things: list[tuple[str, str]], talk: bool = True) -> tuple:
     """What somebody of the story does in answer. This one sees their notes, so its answer is a pick
     and never a text. ``things`` are the ids and names of what they have. Nobody strikes back at
-    mere ``talk``, and only talk wins somebody or something over. Reads into (does, thing, whether a thing was asked for)."""
+    mere ``talk``, and only talk wins somebody or something over. Reads into
+    (does, thing, whether a thing was asked for, how many of it)."""
     offer = [one for one in moves.ANSWERS if one != "strikes back"] if talk else ["nothing", "strikes back", "leaves"]
 
-    def read(raw) -> tuple[str, str | None, bool]:
+    def read(raw) -> tuple[str, str | None, bool, int | str]:
         does = raw.get("does") if isinstance(raw, dict) else None
         if does not in offer:
             raise InvalidAnswer(f'"does" must be one of: {", ".join(offer)}.')
         thing = has.get(raw.get("thing")) if isinstance(raw.get("thing"), str) else None
         asked = str(raw.get("asked_for") or NOTHING).casefold().strip(" .") != NOTHING
-        return ("nothing", None, asked) if does == "hands it over" and thing is None else (does, thing, asked)
+        many = _count(str(raw.get("number") or "").strip().casefold())
+        return ("nothing", None, asked, 1) if does == "hands it over" and thing is None else (does, thing, asked, many)
 
     has = dict(zip(unlike([called for _ref, called in things]), (ref for ref, _name in things)))
     notes = prompts._cut(who.data.get("notes"), 600)
     return ([{"role": "system", "content": _ANSWER.replace("NAME", name).replace("WHO", who.name)},
              {"role": "user", "content": f"{who.name}: {prompts._cut(who.public, 300)}\nSECRET NOTES: {notes or '(none)'}\nHAS: {" | ".join(has) or NOTHING}\n\nWHAT HAPPENED\n{happened}"}],
-            prompts._object({"asked_for": {"type": "string"}, "does": prompts._choice(offer), "thing": prompts._choice((NOTHING, *has))}), read)
+            prompts._object({"asked_for": {"type": "string"}, "does": prompts._choice(offer), "number": {"type": "string"},
+                             "thing": prompts._choice((NOTHING, *has))}), read)
 
 
 def which_secret(action: str, secrets: list[tuple[str, str]]) -> tuple:
