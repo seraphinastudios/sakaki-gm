@@ -105,7 +105,7 @@ def test_a_move_is_read_into_what_the_code_does(at):
     assert outcome["deeds"] and t.differ(found, t.sees(("gives", "Silver bell", "Bram"))) == (set(), set())
 
 
-@pytest.mark.parametrize("count, many", [("half", 10), ("all", 20), ("5", 5), ("many", 1), ("-3", 1), ("²", 1)])
+@pytest.mark.parametrize("count, many", [("half", 10), ("all", 20), ("5", 5), ("three", 3), ("many", "?"), ("-3", "?"), ("²", "?")])
 def test_counts(at, count, many):
     assert at("inn").picks({"do": "give", "it": "Gold pieces", "to": "Bram", "number": count})[0]["count"] == many
 
@@ -144,7 +144,7 @@ def test_a_table_chopped_or_a_person_struck_is_a_difference_that_matters(at):
     struck = t.picks({"do": "strike", "it": "Odile", "using": "Dagger"})
     only_a, only_b = t.differ(struck, t.sees(("breaks", "Oak table")))
     assert only_a == {("hurt", t.ids["Odile"])} and only_b == {("broken", t.ref("Oak table"))}
-    other = q.as_moves(only_b, struck, t.actor, t.now)
+    other = q.as_moves(only_b, struck, t.actor, t.now, {})
     assert q.label(struck, t.actor, t.scene, t.now) == "Tess strikes Odile"
     assert q.label(other, t.actor, t.scene, t.now) == "Tess breaks the Oak table"
     assert other[0]["with"] == t.ref("Dagger")

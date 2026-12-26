@@ -610,11 +610,21 @@ def save_place(db, data):
     return {"id": ref}
 
 
+def _links(links) -> dict:
+    """Who can tell a secret, where it is found and what it is about: see ``store.add_fact``."""
+    if links is None:
+        return {}
+    kinds = {"who": int, "place": str, "about": str}
+    if not isinstance(links, dict) or not all(type(value) is kinds.get(key) for key, value in links.items()):
+        raise Refused("That is no way to link a secret.")
+    return links
+
+
 def save_fact(db, data):
     text = _text(data, "text", store.MAX_FACT, needed="A fact needs text.")
     needs_roll = _flag(data, "needs_roll")
     if data.get("id") is None:
-        return {"id": store.add_fact(db, text, needs_roll=needs_roll, links=data.get("links"))}
+        return {"id": store.add_fact(db, text, needs_roll=needs_roll, links=_links(data.get("links")))}
     fact = _id(data)
     _must_exist(db, "table_facts", fact)
     with db:

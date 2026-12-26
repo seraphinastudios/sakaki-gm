@@ -134,8 +134,11 @@ def ensure_tables(db) -> None:
     );
     """)
     if "links" not in {row[1] for row in db.execute("PRAGMA table_info(table_facts)")}:
-        with suppress(sqlite3.OperationalError):  # somebody else was faster
+        try:
             db.execute("ALTER TABLE table_facts ADD COLUMN links TEXT NOT NULL DEFAULT '{}'")
+        except sqlite3.OperationalError:  # fine when somebody else was faster
+            if "links" not in {row[1] for row in db.execute("PRAGMA table_info(table_facts)")}:
+                raise
     world.carry_over(db)
     from sakaki_gm.table import search  # it needs this file
 
