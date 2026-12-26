@@ -502,6 +502,9 @@ class Scene:
     places: list[str]
     # The last stories told at this place, with the one about coming here.
     told_here: list[str]
+    # What lies at this place and the doors of its ways, see ``world.things_at``. Also what is hidden.
+    things: list[dict] = field(default_factory=list)
+    doors: list[dict] = field(default_factory=list)
     # Every spell there is a name for, with its level.
     spell_names: dict[str, int] = field(default_factory=dict)
     # Who missed which fact here since the party came or rested, see ``_searched``.
@@ -871,6 +874,8 @@ def load_scene(db, played=None) -> Scene:
         places=[row["name"] for row in db.execute("SELECT name, object_type, geography_kind FROM objects")
                 if _is_place(row, "contains")],
         told_here=_told_here(db),
+        things=world.things_at(db, here) if here else [],
+        doors=world.doors_at(db, here) if here else [],
         spell_names=spell_names,
         searched=_searched(db, location),
         fight=fight,

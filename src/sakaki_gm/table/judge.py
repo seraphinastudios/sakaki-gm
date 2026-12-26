@@ -88,6 +88,7 @@ def judge_messages(scene: Scene, actor: Person, action: str) -> list[dict]:
         "here": [{"name": p.name, "known": prompts._cut(p.public, 150),
                   **({"condition": how} if (how := _how(tally, p)) else {})} for p in scene.visible if not p.party],
         "place": scene.location,
+        **({"lying here": prompts._limited(prompts.around(scene.things), 200)} if scene.things else {}),
         "known": prompts._limited(scene.known, 300),
     }
     told = prompts.newest([line["message"] for line in scene.lines[-6:]], 4000)
@@ -273,7 +274,7 @@ def _kind(part: dict, scene: Scene, actor: Person, mine: set[str], action: str, 
     worth = _WORTH & (_single(part.get("thing")) - _SMALL_CHANGE | _single(part.get("gets")))
     if worth and part.get("from") in ("carries", "story") and not _SEEKS.search(text):
         # The judge believes what the player remembers. The sheet and the stories know better.
-        known = " ".join([items, *scene.known, (scene.place or {}).get("public") or "",
+        known = " ".join([items, *scene.known, (scene.place or {}).get("public") or "", *prompts.around(scene.things),
                           *(line["message"] for line in scene.lines if line["speaker"] == "GM")])
         if not worth & _single(known):
             return NOT_THEIRS

@@ -38,13 +38,18 @@ _PARTY_WORDS = PLAYERISH_ROLE_TOKENS | ALLYISH_ROLE_TOKENS | {"character", "main
 # A place that only a text named so far. The Game Master makes it a real one by writing about it.
 SPOT = "spot"
 # Things that can share a word with a place's name without being the place.
-NOT_PLACES = ("character", "container", "item", "item_instance", SPOT)
+DOOR = "door"
+NOT_PLACES = ("character", "container", "item", "item_instance", SPOT, DOOR)
 # What holds a thing without being the place where it is.
 _NO_HOLDERS = ("item", "item_instance", "container")
 # Where the party is while no text says it.
 NOWHERE = "place:nowhere"
 # Marks a thing that somebody came by in the story.
 FROM_STORY = "from_story"
+# What a thing is. Plain ones are furniture, dishes, tools and food; the others are worth something.
+PLAIN = "plain"
+WEIGHTY = ("weapon", "money", "key", "potion", "writing", "treasure", "quest")
+DOOR_STATES = ("open", "closed", "locked")
 # In ``metadata``: this campaign keeps its people and things on the list.
 CARRIED_OVER = "table_world"
 
@@ -291,6 +296,13 @@ def get(db, person_id: int, name: str) -> None:
 
 
 def _copy(db, thing: str) -> str:
+    copy = _twin(db, thing)
+    db.execute("INSERT INTO object_links (relation, from_object_id, to_object_id) SELECT relation, ?, to_object_id "
+               "FROM object_links WHERE relation='owned_by' AND from_object_id=?", (copy, thing))
+    return copy
+
+
+def _twin(db, thing: str) -> str:
     row = db.execute("SELECT * FROM objects WHERE object_id=?", (thing,)).fetchone()
     if row["object_type"] == "item":
         return create_item_instance(db, thing)
@@ -309,7 +321,7 @@ def _copy(db, thing: str) -> str:
 def _link(db, holder: str, thing: str, amount: int) -> None:
     db.execute("INSERT INTO object_links (relation, from_object_id, to_object_id, properties) "
                "VALUES ('contains', ?, ?, ?)",
-               (holder, thing, _dump({"quantity": amount, "attuned": False, "equipment_location": ""})))
+               (holder, thing, _dump({"quantity": amount, "attuned": False, "equipment_location": "", "hidden": False})))
 
 
 def _lay(db, holder: str, thing: str, amount: int) -> None:
@@ -337,14 +349,96 @@ def _stack(db, holder: str, thing: str) -> tuple[int, dict] | None:
         single = full or of is None or row["object_type"] == "container"
         return None if single else (of, row["name"], row["description"], sheet, row["object_type"])
 
-    wanted = alike(thing)
+    wanted, place = alike(thing), _kind(db, holder) not in _NO_HOLDERS
     for link in db.execute("SELECT id, to_object_id, properties FROM object_links "
                            "WHERE relation='contains' AND from_object_id=? ORDER BY id", (holder,)).fetchall():
         properties = _read(link["properties"])
         if (wanted and link["to_object_id"] != thing and alike(link["to_object_id"]) == wanted
-                and not (properties.get("attuned") or properties.get("equipment_location"))):
+                and not _unseen(properties, place) and not (properties.get("attuned") or properties.get("equipment_location"))):
             return link["id"], properties
     return None
+
+
+def add(db, holder: dict, name: str, text: str = "", sort: str = PLAIN, *, count: int = 1, hidden: bool = False,
+        spot: str = "", owner: int | None = None, opens: str | None = None, kind: str | None = None) -> str:
+    """A new thing at a place or with somebody. Only what makes a campaign or a scene, and the Game
+    Master, add things so. ``text`` is public. ``spot`` says where exactly it is hidden, ``owner``
+    whose it is when that is somebody else than the holder, ``opens`` which door, and ``kind`` is
+    the catalog entry that gives a weapon its numbers. A name gives nothing."""
+    if sort not in (PLAIN, *WEIGHTY):
+        raise ValueError(f"Unknown sort: {sort}")
+    said = {"sort": sort, **({"spot": spot} if spot else {}), **({"opens": opens} if opens else {})}
+    if kind:
+        thing = create_item_instance(db, kind, overrides={**said, "name": name, "description": text})
+        db.execute("UPDATE objects SET name=?, description=? WHERE object_id=?", (name, text, thing))
+    else:
+        thing = create_unique_item_instance(db, name, text, properties=said, commit=False)
+    _link(db, _holder(db, holder), thing, count)
+    if hidden:
+        db.execute("UPDATE object_links SET properties=json_set(properties, '$.hidden', json('true')) "
+                   "WHERE relation='contains' AND to_object_id=?", (thing,))
+    if owner is not None and (row := db.execute("SELECT object_id FROM characters WHERE id=?", (owner,)).fetchone()):
+        db.execute("INSERT INTO object_links (relation, from_object_id, to_object_id) VALUES ('owned_by', ?, ?)",
+                   (thing, row["object_id"]))
+    return thing
+
+
+def add_door(db, here: str, there: str, name: str, state: str = "closed") -> str:
+    """A door on the way between two places, by their ids."""
+    if state not in DOOR_STATES:
+        raise ValueError(f"Unknown state: {state}")
+    door = _new_object(db, f"door:{uuid.uuid4().hex}", name, DOOR)
+    db.execute("UPDATE objects SET properties=? WHERE object_id=?", (_dump({"state": state}), door))
+    db.execute("UPDATE object_links SET properties=json_set(COALESCE(NULLIF(properties, ''), '{}'), '$.door', ?) "
+               "WHERE relation='route' AND (from_object_id=? AND to_object_id=? OR from_object_id=? AND to_object_id=?)",
+               (door, here, there, there, here))
+    return door
+
+
+def _unseen(link: dict, place: bool = True) -> bool:
+    """Whether players do not see what lies there. The desk writes a link without this, and what the
+    Game Master prepared there comes into view only when they say so. What heroes put down before
+    there was a list has "attuned" in its link, and everybody saw it."""
+    return bool(link.get("hidden", place and "attuned" not in link))
+
+
+def things_at(db, place: str) -> list[dict]:
+    """What lies at a place, by its id: name, public text, how many, whose it is, and for the
+    Game Master whether it is hidden and where."""
+    owners = {row["from_object_id"]: row["name"] for row in db.execute(
+        "SELECT l.from_object_id, o.name FROM object_links l JOIN objects o ON o.object_id = l.to_object_id "
+        "WHERE l.relation='owned_by'")}
+    found, is_place = [], _kind(db, place) not in _NO_HOLDERS
+    for row in db.execute(
+            "SELECT o.object_id, o.name, o.description, o.properties, l.properties AS link, k.name AS kind, "
+            "k.description AS kind_text FROM object_links l JOIN objects o ON o.object_id = l.to_object_id "
+            "LEFT JOIN object_links i ON i.relation='instance_of' AND i.from_object_id = o.object_id "
+            "LEFT JOIN objects k ON k.object_id = i.to_object_id "
+            "WHERE l.relation='contains' AND l.from_object_id=? AND o.object_type IN ('item', 'item_instance', 'container') "
+            "ORDER BY l.id", (place,)):
+        sheet, link = _read(row["properties"]), _read(row["link"])
+        if "gone" in sheet:
+            continue
+        found.append({
+            "id": row["object_id"], "name": str(sheet.get("name") or row["kind"] or row["name"]),
+            "text": str(sheet.get("description") or row["description"] or row["kind_text"] or ""),
+            "sort": sheet.get("sort") if sheet.get("sort") in WEIGHTY else PLAIN, "count": _count(link),
+            "hidden": _unseen(link, is_place), "spot": str(sheet.get("spot") or ""),
+            "owner": owners.get(row["object_id"], "")})
+    return found
+
+
+def doors_at(db, place: str) -> list[dict]:
+    """The doors on the ways from a place: what they are called, where they lead and how they are."""
+    found = {}
+    for row in db.execute(
+            "SELECT o.object_id, o.name, o.properties, t.name AS other FROM object_links l "
+            "JOIN objects o ON o.object_id = json_extract(l.properties, '$.door') "
+            "JOIN objects t ON t.object_id = CASE l.from_object_id WHEN ? THEN l.to_object_id ELSE l.from_object_id END "
+            "WHERE l.relation='route' AND json_valid(l.properties) AND ? IN (l.from_object_id, l.to_object_id)", (place, place)):
+        found.setdefault(row["object_id"], {
+            "name": row["name"], "to": row["other"], "state": _read(row["properties"]).get("state", "closed")})
+    return list(found.values())
 
 
 # --- the list as a whole -------------------------------------------------------

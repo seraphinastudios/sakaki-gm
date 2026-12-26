@@ -24,6 +24,23 @@ STARTER = {
          "notes": "Perrin lies tied up in the cellar, below a trapdoor."},
     ],
     "ways": [[_INN, _ROAD], [_ROAD, _MILL]],
+    "things": [
+        {"place": place, "name": name, "text": text, "sort": "plain", "owner": owner}
+        for place, owner, found in (
+            (_INN, "Odile Marsh", {
+                "Long table": "Scrubbed oak with two benches.", "Hearth": "A low peat fire burns in it.",
+                "Soup pot": "Black iron, and half full.", "Clay mugs": "A row of them hangs on hooks.",
+                "Oil lamp": "It smokes a little.", "Coil of rope": "It hangs beside the door."}),
+            (_ROAD, "", {
+                "Loose plank": "It has come off the track.", "Rotten signpost": "It leans toward the mill.",
+                "Reeds": "Taller than a child.", "Flat stones": "They mark the edge of the track."}),
+            (_MILL, "", {
+                "Flour sacks": "Most of them are torn.", "Millstone": "It has a crack across it.",
+                "Wooden ladder": "Two rungs are missing.", "Broken shutter": "It bangs in the wind.",
+                "Rusty chain": "It hangs from a beam."}),
+        ) for name, text in found.items()
+    ],
+    "doors": [{"name": "Mill door", "ways": [_ROAD, _MILL], "state": "closed"}],
     "people": [
         {"name": "Odile Marsh", "place": _INN, "preset": "bystander",
          "text": "Keeps the Wick and Barrel inn. A tired woman with flour on her sleeves.",
