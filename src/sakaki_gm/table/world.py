@@ -752,6 +752,8 @@ def expected(before: List, changes: list[dict]) -> List:
             someone.hp = what["hp"]
         elif do == "spend":
             lose(me, what["thing"], what["amount"])
+            if not any(held.amount for held in now.things if held.thing == what["thing"]):
+                now.states.pop(what["thing"], None)
         elif do == "hand":
             if lost := lose(me, what["thing"], what["amount"]):
                 to = what["to"]

@@ -81,7 +81,9 @@ class Decider:
             if self.harsh(found):
                 self.choose(found)
             return found
-        mine = q.effects(found, self.actor, self.now)
+        # The second judge can say nothing of what had no room on the list.
+        shown = {line.ref for line in self.sheet.lines}
+        mine = {one for one in q.effects(found, self.actor, self.now) if not one[1:] or one[1] in shown}
         only_first, only_second = q.compare(mine, seen)
         # What is on no list the second judge can't see, and code decides about it.
         lost = any(move["move"] == "missing" for move in found)

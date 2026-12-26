@@ -637,18 +637,41 @@ function page() {
     if (what === "wait" && state.status === "ready") setTimeout(load, 4200);
   }
 
-  async function send() {
-    const text = field.value.trim();
-    const me = chosen();
+  /* When it is not clear what an action means, each way to read it is a button. */
+  let asking = null;
+
+  function ask(labels, sent) {
+    asking = labels?.length && sent ? { ...sent, labels } : null;
+    const box = $("choices");
+    box.replaceChildren(...(asking ? [...labels, "Something else: I’ll write it again"] : []).map((label, number) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = label;
+      button.addEventListener("click", () => {
+        if (number < labels.length) { send(number); return; }
+        ask(null);
+        $("problem").textContent = "";
+        field.focus();
+      });
+      return button;
+    }));
+    box.hidden = !asking;
+  }
+
+  async function send(choice) {
+    const text = choice === undefined ? field.value.trim() : asking.text;
+    const me = choice === undefined ? chosen() : { id: asking.character, name: asking.who };
     if (!text || !me || sending || ended
         || whyNot({ state, online, elsewhere, sending, slow, length: squeeze(text).length, me })) return;
     // The same text after a lost answer keeps its request, so it can never count twice.
     const last = memory.get("sent");
-    const again = last && !last.accepted && last.text === text && last.character === me.id && last.who === me.name;
+    const again = last && !last.accepted && last.text === text && last.character === me.id && last.who === me.name
+      && (choice === undefined || last.choice === choice);
     const sent = again ? last : {
       request: Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, "0")).join(""),
-      character: me.id, who: me.name, text, after: newestId(state.log),
+      character: me.id, who: me.name, text, choice, after: newestId(state.log),
     };
+    ask(null);
     const byButton = document.activeElement === $("send");
     sent.accepted = false;
     sent.at = Date.now();
@@ -661,7 +684,7 @@ function page() {
       const answer = await fetch("/api/act", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ character: sent.character, text, request: sent.request, campaign: state.campaign }),
+        body: JSON.stringify({ character: sent.character, text, request: sent.request, choice: sent.choice, campaign: state.campaign }),
         redirect: "manual",
         signal: AbortSignal.timeout(20000),
       });
@@ -961,9 +984,10 @@ function page() {
     },
     changed: () => load(),
     picture: () => load(),
-    refused({ text }) {
+    refused({ text, choices }) {
       const sent = state && memory.get("sent");
       if (sent) restore(sent);
+      ask(choices, sent);
       $("problem").textContent = text || "That did not start. Your text is kept.";
       drawAct();
     },
@@ -997,6 +1021,7 @@ function page() {
     if (chosen()) memory.set("who", $("who").value);
     else if (state && !field.value.trim()) choose("");
     if (!ended) $("problem").textContent = "";
+    ask(null);  // the buttons belong to the text as it was
     grow();
     drawAct();
   });

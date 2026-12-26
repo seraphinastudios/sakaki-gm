@@ -196,3 +196,16 @@ def test_somebodys_notes_reach_only_the_question_about_them(at):
     for ask in (q.which(t.scene, t.sheet, "x"), q.different(t.scene, t.sheet, "x"), q.surely_here(t.scene, "x"),
                 q.how_hard(t.scene, t.actor, "x", {"move": "say", "what": None, "to": odile.id}, "talks")):
         assert "sold her brother" not in str(ask[0])
+
+
+@pytest.mark.parametrize("count", [1, 2])
+def test_the_last_of_a_thing_with_a_state_can_be_used_up(at, count):
+    t = at("inn")
+    potion = world.add(t.db, {"person": t.ids["Tess"]}, "Healing potion", "", "potion", count=count)
+    t.db.execute("UPDATE objects SET properties=json_set(properties, '$.state', 'open') WHERE object_id=?", (potion,))
+    t.db.commit()
+    before = world.look(t.db, t.scene.people)
+    assert before.states[potion] == "open"
+    spent = [{"do": "spend", "who": t.ids["Tess"], "thing": potion, "amount": 1}]
+    world.change(t.db, spent[0])
+    world.check(before, world.look(t.db, t.scene.people), spent)

@@ -878,6 +878,35 @@ def test_a_refusal_that_comes_before_the_answer_keeps_its_reason(tmp_path):
     assert seen == {"problem": "Tess is down.", "text": "I run", "kept": None, "draft": '"I run"'}
 
 
+def test_when_it_is_not_clear_what_was_meant_the_player_picks(tmp_path):
+    seen = browse(tmp_path, """
+      const labels = ["Tess breaks the oak table", "Tess strikes <b>Odile</b>"];
+      const buttons = () => [...document.querySelectorAll("#choices button")].map((button) => button.textContent);
+      const refuse = async () => { server.send("refused", {text: "Which one is it?", choices: labels}); await later(100); };
+      write("I chop at it");
+      $("send").click();
+      await later(100);
+      await refuse();
+      results.offered = [buttons(), $("text").value, $("problem").textContent, $("choices").hidden];
+      document.querySelectorAll("#choices button")[1].click();
+      await later(100);
+      results.posted = [server.posts[1].text, server.posts[1].choice, server.posts[1].request !== server.posts[0].request];
+      results.sent = [$("choices").hidden, $("text").value];
+      await refuse();
+      document.querySelectorAll("#choices button")[2].click();
+      results.other = [$("choices").hidden, $("text").value, document.activeElement === $("text"), server.posts.length];
+      $("send").click();
+      await later(100);
+      await refuse();
+      write("I chop at the table");
+      results.typed = $("choices").hidden;
+    """)
+    assert seen == {
+        "offered": [["Tess breaks the oak table", "Tess strikes <b>Odile</b>", "Something else: I’ll write it again"],
+                    "I chop at it", "Which one is it?", False],
+        "posted": ["I chop at it", 1, True], "sent": [True, ""], "other": [True, "I chop at it", True, 2], "typed": True}
+
+
 def test_a_lost_answer_repeats_the_same_request(tmp_path):
     seen = browse(tmp_path, """
       server.answer = async () => { throw new Error("lost"); };
