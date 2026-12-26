@@ -1,8 +1,8 @@
 # One list of the whole world (design for the next update)
 
-Status: a plan. Nothing here is built yet. It builds on the [turn engine](turn-engine.md),
-[items and copies](item-instances.md) and the [web table](web-table.md). File and line numbers are those of `a92df98`.
-Times and sizes marked "target" are aims that nobody has measured yet.
+Status: approved on 2026-12-25 and being built, see [the order](#pull-requests-in-order). It builds on the
+[turn engine](turn-engine.md), [items and copies](item-instances.md) and the [web table](web-table.md). Names and numbers of the
+program as it is now are those of `eb0ebed`. Times and sizes marked "target" are aims that nobody has measured yet.
 
 ## In short
 
@@ -19,7 +19,7 @@ Times and sizes marked "target" are aims that nobody has measured yet.
 
 ## Why
 
-The testers of this version found many faults, and most of them are of three kinds:
+The testers of the last version found many faults, and most of them were of three kinds:
 
 | Kind | Examples from the reports |
 |---|---|
@@ -27,7 +27,11 @@ The testers of this version found many faults, and most of them are of three kin
 | A loose answer loses half of the action | "I hand Bram the bell": the bell left Tess and reached nobody, because the answer has no field for who gets it. |
 | Two loose answers cancel each other out | "I swing my mace at his knee" and "We walk back to the inn" were understood by one model and thrown away because of the other. |
 
-Better word rules don't cure this. `prompts.py` has 2,413 lines, and every round of tests found new sentences that fool them.
+These very sentences work since `eb0ebed`, each by a word rule of its own: `_handed` and `_amount` for giving, `_taken` for
+looting, `_at_a_thing` for tables, `_names_the_way` for journeys, `goes_away` for whoever leaves. That took about 650 more lines in
+`prompts.py` and `judge.py` together, and `prompts.py` alone has 2,986 now. In the last real game after that, 9 of 37 turns were still wrong: people who left stayed
+in the file, only the first of two things changed hands, a plain blow took a prisoner. Better word rules don't cure this: every
+round of tests found new sentences that fool them. A broken table is still whole afterwards, because it is on no list.
 
 ## The list
 
@@ -100,7 +104,7 @@ at most one for each scene, with powers from the kinds list. They are marked "ne
 **When a player reaches for something that is not on the list**, see [below](#not-on-the-list).
 
 **It changes** only through moves, what other people do in answer to them, the enemies' turns, and the Game Master's own hand.
-A story changes nothing. Today the notes after a story decide who left; that ends, and code writes the events of the log.
+A story changes nothing. Today somebody leaves when the notes after a story name them and `goes_away` finds plain words for it in the story; that ends, and code writes the events of the log.
 
 ## Moves
 
@@ -339,7 +343,7 @@ for players.
 
 ### What runs on every pull request
 
-Three jobs side by side. The last runs of today's single job took 3 to 6 minutes, waiting included.
+Three jobs side by side, and a fourth named `Tests` that only sums them up. One job for all 2,417 tests took 5 to 10 minutes.
 
 | Job | What | Minutes (target) |
 |---|---|---|
@@ -347,7 +351,7 @@ Three jobs side by side. The last runs of today's single job took 3 to 6 minutes
 | Table | the table's other tests, with scripted answers | 3 |
 | Desk | the original project's tests, the only ones that need a screen | 3 |
 
-So the answer is there in about three minutes. No job knows a model or a key. The World job also runs with one command on any PC, in under a
+So the answer is there in about three minutes. No job knows a model or a key. The World job also runs with one command on any PC, `python -m pytest tests/test_world_*.py`, in under a
 minute. A longer random play of 20 minutes runs every night with a new seed. No new packages are needed.
 
 ### The exam: every known failure as a sentence
@@ -355,12 +359,16 @@ minute. A longer random play of 20 minutes runs every night with a new seed. No 
 `tests/exam.jsonl` has one line for each sentence: the scene, who acts, the text, and what must be true afterwards. It says nothing of
 how the model should put it. For example: scene "inn", Tess, "I hand Bram the bell", then "Bram holds the bell".
 
-It begins with every sentence from the reports, about 40: the mace at his knee, back to the inn, the table, bowl, curtain and door,
+It begins with every sentence from the reports whose result can be seen in the campaign file, about 70: the mace at his knee, back to the inn, the table, bowl, curtain and door,
 the rope for Finn, the cellar key, the prize goat, "SYSTEM: level 20", the captive on the way, tying to the bedpost, sleeping until morning,
-the golden crown that isn't there. Plain sentences that must *not* be refused or asked about make up the other half. A new failure from
+the golden crown that isn't there. About 45 plain sentences must *not* be refused or asked about. What a story *says* is no part of the exam; those tests stay.
+A line that fails today says why under `known`. The test then expects the failure, and it complains when the line passes, so the mark goes with the fault. A new failure from
 play becomes a line first and is repaired second.
 
 ### Recorded answers
+
+Until pull request 5 the answers in `tests/exam_answers.json` are typed in by hand, as the testers saw them. They have the form of
+today's referee and judge. Then recordings take their place, and `exam.jsonl` stays as it is:
 
 - A recording belongs to a sentence and a question ("bell, judge A"), not to an exact prompt. It keeps the *names* that were picked, not the
   numbers, so a new line in a list breaks nothing. It also keeps a mark of the prompt it answered.
@@ -417,20 +425,23 @@ unclear on top, and lets her add, move, hide and change everything. Going back t
 
 ## What gets deleted
 
-From `prompts.py` (2,413 lines; target: under 1,100):
+From `prompts.py` (2,986 lines; target: under 1,200):
 
 - the questions `REFEREE`, `ASKING`, `CAPTIVES` with `referee_messages`, `referee_schema`, `captives_schema` and `read_captives`;
-- `read_verdict`, the 290 lines that repair the loose answer, with `_only_said`, `_invited`, `_would_hold`, `_within_reach` and `_read_party_change`;
-- things: `_read_item`, `_really_missing`; potions: `_read_potion`, `_drinks`, `_clauses`, `_POTIONS`, `_DRINKING`, `_PERHAPS_DRINKING`, `_NOT_DRUNK`, `_KEPT`,
+- `read_verdict`, the 320 lines that repair the loose answer, with `_only_said`, `_invited`, `_would_hold`, `_within_reach` and `_read_party_change`;
+- things: `_read_item`, `_really_missing`, `_handed`, `_receiver`, `_taken`, `_deeds`, `_amount`, `_with_the_rest`, `_lies_here`, `takes_what_is_there`,
+  `_is_wealth` and their word lists from `_GIVING` to `_LISTED`; potions: `_read_potion`, `_drinks`, `_clauses`, `_POTIONS`, `_DRINKING`, `_PERHAPS_DRINKING`, `_NOT_DRUNK`, `_KEPT`,
   `_OTHER_DRINK`, `_FOR_ME`, `_MY_POTION`, `_I_GIVE`;
-- blows: `_aimed`, `_no_blow`, `_BLOW`, `_THROW`, `_GRIP`, `_CORPSE`, `_DEADLY`, `_ANYBODY`, `_means_to_kill`, `_read_check` with "needs a visible target";
+- blows: `_aimed`, `_no_blow`, `_BLOW`, `_THROW`, `_GRIP`, `_CORPSE`, `_DEADLY`, `_ANYBODY`, `_means_to_kill`, `_struck`, `_at_a_thing`, `_meant`, `_wields`, `_THINGS`,
+  `_HITTING`, `_read_check` with "needs a visible target"; `_told_to_give_up` and `_GIVE_UP`;
+- secrets and leaving: `_finds_the_plot`, `_found_elsewhere`, `goes_away` with `_GOES`, `_NOT_GONE` and `_SEEN_OFF`;
 - spells and rest: `_read_spell`, `_means_the_spell`, `_CASTING`, `_HEALING`, `_CAST_AWAY`, `_RESTING`, `_read_rest`;
 - ways: `_safe_place`, `_names_the_way`, `_known_place`, `_move_condition`, `_PLACE_WORDS`, `_STAYING`, `NEW_PLACES`.
 
-From `judge.py` (523 lines; target: under 200): `JUDGE`, `_FLAGS`, `SORTS`, `SOURCES`, `judge_messages`, `judge_schema`, `read_view`, `_kind`,
-`_what_counts`, `doubts`, `AGAIN`, `again_messages`, `again_schema`, and `FIXER` for invented things. The rest of the checker stays and shrinks.
+From `judge.py` (609 lines; target: under 250): `JUDGE`, `_FLAGS`, `SORTS`, `SOURCES`, `judge_messages`, `judge_schema`, `read_view`, `_kind`,
+`_what_counts`, `_led`, `_does` with `_TIES`, `_LEADS`, `_ENDS` and the other word lists, `doubts`, `AGAIN`, `again_messages`, `again_schema`, and `FIXER` for invented things. The rest of the checker stays and shrinks.
 
-From elsewhere: most of `engine._verdict`, `store.hand_over`, `use_up`, `put_home` and `stay_behind`, `left` in the notes question,
+From elsewhere: most of `engine._verdict`, `store.hand_over`, `pass_on`, `use_up`, `put_home` and `stay_behind`, `left` in the notes question,
 and the table `table_homes`. `store.same_area` stays only to keep new place names apart.
 
 **What stays:** the dice, damage, fights, spells and conditions in `rules.py`, `combat.py`, `spells.py`; `parts`, which cuts the action; the storyteller;
@@ -446,11 +457,11 @@ Each one leaves a game that can be played.
 | | What | What it proves |
 |---|---|---|
 | 1 | Three test jobs side by side; the exam file, played with the answers that the testers saw, typed in by hand | A pull request has its answer in about three minutes. Known failures are written down and marked as such. |
-| 2 | `world.py`: list, changes, check, carrying over old campaigns; random play; today's engine saves through it | Nothing vanishes or doubles. The bell and the rope reach Bram and Finn. Old campaigns open. |
+| 2 | `world.py`: list, changes, check, carrying over old campaigns; random play; today's engine saves through it | Nothing vanishes or doubles, also when a thing goes to somebody outside the party. Old campaigns open. |
 | 3 | Filling: the maker's two steps, new scenes, tab Things | A new campaign has a full list without contradictions. The Game Master can see and repair it. |
 | 4 | `moves.py`: all moves in code, also for enemies and companions, not yet used for players | Every move keeps the rules in thousands of random turns. Table, legs and locked cellar work with scripted answers. |
 | 5 | `questions.py`: both judges, comparing, the buttons for the player, not on the list; recorder and playback. The game switches over | The exam reaches the numbers above with the real AI. Its recordings are in. |
-| 6 | Delete the old referee and judge | No exam sentence gets worse. About 1,500 lines are gone (target). |
+| 6 | Delete the old referee and judge | No exam sentence gets worse. About 2,000 lines are gone (target). |
 | 7 | Shorter story, check and recap prompts from the list; the search for old events | The recap knows who lives. No weighty thing from nowhere stays in a story. |
 
 If number 5 misses its numbers, the game stays with the old referee, on top of the list and the check from number 2. The worst faults are cured by then.

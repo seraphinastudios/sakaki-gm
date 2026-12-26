@@ -80,7 +80,7 @@ def play(tmp_path):
         db.close()
         table = Table(path, script, rng=Dice(*dice), **options)
         server, app = make_server(table, "127.0.0.1", 0, ["127.0.0.1"])
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
         running.append((server, table))
         port = server.server_address[1]
         gm = Page(port)
@@ -879,7 +879,7 @@ def test_a_tunnel_on_this_machine_brings_the_public_address(tmp_path, monkeypatc
     _db, path, ids = campaign(tmp_path)
     table = Table(path, Script([verdict()]))
     web, app = make_server(table, "127.0.0.1", 0, ["127.0.0.1"], "https://table.example.com")
-    threading.Thread(target=web.serve_forever, daemon=True).start()
+    threading.Thread(target=web.serve_forever, args=(0.01,), daemon=True).start()
     try:
         port = web.server_address[1]
         name = "table.example.com"
@@ -925,7 +925,7 @@ def test_the_game_masters_page_can_have_a_name_of_its_own(tmp_path, monkeypatch)
     table = Table(path, Script([]))
     web, app = make_server(table, "127.0.0.1", 0, ["127.0.0.1"], "https://table.example.com",
                            "https://gm.example.com")
-    threading.Thread(target=web.serve_forever, daemon=True).start()
+    threading.Thread(target=web.serve_forever, args=(0.01,), daemon=True).start()
     try:
         port = web.server_address[1]
         players, masters = ({"Host": name, "Origin": f"https://{name}"}

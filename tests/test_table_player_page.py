@@ -595,7 +595,7 @@ def show(tmp_path, page, script, seconds=8):
             self.wfile.write(text.encode())
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
     try:
         done = subprocess.run(
             [chrome, "--headless=new", "--no-sandbox", "--disable-gpu", "--no-first-run",
@@ -1182,7 +1182,7 @@ def test_the_real_server_sends_the_same_fields_and_files(tmp_path):
     db.close()
     table = Table(path, Script([verdict(checks=[attack(target="Odile")])]), rng=Dice(15, 3))
     server, app = make_server(table, "127.0.0.1", 0, ["127.0.0.1"])
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+    threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True).start()
     home = app.address
 
     def ask(address, data=None):
