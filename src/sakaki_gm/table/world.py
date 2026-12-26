@@ -203,7 +203,9 @@ def _count(properties: dict) -> int:
 
 
 def _holder(db, to: dict) -> str:
-    """The bag of a person, or a place: what a change calls ``to``."""
+    """The bag of a person, or a place by its name or id: what a change calls ``to``."""
+    if "id" in to:
+        return to["id"]
     if "person" in to:
         return get_character_inventory_container(db, to["person"])
     return place_id(db, to["place"], make=True)
@@ -375,12 +377,37 @@ def add(db, holder: dict, name: str, text: str = "", sort: str = PLAIN, *, count
         thing = create_unique_item_instance(db, name, text, properties=said, commit=False)
     _link(db, _holder(db, holder), thing, count)
     if hidden:
-        db.execute("UPDATE object_links SET properties=json_set(properties, '$.hidden', json('true')) "
-                   "WHERE relation='contains' AND to_object_id=?", (thing,))
-    if owner is not None and (row := db.execute("SELECT object_id FROM characters WHERE id=?", (owner,)).fetchone()):
+        _hide(db, thing, True)
+    if owner is not None:
+        own(db, thing, owner)
+    return thing
+
+
+def _hide(db, thing: str, hidden: bool) -> None:
+    db.execute("UPDATE object_links SET properties=json_set(properties, '$.hidden', json(?)) "
+               "WHERE relation='contains' AND to_object_id=?", ("true" if hidden else "false", thing))
+
+
+def own(db, thing: str, person_id: int | None) -> None:
+    """Whose it is, whoever has it."""
+    db.execute("DELETE FROM object_links WHERE relation='owned_by' AND from_object_id=?", (thing,))
+    if person_id is not None and (row := db.execute(
+            "SELECT object_id FROM characters WHERE id=?", (person_id,)).fetchone()):
         db.execute("INSERT INTO object_links (relation, from_object_id, to_object_id) VALUES ('owned_by', ?, ?)",
                    (thing, row["object_id"]))
-    return thing
+
+
+def place_thing(db, thing: str, to: dict, count: int, hidden: bool) -> None:
+    """The Game Master puts all of a thing there. Where it stays, it is still worn or held as before."""
+    holder = _holder(db, to)
+    links = db.execute("SELECT * FROM object_links WHERE relation='contains' AND to_object_id=?", (thing,)).fetchall()
+    if len(links) == 1 and links[0]["from_object_id"] == holder:
+        db.execute("UPDATE object_links SET properties=? WHERE id=?",
+                   (_dump({**_read(links[0]["properties"]), "quantity": count}), links[0]["id"]))
+    else:
+        db.execute("DELETE FROM object_links WHERE relation='contains' AND to_object_id=?", (thing,))
+        _link(db, holder, thing, count)
+    _hide(db, thing, hidden)
 
 
 def add_door(db, here: str, there: str, name: str, state: str = "closed") -> str:
@@ -437,7 +464,7 @@ def doors_at(db, place: str) -> list[dict]:
             "JOIN objects t ON t.object_id = CASE l.from_object_id WHEN ? THEN l.to_object_id ELSE l.from_object_id END "
             "WHERE l.relation='route' AND json_valid(l.properties) AND ? IN (l.from_object_id, l.to_object_id)", (place, place)):
         found.setdefault(row["object_id"], {
-            "name": row["name"], "to": row["other"], "state": _read(row["properties"]).get("state", "closed")})
+            "id": row["object_id"], "name": row["name"], "to": row["other"], "state": _read(row["properties"]).get("state", "closed")})
     return list(found.values())
 
 

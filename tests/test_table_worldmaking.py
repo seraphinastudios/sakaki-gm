@@ -722,7 +722,7 @@ def test_a_finished_campaign_has_the_whole_list(tmp_path):
     scene = store.load_scene(db)
     lens = next(thing for thing in scene.things if thing["name"] == "Brass lens")
     assert (lens["hidden"], lens["spot"], lens["sort"]) == (True, "ZZspot under the nets", "quest")
-    assert scene.doors == [{"name": "Tar door", "to": "Long Pier", "state": "closed"}]
+    assert scene.doors == [{"id": scene.doors[0]["id"], "name": "Tar door", "to": "Long Pier", "state": "closed"}]
     assert "Brass lens" not in prompts.around(scene.things)
     gm_actions.set_location(db, {"place": "Long Pier"})
     blade = next(t for t in store.load_scene(db).things if t["name"] == "Wondrous blade")

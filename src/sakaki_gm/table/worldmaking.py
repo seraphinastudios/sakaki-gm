@@ -128,16 +128,16 @@ quests: {QUESTS[0]} or {QUESTS[1]} things the heroes could try to do. The first 
 name: what to do, in two to five words that begin with a verb.
 text: one sentence, only what the opening or the place tells them.
 """
-ASK_THINGS = PUBLIC + f"""
-What stands or lies at THE PLACE? Heroes may use everything on this list, and nothing else.
-things: {STANDING[0]} to {STANDING[1]} plain things that surely belong there: furniture, tools, dishes, food, something to
+THINGS_RULES = f"""things: {STANDING[0]} to {STANDING[1]} plain things that surely belong there: furniture, tools, dishes, food, something to
 climb, burn, tie or hide behind. Also what its text already names. No weapon, money, key, potion, letter or
 treasure, no people or animals, and no door.
 name: one to three words, such as "oak table". text: at most ten words: how it looks.
 owner: whose it is, or "{NOBODY}".
 doors: a door or gate on the way to another place, only where one really belongs. Often there is none.
-to: where the way leads. name: such as "cellar door". state: open, closed or locked.
-"""
+to: where the way leads. name: such as "cellar door". state: open, closed or locked."""
+ASK_THINGS = PUBLIC + f"""
+What stands or lies at THE PLACE? Heroes may use everything on this list, and nothing else.
+{THINGS_RULES}"""
 ASK_STORY = SECRET + f"""
 Think up the secret story behind what the players know. It explains the trouble completely, and it
 is about people who want something. "One sentence" means at most 20 words here. Heroes of this level, one to four of them, solve it in one
@@ -337,6 +337,14 @@ def ask_heroes(world: dict) -> list[tuple]:
         for part, letter, _hero in zip(_PARTS, letters, range(world["wanted"]))]
 
 
+def things_shape(people: list[str], ways: list[str]) -> dict:
+    return {
+        "things": _several({"name": _TEXT, "text": _TEXT, "owner": _choice([NOBODY, *people])}, STANDING),
+        "doors": {"type": "array", "maxItems": 2 if ways else 0, "items": _object({
+            "to": _choice(ways or [NOTHING]), "name": _TEXT, "state": _choice(world_list.DOOR_STATES)})},
+    }
+
+
 def ask_things(world: dict) -> list[tuple]:
     """One question for each place."""
     found = []
@@ -345,11 +353,7 @@ def ask_things(world: dict) -> list[tuple]:
         about = {"trouble": world["trouble"], "THE PLACE": _known([place])[0],
                  "who is there": _known([p for p in world["people"] if p["place"] == place["name"] and not p["gone"]]),
                  "ways": ways}
-        found.append(_question(ASK_THINGS, about, world, {
-            "things": _several({"name": _TEXT, "text": _TEXT, "owner": _choice([NOBODY, *_names(world["people"])])}, STANDING),
-            "doors": {"type": "array", "maxItems": 2, "items": _object({
-                "to": _choice(ways), "name": _TEXT, "state": _choice(world_list.DOOR_STATES)})},
-        }, partial(read_things, world, place["name"])))
+        found.append(_question(ASK_THINGS, about, world, things_shape(_names(world["people"]), ways), partial(read_things, world, place["name"])))
     return found
 
 
@@ -901,6 +905,10 @@ def fill(db, world: dict) -> None:
     for fact in world["facts"]:
         gm_actions.save_fact(db, fact)
     with db:
+        db.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('table_maybe', '[]')")  # all is new
+        if world.get("things"):
+            db.executemany("UPDATE objects SET properties=? WHERE object_id=?", [
+                (_dump({"filled": True}), place) for place in places.values()])
         doors = {_door(door): world_list.add_door(
             db, *(places[name] for name in door["ways"]), door["name"], door["state"]) for door in world.get("doors", ())}
         for thing in (*world.get("things", ()), *world.get("matters", ())):

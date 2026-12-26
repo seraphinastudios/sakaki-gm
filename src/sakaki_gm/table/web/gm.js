@@ -866,7 +866,7 @@ const editWorld = (world) => form({
     { name: "prompt", label: "Secret notes for the referee", type: "area", value: world.prompt }],
 });
 
-const remove = (what, name, send, id) => sure(`Remove this ${what}?`, name, "Remove", send, { id });
+const remove = (what, name, send, id, more = {}) => sure(`Remove this ${what}?`, name, "Remove", send, { id, ...more });
 
 function drawCampaign() {
   const secret = state.secret;
@@ -912,6 +912,72 @@ function drawCampaign() {
       plain("Quests", state.quests), plain("Handouts", state.handouts),
       quiet("Secrets, quests and notes can be prepared after “Show secrets”."),
     ]);
+}
+
+// --- things ----------------------------------------------------------------------------------------------
+
+const editThing = (list, thing, at) => form({
+  title: thing ? "Change the thing" : "New thing", send: "things",
+  fields: [
+    { name: "name", label: "Name", value: thing && thing.name },
+    { name: "text", label: "What everybody sees of it", type: "area", most: 300, value: thing && thing.text },
+    { name: "at", label: "Who has it, or where it is", type: "select", value: at,
+      options: list.holders.map((holder) => [holder.at, holder.name]) },
+    { name: "count", label: "How many", type: "number", min: 1, max: 9999, value: thing ? thing.count : 1 },
+    { name: "sort", label: "Sort", type: "select", value: thing ? thing.sort : "plain",
+      options: list.sorts.map((sort) => [sort, sort]) },
+    { name: "owner", label: "Whose it is", type: "select", value: thing && thing.owner_id ? String(thing.owner_id) : "",
+      options: [["", "nobody's, or whoever has it"], ...state.secret.people.map(({ id, name }) => [String(id), name])] },
+    { name: "state", label: "Its state, such as broken", value: thing && thing.state },
+    { name: "hidden", label: "Hidden: the players do not see it", type: "check", value: thing && thing.hidden },
+    { name: "spot", label: "Where exactly it is hidden", most: 200, value: thing && thing.spot }],
+  shape: ({ owner, ...values }) => ({ ...values, owner: owner ? Number(owner) : undefined,
+    ...(thing ? { id: thing.id, was: thing.was } : {}) }),
+});
+
+const editDoor = (list, holder, door) => form({
+  title: door ? "Change the door" : "New door", send: "doors",
+  fields: [
+    { name: "name", label: "Name", value: door && door.name },
+    !door && { name: "to", label: "The way it is on leads to" },
+    { name: "state", label: "State", type: "select", value: door ? door.state : "closed",
+      options: list.door_states.map((one) => [one, one]) }].filter(Boolean),
+  shape: (values) => ({ ...values, at: holder.at, id: door ? door.id : undefined }),
+});
+
+function thingCard(list, thing, at, where = "") {
+  const side = [thing.new && "new", thing.sort !== "plain" && thing.sort, thing.hidden && "hidden", thing.state];
+  return card(thing.count > 1 ? `${thing.name} (${thing.count})` : thing.name, side.filter(Boolean).join(", "), thing.hidden,
+    words(thing.text), thing.spot && words(`Hidden: ${thing.spot}`),
+    quiet([where, thing.owner && `Belongs to ${thing.owner}`].filter(Boolean).join(". ")),
+    !thing.box && row(button("Change", () => editThing(list, thing, at), thing.name),
+      button("Remove", () => remove("thing", thing.name, "things/remove", thing.id, { was: thing.was }), thing.name)));
+}
+
+function drawThings() {
+  const list = state && state.secret && state.secret.things;
+  if (!list) { put("things-list"); return; }
+  const fresh = list.holders.flatMap((holder) => holder.things.filter((thing) => thing.new)
+    .map((thing) => thingCard(list, thing, holder.at, holder.name)));
+  put("things-list",
+    list.maybe.length > 0 && group("Is this real?",
+      quiet("Earlier stories spoke of these things, and they are on nobody's list."),
+      list.maybe.map(({ name, who }) => card(name, `with ${who}`, false, row(
+        button("It is real", () => change("things/maybe", { name, real: true }), name),
+        button("It is not", () => change("things/maybe", { name, real: false }), name))))),
+    list.twice.length > 0 && group("Two people had these",
+      quiet("A thing is in one place only, so it stayed with one of them. Move it if that is wrong."),
+      words(list.twice.join(", "))),
+    fresh.length > 0 && group("New", fresh),
+    (fresh.length > 0 || list.twice.length > 0) && row(button("I have seen these", () => change("things/seen"))),
+    list.holders.map((holder) => group(holder.name,
+      holder.at.startsWith("in:") && quiet("Players do not see what is in here until somebody has it."),
+      row(button("New thing", () => editThing(list, null, holder.at), holder.name),
+        holder.at.startsWith("place:") && button("New door", () => editDoor(list, holder, null), holder.name)),
+      holder.things.filter((thing) => !thing.new).map((thing) => thingCard(list, thing, holder.at)),
+      holder.doors.map((door) => card(door.name, door.state, false, quiet(`To ${door.to}`),
+        row(button("Change", () => editDoor(list, holder, door), `${door.name} at ${holder.name}`),
+          button("Remove", () => remove("door", door.name, "doors/remove", door.id), `${door.name} at ${holder.name}`)))))));
 }
 
 // --- the referee -----------------------------------------------------------------------------------------
@@ -979,6 +1045,7 @@ function draw() {
   drawPeople();
   drawSeats();
   drawCampaign();
+  drawThings();
   drawReferee();
 }
 
@@ -997,9 +1064,9 @@ function setSecrets(on) {
   document.body.classList.toggle("secrets", on);
   $("secrets").textContent = on ? "Hide secrets" : "Show secrets";
   $("secrets").setAttribute("aria-pressed", String(on));
-  document.querySelector('nav [data-view="referee"]').hidden = !on;
+  for (const name of ["referee", "things"]) document.querySelector(`nav [data-view="${name}"]`).hidden = !on;
   if (!on) {
-    if (view === "referee") show("people");
+    if (["referee", "things"].includes(view)) show("people");
     if (state) { delete state.secret; draw(); }
   }
   listen();

@@ -232,7 +232,7 @@ def test_a_door_is_on_the_way_and_no_place(tmp_path):
         search.refresh(db)
     scene = store.load_scene(db)
     assert scene.exits == ["The mill"] and scene.places == ["The inn", "The mill"]
-    assert scene.doors == [{"name": "Oak door", "to": "The mill", "state": "locked"}]
+    assert scene.doors == [{"id": scene.doors[0]["id"], "name": "Oak door", "to": "The mill", "state": "locked"}]
     assert world.doors_at(db, mill)[0]["to"] == "The inn"
     assert not search.find(db, "Oak door", whom=search.GM)
 
