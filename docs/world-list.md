@@ -93,7 +93,7 @@ so that a turn stays one transaction.
 
 Code then checks the whole: each thing of the story is in one place, whoever "has vanished" doesn't stand in the
 first scene, every key has a lock and every secret has somebody or something that can tell it. The sentence that says where a
-thing is comes from the list, not from the model. So two secrets can't put the bell in two places, as happened in the
+thing is comes from the list, not from the model. So two secrets can't put one thing in two places, as happened in the
 test evening. The heroes' gear is on the list before their looks are written, so nobody is praised for a warhammer that isn't there.
 
 **When the party comes to a place for the first time**, or a new place is made, the first question is asked again for it. The helper
@@ -267,7 +267,7 @@ Later "I hit Snikket with the table leg" is a strike with a thing in her hand, l
 | Player reads | "The cellar is locked, and Bram has no key for it. Ask Odile, look for the key, or try to force the door." |
 
 No turn is lost. If the AI calls the key "plain" and lets it in, it still opens nothing: the lock names its own key.
-The real key is on the list in Odile's pocket, so asking her for it, or stealing it, is real play.
+The real key is on the list in Odile's pocket, so asking him for it, or stealing it, is real play.
 
 ### The secret about the bell
 

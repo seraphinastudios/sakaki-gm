@@ -184,7 +184,8 @@ def holdings(db) -> dict[tuple[str, str], int]:
 
 
 def statements(db) -> set[str]:
-    """What is so in the campaign file. Each fact has one sentence at a time, so a changed fact brings a new one."""
+    """What is so in the campaign file. Each fact but what the players know has one
+    sentence at a time, so a changed fact brings a new one."""
     scene = store.load_scene(db)
     found = {f"the party is at {scene.location}", "a fight goes on" if scene.fight else "nobody fights"} | {f"the players know: {fact}" for fact in scene.known}
     for (holder, thing), count in holdings(db).items():
@@ -318,13 +319,13 @@ def play(line: dict, said: dict, folder: Path) -> dict:
         happened |= {f"the party rests until {'morning' if roll['name'] == 'long rest' else 'an hour has passed'}"
                      for roll in rolls if roll["kind"] == "rest"}
         return {"after": sorted(happened), "refused": refused,
-                "rolls": sorted({rules.dice_line(roll).split(" — ")[0] for roll in rolls
-                                 if roll["kind"] not in ("initiative", "fight over")})}  # a statement says so
+                "rolls": sorted([rules.dice_line(roll).split(" — ")[0] for roll in rolls
+                                 if roll["kind"] not in ("initiative", "fight over")])}  # a statement says so
     finally:
         db.close()
 
 
 def wanted(line: dict, came: dict) -> dict:
     """What the line asks for, in the form of what ``came`` of it."""
-    return {"after": sorted(line["after"]), "rolls": sorted(line.get("rolls", ())),
-            "refused": came["refused"] if line.get("refused") == "maybe" else line.get("refused", False)}
+    refused = came["refused"] if line.get("refused") == "maybe" else line.get("refused", False)
+    return {"after": sorted(line["after"]), "rolls": [] if refused else sorted(line.get("rolls", ())), "refused": refused}
