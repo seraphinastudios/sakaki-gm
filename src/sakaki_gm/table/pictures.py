@@ -50,13 +50,11 @@ KEY_SETTING = "SAKAKI_PICTURES_KEY_FILE"
 DEFAULT_URL = "http://ollama.milkyway:11434/v1/images/generations"
 DEFAULT_KEY_FILE = "~/.config/dnd-gm/images.key"
 MODEL = "flux2-klein-4b"
-BACKGROUND_MODEL = "flux2-klein-4b-background"
 ANSWER_SECONDS = 300
 # The key allows ten requests a minute.
 SECONDS_BETWEEN = 7
 LOOK_AGAIN_SECONDS = 5
-# The background model leaves alone every machine whose chat model is loaded, and is
-# refused when no other one is free. So ask again a few times, ever more slowly.
+# When no machine is free, ask again a few times, ever more slowly.
 AUTO_WAITS = (60, 120, 300, 600, 900)
 TURN_WAITS = (10, 20, 40)
 
@@ -979,8 +977,8 @@ class Studio:
         self._wake = threading.Condition()
         self._jobs: deque[Job] = deque()
         self._last_job = 0
-        self.turn = Auto(_newest_turn, "turns", BACKGROUND_MODEL, SHAPES["scene"], TURN_WAITS)
-        self.place = Auto(_current_place, "auto", BACKGROUND_MODEL, SHAPES["wide"], AUTO_WAITS)
+        self.turn = Auto(_newest_turn, "turns", MODEL, SHAPES["scene"], TURN_WAITS)
+        self.place = Auto(_current_place, "auto", MODEL, SHAPES["wide"], AUTO_WAITS)
         self._autos = (self.turn, self.place)  # who goes first
         self._gave_up: dict[str, str] = {}  # why, for each object
         self._next_request = 0.0

@@ -141,7 +141,7 @@ story step gets it marked as one, and the referee does not get it.
 | Referee, story, changes | `qwen3:30b-a3b-instruct-2507-q4_K_M` | best in the trial |
 | The same, when Lyra is slow to answer | `large`, thinking off | `qwen3:14b` on Lyra and Sirius, `qwen3:8b` on Orion and Vega; the 8B is not tried yet |
 | Recaps | `helper-fast` | never uses Lyra |
-| Pictures | `flux2-klein-4b`, or `flux2-klein-4b-background` when nobody waits | see [Pictures](#pictures) |
+| Pictures | `flux2-klein-4b` | see [Pictures](#pictures) |
 | Finding old notes | `nomic-embed-text:v1.5` | later |
 
 Lyra unloads its model after two idle minutes, and at once when another program
@@ -216,20 +216,20 @@ Built in `table/pictures.py`, with a panel for the GM page in `web/pictures.js`.
 
 - **Who draws:** the home gateway's image route, on whichever of Sirius, Lyra and
   Vega is free. A picture took about 3 seconds in the first tries on 2026-12-24 and
-  25, and 16 to 28 when the model had to load or the background model drew it.
+  25, and 16 to 35 when the model had to load.
 - **When:** one at a time, and only started while the table is ready or paused,
   because drawing can unload the chat model. The table never waits for a picture, but a
   story may start later while one is being drawn. When no machine can draw, the GM page
   says so and the GM can ask again.
-- **New places** get a picture by themselves, through the background model. While no
+- **New places** get a picture by themselves. While no
   machine is free or the server does not answer, the table tries again after 1, 2, 5, 10
   and 15 minutes, then gives up. A refused key or request ends it at once. The GM can
   switch this off.
 - **Each turn** gets a picture under its story, on the players' pages and the GM page. The
-  story never waits for it. It is smaller than the others and drawn by the background
-  model, which leaves machines with a loaded chat model alone, so that the storyteller stays
-  where it is. Another machine drew one in about 10 seconds. The faster model is only for
-  what the GM asks for: it can keep a chat model away for minutes. Only the newest turn is drawn; turns that passed meanwhile are
+  story never waits for it. It is smaller than the others. It isn't drawn with
+  `flux2-klein-4b-background`: that one is refused while a chat model is loaded on every
+  machine, which is always so during a game (tried on 2026-12-26). The price is that one
+  machine's chat model makes room for the picture, and the others tell on. Only the newest turn is drawn; turns that passed meanwhile are
   skipped. The GM's own requests go first, then the turn, then a new place, which still
   gets a picture of its own for the top of the page. When no machine is free, the table
   tries again after 10, 20 and 40 seconds, then gives up, and only the GM's Pictures

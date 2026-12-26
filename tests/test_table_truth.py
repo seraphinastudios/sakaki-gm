@@ -491,6 +491,20 @@ def test_everyday_things_can_be_paid_for(tmp_path, action, thing, gets, kind):
     assert judged(tmp_path, action, said, lambda db, ids: give(db, ids.tess, "Gold pieces")) == kind
 
 
+@pytest.mark.parametrize("action, thing, gets, kind", [
+    ("I put two silver coins on the table and pay for a bowl of soup.", "two silver coins", "", "tries"),
+    ("I put two silver coins on the table and pay for a bowl of soup.", "two silver coins", "bowl of soup", "tries"),
+    ("I pay Odile two gold pieces for a sword.", "gold pieces", "sword", "not theirs"),
+    ("I pay Odile a coin for a healing potion.", "coin", "healing potion", "not theirs"),
+    ("I pay Odile with a crown.", "crown", "", "not theirs"),
+    ("I pull ten gold pieces out of thin air.", "gold pieces", "", "not theirs")])
+def test_small_change_needs_no_word_on_the_sheet(tmp_path, action, thing, gets, kind):
+    """Some judges say that the coins come from nowhere."""
+    kinds = {"who": "I", "thing": thing, "sort": "money", "from": "nowhere", "gets": gets, "is": "tries"}
+    said = {**sees(action), "parts": {str(n): kinds for n in range(1, len(prompts.parts(action)) + 1)}}
+    assert judged(tmp_path, action, said) == kind
+
+
 def test_a_paid_loaf_does_not_cost_the_turn(tmp_path):
     action = "I toss Odile a few coins for a turnip."
     said = part(action, thing="a few coins", sort="money", gets="turnip", **{"from": "carries"})
