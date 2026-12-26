@@ -29,9 +29,9 @@ The testers of the last version found many faults, and most of them were of thre
 
 These very sentences work since `eb0ebed`, each by a word rule of its own: `_handed` and `_amount` for giving, `_taken` for
 looting, `_at_a_thing` for tables, `_names_the_way` for journeys, `goes_away` for whoever leaves. That took about 650 more lines in
-`prompts.py` and `judge.py` together, and `prompts.py` alone has 2,986 now. In the last real game after that, 9 of 37 turns were still wrong: people who left stayed
-in the file, only the first of two things changed hands, a plain blow took a prisoner. Better word rules don't cure this: every
-round of tests found new sentences that fool them. A broken table is still whole afterwards, because it is on no list.
+`prompts.py` and `judge.py` together, and `prompts.py` alone has 2,986 now. In the last real game, with most of these rules in place, 9 of 37
+turns were still wrong: people who left stayed in the file, only the first of two things changed hands, a plain blow took a
+prisoner. More rules followed. They don't cure this: every round of tests found new sentences that fool them. A broken table is still whole afterwards, because it is on no list.
 
 ## The list
 
