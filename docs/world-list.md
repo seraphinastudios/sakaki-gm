@@ -1,6 +1,6 @@
 # One list of the whole world (design for the next update)
 
-Status: approved on 2026-12-25 and being built, see [the order](#pull-requests-in-order). It builds on the
+Status: approved on 2026-12-25 and being built, see [the order](#pull-requests-in-order). Numbers 1 and 2 are done. It builds on the
 [turn engine](turn-engine.md), [items and copies](item-instances.md) and the [web table](web-table.md). Names and numbers of the
 program as it is now are those of `eb0ebed`. Times and sizes marked "target" are aims that nobody has measured yet.
 
@@ -37,7 +37,7 @@ every round of tests found new sentences that fool them. A broken table is still
 ### What is there already
 
 The original project keeps people, bags, items and places in one table, `objects`, and what belongs where in `object_links`.
-We extend these two. **There is no second list and no new table.** The `table_*` tables keep only what has no home there:
+We extend these two. **There is no second list.** The only new table is the index of [the search](#the-search), which is made from the list. The `table_*` tables keep only what has no home there:
 fights, waiting turns, whispers and labels. So the desk and its search see the same truth as the web table.
 
 | On the list | Today | In this design |
@@ -331,12 +331,58 @@ it said that a living captive was beheaded, and 31 later prompts repeated that.
 the list, it goes, without asking an editor. Code looks for the hero's own result in a fight and adds its own sentence if nobody told it.
 Whoever still stands in a fight doesn't leave.
 
-### Searching old events is only a helper
+## The search
 
-The desk has a search by keywords (`rag_tools.py`). The table uses it when somebody speaks of the past: "Who was that merchant ten
-sessions ago?" Code looks through the public log and known facts and adds at most three lines to the story prompt, marked "earlier". It
-never adds, moves or proves anything. If the list says something else, the list wins and the line is left out. Secrets are not searched
-for players.
+For each turn code finds what matters to it, among things, people, places, quests and past events, and gives the models that part
+instead of everything. "Who was that merchant ten sessions ago?" is one use of it; the bell that somebody only calls "it" is another.
+`search.py`, a new small module, does this. It uses SQLite's own full-text search (FTS5): no model, no new package, and the same answer each time.
+
+### Made from the list, never beside it
+
+The index `table_search` lies in the campaign file. It is made only from what is true there: the entries and links of the list, the known facts and secrets, the
+quests, and the settled results of the turns. It can be thrown away and built again at any time.
+
+- **A hit is a pointer, not an answer.** It says "thing 214" or "turn 31". Where the thing is, whose it is and who lives is read from the list at
+  that moment, never from the text that was indexed.
+- **A told story can be found as a past event**, marked "told". It loses against the list, and against the settled result of its own turn.
+- **The search adds, moves and proves nothing.** No move may rest on a hit; it needs an entry that is within reach, as always.
+
+### Who may know it
+
+What everybody knows and what only the Game Master knows are different rows, even for the same person or place, so no row holds a public name beside a secret.
+Each row says who may see it, and that is part of the query itself. The function has no default: whoever asks must say for whom.
+
+| Who asks | What the search looks through |
+|---|---|
+| the player's page, the storyteller, both judges, the recap | only what everybody knows |
+| the question which secret a talk or a search touches, new scenes, the helper's plans | everything |
+
+### What a turn gets
+
+1. The words of the action, the names of what is in view, and what the last story was about are looked up.
+2. From each hit code goes one step along the links of the list: who holds it, whose it is, where it is, which secret is about it.
+   This also helps where words don't, for example when a player writes in another language than the campaign.
+3. The best few go into the prompt, each with what the list says now: at most 6 entries and 3 past events, those marked "earlier".
+
+What is in view and in the heroes' hands is on the numbered list anyway. The search only orders it and adds what is not here.
+
+### After every turn
+
+`search.refresh` runs inside the transaction that saves the turn. It works out the rows from the list, compares them with the index and writes only the difference. So
+the two are saved together or not at all. There is one way in for everybody, and no list of special cases:
+
+| What happens | How the index follows |
+|---|---|
+| a turn is saved, told again or corrected late | `refresh` in the same transaction |
+| undo | the index lies in the file that comes back |
+| the Game Master edits, or the desk writes to the file | the search notices that the file has changed and refreshes before it answers |
+| a new campaign, or another one is opened | `refresh` when it is opened |
+| an old campaign | built after it was carried over |
+
+### Room for more
+
+Search by meaning, with embeddings, could find "the shiny thing from the chapel". It is not needed to begin with, and it needs a model that the table's
+present key does not offer. If it comes, it is a second way to find rows of the same index; the rules above stay.
 
 ## Testing without any AI
 
@@ -366,7 +412,7 @@ passes, so the mark goes with the fault, and also when it fails in another way. 
 
 ### Recorded answers
 
-Until pull request 5 the answers in `tests/exam_answers.json` are typed in by hand, as the testers saw them. They have the form of
+Until pull request 6 the answers in `tests/exam_answers.json` are typed in by hand, as the testers saw them. They have the form of
 today's referee and judge. Then recordings take their place, and `exam.jsonl` stays as it is:
 
 - A recording belongs to a sentence and a question ("bell, judge A"), not to an exact prompt. It keeps the *names* that were picked, not the
@@ -386,7 +432,9 @@ every turn `world.check` runs. The story is a fixed sentence.
 
 - It must hold at least 5,000 turns in the 60 seconds (target). It works in memory; only every hundredth turn goes through the real file, with saving and undo.
 - A failure prints its seed and the last moves, and one command plays it again.
-- **The check is tested too**: ten built-in faults, such as a lost bell, a doubled rope or a person at two places, must each be caught.
+- After every turn the index of the search is compared with one built anew from the list, also after undo and after edits.
+- Each made-up campaign has secrets with a word that stands nowhere else. No search for players or the storyteller may ever bring it up.
+- **The check is tested too**: eleven built-in faults, such as a lost bell, a doubled rope or a person at two places, must each be caught.
 
 ### The small run with the real AI before a release
 
@@ -447,7 +495,7 @@ and the table `table_homes`. `store.same_area` stays only to keep new place name
 the check that a player acts only for their own heroes. A few of the deleted helpers are used by other modules (`_STAYING` by
 `worldmaking.py`, for example); those are moved, not lost.
 
-New are `world.py`, `moves.py` and `questions.py`, together about 1,200 lines (target). In all, the program gets smaller.
+New are `world.py`, `search.py`, `moves.py` and `questions.py`, together about 1,400 lines (target). In all, the program gets smaller.
 
 ## Pull requests, in order
 
@@ -457,13 +505,21 @@ Each one leaves a game that can be played.
 |---|---|---|
 | 1 | Three test jobs side by side; the exam file, played with the answers that the testers saw, typed in by hand | A pull request has its answer in about three minutes. Known failures are written down and marked as such. |
 | 2 | `world.py`: list, changes, check, carrying over old campaigns; random play; today's engine saves through it | Nothing vanishes or doubles, also when a thing goes to somebody outside the party. Old campaigns open. |
-| 3 | Filling: the maker's two steps, new scenes, tab Things | A new campaign has a full list without contradictions. The Game Master can see and repair it. |
-| 4 | `moves.py`: all moves in code, also for enemies and companions, not yet used for players | Every move keeps the rules in thousands of random turns. Table, legs and locked cellar work with scripted answers. |
-| 5 | `questions.py`: both judges, comparing, the buttons for the player, not on the list; recorder and playback. The game switches over | The exam reaches the numbers above with the real AI. Its recordings are in. |
-| 6 | Delete the old referee and judge | No exam sentence gets worse. About 2,000 lines are gone (target). |
-| 7 | Shorter story, check and recap prompts from the list; the search for old events | The recap knows who lives. No weighty thing from nowhere stays in a story. |
+| 3 | `search.py`: the index, kept with every turn, and what it finds for today's referee and storyteller | The index is always what the list says. No secret comes out for players or the storyteller. |
+| 4 | Filling: the maker's two steps, new scenes, tab Things | A new campaign has a full list without contradictions. The Game Master can see and repair it. |
+| 5 | `moves.py`: all moves in code, also for enemies and companions, not yet used for players | Every move keeps the rules in thousands of random turns. Table, legs and locked cellar work with scripted answers. |
+| 6 | `questions.py`, with what the search finds: both judges, comparing, the buttons for the player, not on the list; recorder and playback. The game switches over | The exam reaches the numbers above with the real AI. Its recordings are in. |
+| 7 | Delete the old referee and judge | No exam sentence gets worse. About 2,000 lines are gone (target). |
+| 8 | Shorter story, check and recap prompts from the list | The recap knows who lives. No weighty thing from nowhere stays in a story. |
 
-If number 5 misses its numbers, the game stays with the old referee, on top of the list and the check from number 2. The worst faults are cured by then.
+Number 2 leaves three things of its chapters to later numbers, where they are used first: who can tell a secret and what it is about, healing in the entry of a potion, and the page
+that tells the Game Master which things had two holders (until then `metadata` keeps their names). Of the check, rules 1 to 3, 5 and 6 hold for all
+that a turn writes down; what a new thing may be, and who may act, comes with the moves.
+The check compares the campaign with what the turn wrote down. It can't know whether the right changes were written down, and it doesn't look at who
+is hostile, at conditions, or at what somebody wears. Tests of their own cover those. When a hero gets a thing that somebody in view holds, the turn keeps
+whose it was; the story and the Game Master's page name the owner once the moves do.
+
+If number 6 misses its numbers, the game stays with the old referee, on top of the list and the check from number 2. The worst faults are cured by then.
 
 ## Risks
 
@@ -475,7 +531,7 @@ If number 5 misses its numbers, the game stays with the old referee, on top of t
   plain things can be added.
 - **The story shows something the list doesn't have.** Plain things come in when somebody reaches for them. Weighty ones are cut by the checker, which can miss some.
 - **Languages.** Picking numbers works in any language. The few comparisons of names in code are weaker outside English; then the AI's 0 decides.
-- **The original project changes its tables.** We use its tables and add only two columns of our own and one kind of entry, so merging stays possible.
+- **The original project changes its tables.** We use its tables and add only two columns, an index of our own and one kind of entry, so merging stays possible.
 - **The times above are targets.** Number 1 measures them first.
 
 ## Decided (2026-12-25)
@@ -485,6 +541,7 @@ If number 5 misses its numbers, the game stays with the old referee, on top of t
 2. An improved weapon gains +1 damage, once for each weapon, after a roll and with fitting material.
 3. Players always see a short list of what is around them. Hidden things are never on it.
 4. A hero gets something from another player's hero only when that player gives it.
+5. Added on 2026-12-26: the search is a fixed part of the table. It is brought up to date after every turn and made from the campaign's own database.
 
 Taken as defaults, easy to change: plain things that would surely be there may be added when a player reaches for them, and
 old campaigns get their list by themselves, so play goes on at once.

@@ -20,7 +20,7 @@ from sakaki_gm.object_graph_db import create_object, create_object_link
 from sakaki_gm.quest_db import delete_quest, get_quest_characters, save_quest
 from sakaki_gm.rules_5e_equipment import DEFAULT_5E_EQUIPMENT
 from sakaki_gm.skill_db import get_skills, set_character_skills
-from sakaki_gm.table import rules, store
+from sakaki_gm.table import rules, store, world
 from sakaki_gm.table.seats import misleading, plain_name
 from sakaki_gm.table.server import Refused
 from sakaki_gm.table.state import _sheet, part
@@ -467,15 +467,17 @@ def set_location(db, data):
     """The party moves on. As in a turn, the others stay behind and the party meets
     whoever waits at the new place."""
     place = _text(data, "place", needed="Where does the party go?")
-    along = _flag(data, "together")
-    old = store.load_scene(db).location
+    scene = store.load_scene(db)
     # Whoever is with them stays, and nobody forgets who was attacked.
-    along = along or place.casefold() == old.strip().casefold()
+    together = _flag(data, "together") or place.casefold() == scene.location.strip().casefold()
     with db:
-        db.execute("INSERT OR REPLACE INTO world (key, value) VALUES ('location', ?)", (place,))
-        if not along:
-            store.release_labels(db)
-            store.stay_behind(db, old)
+        if together:
+            world.go(db, place, [p.id for p in scene.people if p.here and not p.party])
+            for person in scene.people:
+                if person.here and not person.party and not person.visible:
+                    store.put_on_scene(db, person.id, False)
+        else:
+            store.travel(db, place, [p.id for p in scene.people if p.along])
     _drop_old_fight(db)
     for person in store.load_scene(db).people:
         if not person.here and store.same_area(place, person.place):
@@ -547,12 +549,19 @@ def _free_place(db, name: str) -> None:
     if db.execute(
         f"SELECT 1 FROM objects WHERE trim(name)=? COLLATE NOCASE AND object_type NOT IN ({_MARKS})",
         (name, *store.NOT_PLACES)
+    ).fetchone() or (known := world.place_id(db, name)) and db.execute(
+        "SELECT 1 FROM objects WHERE object_id=? AND object_type != ?", (known, world.SPOT)
     ).fetchone():
         raise Refused("This name is taken. Call the place differently.")
 
 
 def _new_place(db, name: str, description: str = "") -> str:
     _free_place(db, name)
+    if spot := world.place_id(db, name):  # the party was there before anybody wrote about it
+        with db:
+            db.execute("UPDATE objects SET name=?, object_type='location', description=? WHERE object_id=?",
+                       (name, description, spot))
+        return spot
     return create_object(db, f"place:{uuid.uuid4().hex}", name, "location", description)
 
 

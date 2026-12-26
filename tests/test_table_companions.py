@@ -641,7 +641,7 @@ def test_a_newcomer_a_companion_and_a_captive_in_one_story_and_back(tmp_path):
     ])
     game, db, ids, _seen = table(tmp_path, script, 15, 2, *[1] * 20)
     with db:
-        store.put_home(db, ids.snikket, "The mill")
+        store.set_home(db, ids.snikket, "The mill")
         db.execute("DELETE FROM table_scene WHERE character_id=?", (ids.snikket,))
     start = store.load_scene(db).location
     form = making.repair({"name": "Wren", "class": "Wizard", "race": "Elf"}, 1)

@@ -136,7 +136,7 @@ def build(path: Path, setting: Setting, secrets=()):
             if name == "hidden":
                 put(setting.place, thing, count, hidden=True)
             else:
-                put(store.get_character_inventory_container(db, ids[name]), thing, count)
+                put(item_db.get_character_inventory_container(db, ids[name]), thing, count)
     for thing, count in setting.here.items():
         put(setting.place, thing, count)
     with db:

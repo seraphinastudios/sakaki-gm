@@ -223,6 +223,7 @@ def test_the_way_back_leads_to_the_place_they_know(tmp_path):
     game, db, ids, _seen = both(tmp_path, Script([go("The mill"), go("Wick and Barrel")]))
     with db:
         db.execute("UPDATE world SET value='The Wick and Barrel inn' WHERE key='location'")
+    store.set_present(db, ids.odile)
     game.take_turn(ids.tess, {ids.tess}, "We go to the mill.")
     game.take_turn(ids.tess, {ids.tess}, "We go back to the Wick and Barrel inn.")
     assert store.load_scene(db).location == "The Wick and Barrel inn"
@@ -489,7 +490,7 @@ def test_a_guard_answers_words_with_words(tmp_path, no_fight, notes, state, dice
     store.set_present(db, ids.snikket)
     if state:
         with db:
-            db.execute("UPDATE table_scene SET attacked=1 WHERE character_id=?", (ids.snikket,))
+            store.put_attacked(db, ids.snikket)
     assert bool(game.take_turn(ids.tess, {ids.tess}, "I shout: “Who goes there?”").dice) is strikes
 
 
@@ -658,6 +659,7 @@ def test_the_first_place_is_known_when_its_name_has_scrolled_away(tmp_path):
     game, db, ids, _seen = both(tmp_path, Script([go("The mill"), go("The Wick and Barrel inn")]))
     with db:
         db.execute("UPDATE world SET value='The Wick and Barrel inn' WHERE key='location'")
+    store.set_present(db, ids.odile)
     game.take_turn(ids.tess, {ids.tess}, "We go to the mill.")
     with db:
         db.execute("DELETE FROM log")

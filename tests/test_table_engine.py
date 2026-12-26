@@ -782,7 +782,7 @@ def test_whoever_waits_somewhere_is_met_there(tmp_path):
     game.take_turn(ids.tess, {ids.tess}, "We go back to the inn.")
     scene = store.load_scene(db)
     assert [p.name for p in scene.visible if not p.party] == ["Odile"]
-    assert scene.by_id(ids.snikket).place == "the old mill" and scene.by_id(lurker).lurks
+    assert scene.by_id(ids.snikket).place == "The old mill" and scene.by_id(lurker).lurks
 
 
 def test_whoever_is_hidden_stays_hidden_on_a_short_walk(tmp_path):

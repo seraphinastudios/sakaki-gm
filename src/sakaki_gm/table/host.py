@@ -456,7 +456,10 @@ class Table:
             if row is None:
                 raise TurnRefused("There is no turn to tell again.")
             engine.undo(lose_edits=lose_edits)
-            engine.store_again(row)
+            try:
+                engine.store_again(row)
+            except TurnRefused as exc:
+                raise TurnRefused("This turn cannot be told again, so it was undone. Please play it once more.") from exc
 
         self._change(again)
         try:
@@ -655,6 +658,8 @@ class Table:
                 self.publish("corrected", data)
             elif kind == "gm":
                 self.publish("gm", data, to="gm")
+            elif kind == "broken":
+                self.trouble = f"The turn does not fit the list of the world: {' '.join(data['rules'])}"
             elif kind == "undone":
                 pass  # "changed" follows
 

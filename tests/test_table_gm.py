@@ -463,7 +463,7 @@ def test_a_recorded_place_still_counts_for_everybody_else(play):
 def test_moving_to_the_same_place_changes_nobody(play):
     here = store.load_scene(play.db).location
     store.set_present(play.db, play.ids.odile)
-    play.db.execute("UPDATE table_scene SET attacked=1 WHERE character_id=?", (play.ids.odile,))
+    store.put_attacked(play.db, play.ids.odile)
     play.db.commit()
     play.app.post("/api/gm/location", place=here.upper())
     odile = store.load_scene(play.db).by_id(play.ids.odile)

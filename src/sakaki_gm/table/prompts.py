@@ -1425,7 +1425,7 @@ _GIVING = r"(?:give|hand|pass|toss|throw|lend|slip|return)s?\s+(?:back\s+|over\s
 _TAKING = r"(?:(?:take|grab|seize|snatch|collect|loot|lift)s?|picks?\s+up)\s+"
 # Behind these a sentence speaks of something else than the thing itself.
 _ASIDE = re.compile(
-    r"\b(?:with|while|because|on|onto|in|into|at|to|for|from|off|about|by|as|if|out|under|behind|beside)\b", re.IGNORECASE)
+    r"\b(?:with|while|because|on|onto|in|into|at|to|for|from|off|about|by|as|if|out|under|behind|beside|before|after|until)\b", re.IGNORECASE)
 # "I tell Odile he should go and give", but not "I ask Odile for a drink and give".
 _NOT_DONE = re.compile(
     r"\b(?:offers?|refuses?|pretends?|wants?|would)\b|\b(?:asks?|tells?|begs?|orders?)\b"
@@ -1508,9 +1508,12 @@ def _amount(what: str, item: dict, owner: Person | None = None) -> dict:
     return {"amount": min(max(number, 1), had), "had": had}
 
 
-def _handed(scene: Scene, actor: Person, controls: set[str], action: str, thing: set[str]) -> dict | None:
-    """What a hero of this player gives to somebody else of the party, in the player's own words.
-    Referees see that somebody gets it, and not that somebody else had it."""
+def _handed(scene: Scene, actor: Person, controls: set[str], action: str, thing: set[str],
+            struck: set[str] = frozenset()) -> dict | None:
+    """What a hero of this player gives to somebody else in view, in the player's own words.
+    Referees see that somebody gets it, and not that somebody else had it. To somebody
+    outside the party goes only the ``thing`` that the referee named as well, and whoever is
+    ``struck`` gets a wound and not the weapon."""
     mine = [p for p in scene.people if p.party and p.name in controls]
     thing = set(_stems(" ".join(thing)))
     for before, given in _deeds(_GIVING, mine, action):
@@ -1520,13 +1523,18 @@ def _handed(scene: Scene, actor: Person, controls: set[str], action: str, thing:
         whole_words = set(_stems(what))
         # Not the rope in "the end of the rope", but the arrows in "five of my arrows".
         words = set(_stems(re.split(r"\bof\b", _SOME_OF.sub(r"\1", what))[0]))
+        if not to.party and to.name in struck:
+            continue
         named = set(_words(before)) | set(_words(what))
         givers = [actor] if re.search(r"\bmy\b", what, re.IGNORECASE) else sorted(
             (p for p in mine if p is not to), key=lambda p: (not _called(p, named), p is not actor))
         for whole in (True, False):  # "the silver key" before any other key
             for giver in givers:
-                for item in giver.items:
+                # Of two keys, the one that the referee named.
+                for item in sorted(giver.items, key=lambda i: not thing <= set(_stems(i["name"]))):
                     name = _stems(item["name"])
+                    if not to.party and not thing & set(name):
+                        continue  # "a dagger thrust" and "my dagger between the ribs" are no gifts
                     if name and giver is not to and (set(name) <= (whole_words if "of" in name else words) or not whole and (
                             name[-1] in words or thing and thing <= set(name))):
                         return {"change": "gives", "when": "always", "check": None, "name": item["name"],
@@ -1538,7 +1546,7 @@ def _receiver(scene: Scene, given: str) -> tuple[Person | None, str]:
     """Bram and the bell in "Bram the bell" and in "the bell to Bram"."""
     for person in scene.people:
         names = _name_pattern(person)
-        if not (names and person.party):
+        if not (names and (person.party or person.visible)):
             continue
         if first := re.match(rf"(?:{names})\b(?!['’])(.*)", given, re.IGNORECASE | re.DOTALL):
             return person, _ASIDE.split(first[1])[0]
@@ -1632,7 +1640,7 @@ def _read_item(raw: dict, scene: Scene, actor: Person, controls: set[str], actio
     words = set(_words(thing)) - {"none", "of", "with", "in", "from"}
     if verdict["dropped"] or verdict["potion"] or view and view["only_asks"]:
         return None
-    if handed := _handed(scene, actor, controls, counts, words):
+    if handed := _handed(scene, actor, controls, counts, words, {c.get("target") for c in checks if c["kind"] == "attack"}):
         return _with_the_rest(handed, scene, actor, counts)
     if taken := _taken(scene, actor, counts):  # its owner is beaten, so no roll stands in the way
         return _with_the_rest({"change": "takes", "when": "always", "check": None, "name": taken[1]["name"],
@@ -1655,10 +1663,13 @@ def _read_item(raw: dict, scene: Scene, actor: Person, controls: set[str], actio
         if not has or not (has[1].get("properties") or {}).get(store.FROM_STORY):
             return None
         said = set(_words(action))
-        outside = view and view["speaks_to"] or any(_called(p, said) for p in scene.visible if not p.party)
+        others = [p for p in scene.visible if not p.party]
+        meant = [p for p in others if _called(p, said)] or others
+        outside = view and view["speaks_to"] or any(_called(p, said) for p in others)
         if not outside and ({"him", "her", "them"} & said or any(_called(p, said) for p in party if p is not has[0])):
             return None  # it may be meant for another hero, so better they keep it
-        return {**found, "name": has[1]["name"], "who": has[0].name, "id": has[1]["id"]}
+        return {**found, "name": has[1]["name"], "who": has[0].name, "id": has[1]["id"],
+                "to": meant[0].name if len(meant) == 1 else None}  # else it is left lying here
     if carried(party) or _is_wealth(words):
         return None
     if view and view["does"] is not None and not words & set(_words(view["does"])):
