@@ -1422,10 +1422,11 @@ _TAKING = r"(?:(?:take|grab|seize|snatch|collect|loot|lift)s?|picks?\s+up)\s+"
 # Behind these a sentence speaks of something else than the thing itself.
 _ASIDE = re.compile(
     r"\b(?:with|while|because|on|onto|in|into|at|to|for|from|off|about|by|as|if|out|under|behind|beside)\b", re.IGNORECASE)
-# "I ask Odile to come and give", but not "I ask Odile for a drink and give".
+# "I tell Odile he should go and give", but not "I ask Odile for a drink and give".
 _NOT_DONE = re.compile(
-    r"\b(?:offers?|refuses?|pretends?|wants?|would)\b|\b(?:asks?|tells?|begs?|orders?)(?:\s+\w+){1,3}(?:\s+to\b|\s*[:,])",
+    r"\b(?:offers?|refuses?|pretends?|wants?|would)\b|\b(?:asks?|tells?|begs?|orders?)\b(?!(?:\s+\w+){1,3}\s+(?:for|about)\b)",
     re.IGNORECASE)
+_NONE = re.compile(r"\s*(?:no|not|none)\b", re.IGNORECASE)
 # What may stand before "I give": "First", "At the door".
 _OPENING = (
     r"(?:(?:first|next|finally|\w+ly|(?:at|in|on|near|beside|behind|by|inside|outside|with)"
@@ -1478,7 +1479,8 @@ def _stems(text) -> list[str]:
 
 def _amount(what: str, item: dict, owner: Person | None = None) -> dict:
     """How many of a stack change hands: the number right before its name, or all of them for "all",
-    "my arrows" and whatever is taken from its ``owner``. Otherwise one. Never more than there are."""
+    "my arrows" and the arrows of an ``owner`` they are taken from. Otherwise one, also of "half my
+    arrows". Never more than there are."""
     had = max(store._whole(item.get("quantity")) or 1, 1)
     said, name = _WORD.findall(re.sub(r"(?<=\d),(?=\d{3})", "", what.casefold())), set(_stems(item["name"]))
     at = next((n for n, word in enumerate(said) if name & set(_stems(word))), len(said))
@@ -1495,7 +1497,7 @@ def _amount(what: str, item: dict, owner: Person | None = None) -> dict:
         number = max(number, 1) * _TIMES[word] if word in _TIMES else number + (_NUMBERS.get(word) or int(word))
     if not count:
         several = any(word.endswith("s") and not word.endswith("ss") for word in said[at:end])
-        whole = before[-1:] == ["all"] or mine and several or owner and before[-1:] not in (["a"], ["an"])
+        whole = before[-1:] == ["all"] or not before and (mine and several or owner)  # not "half my arrows"
         number = had if whole else 1
     return {"amount": min(max(number, 1), had), "had": had}
 
@@ -1507,7 +1509,7 @@ def _handed(scene: Scene, actor: Person, controls: set[str], action: str, thing:
     thing = set(_stems(" ".join(thing)))
     for before, given in _deeds(_GIVING, mine, action):
         to, what = _receiver(scene, given)
-        if to is None:
+        if to is None or _NONE.match(what):
             continue
         whole_words = set(_stems(what))
         # Not the rope in "the end of the rope", but the arrows in "five of my arrows".
@@ -1544,7 +1546,7 @@ def _taken(scene: Scene, actor: Person, action: str) -> tuple[Person, dict, dict
     for _before, what in _deeds(_TAKING, [actor], action):
         thing = _ASIDE.split(what)[0]
         words, heard = set(_stems(thing)), set(_words(what))
-        if re.search(r"\bmy\b", what, re.IGNORECASE):
+        if _NONE.match(what) or re.search(r"\bmy\b", what, re.IGNORECASE):
             continue
         named = [p for p in scene.people if p is not actor and _called(p, heard)]
         for person in named or scene.visible:
@@ -1556,6 +1558,26 @@ def _taken(scene: Scene, actor: Person, action: str) -> tuple[Person, dict, dict
                 if name and not own and (set(name) <= words or named and name[-1] in words):
                     return person, item, _amount(thing, item, person)
     return None
+
+
+_LISTED = frozenset("and then also i of the a an my his her their its some all".split()) | _TIMES.keys() | _NUMBERS.keys()
+
+
+def _with_the_rest(item: dict, scene: Scene, actor: Person, action: str) -> dict:
+    """One thing changes hands in a turn. ``keeps`` are the others that the action lists beside it, "and his
+    gold pieces", so that no story hands them over. Nothing else the owner carries is given away by it."""
+    owner, silent, keeps = scene.by_name(item["who"]), _silent(action), []
+    listed = _LISTED | set(_words(owner.name))
+    for a, b in parts(action)[1:]:
+        said = _stems(re.sub(rf"\b(?:{_GIVING}|{_TAKING})", " ", silent[a:b], count=1, flags=re.IGNORECASE))
+        while said and (said[0] in listed or said[0].isdecimal()):
+            said.pop(0)
+        for other in owner.items:
+            name = _stems(other["name"])
+            if name and said[:len(name)] == name and other["name"] not in [item["name"], *keeps] and (
+                    owner is actor or not any(i["name"] == other["name"] for i in actor.items)):
+                keeps.append(other["name"])
+    return {**item, "keeps": keeps} if keeps else item
 
 
 def takes_what_is_there(scene: Scene, actor: Person, action: str) -> bool:
@@ -1605,10 +1627,10 @@ def _read_item(raw: dict, scene: Scene, actor: Person, controls: set[str], actio
     if verdict["dropped"] or verdict["potion"] or view and view["only_asks"]:
         return None
     if handed := _handed(scene, actor, controls, counts, words):
-        return handed
+        return _with_the_rest(handed, scene, actor, counts)
     if taken := _taken(scene, actor, counts):  # its owner is beaten, so no roll stands in the way
-        return {"change": "takes", "when": "always", "check": None, "name": taken[1]["name"],
-                "who": taken[0].name, "id": taken[1]["id"], "to": actor.name, **taken[2]}
+        return _with_the_rest({"change": "takes", "when": "always", "check": None, "name": taken[1]["name"],
+                               "who": taken[0].name, "id": taken[1]["id"], "to": actor.name, **taken[2]}, scene, actor, counts)
     # What stands in the way of the action also stands before the thing.
     hurdle = next((c["id"] for c in checks if c["kind"] != "attack"), None)
     if not words or wish.get("change") not in ("gets", "gives") or not clear(wish) or scene.fight:
@@ -2401,6 +2423,8 @@ def what_happened(outcome: dict, facts: list[str]) -> list[str]:
             f"{item['to']} takes from {item['who']}: {what}. {has}" if item["change"] == "takes" else
             f"{item['who']} gives {item['to']}: {what}. {has}" if item.get("to") else
             f"{item['who']} {'has now' if item['change'] == 'gets' else 'gives away'}: {item['name']}.")
+        if item.get("keeps"):
+            lines.append(f"Nothing else changes hands: {item['who']} still has {', '.join(item['keeps'])}.")
     lines += [f"{name} is on their feet and nobody's captive, so {name} is not taken along"
               f"{' and stays behind' if outcome['move_to'] else ''}." for name in outcome.get("not_along", ())]
     if change := outcome.get("party_change"):

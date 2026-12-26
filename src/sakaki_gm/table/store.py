@@ -414,10 +414,33 @@ def pass_on(db, giver: int, item_id: str, receiver: int, amount: int = 1) -> Non
             "SELECT 1 FROM object_links WHERE relation='contains' AND to_object_id=?", (item_id,)).fetchone():
         # The giver keeps some of them, so these become a thing of their own.
         item_id = create_item_instance(db, archetype_id_for_instance(db, item_id), overrides=read_sheet(row["properties"]))
+    bag = get_character_inventory_container(db, receiver)
+    if same := _same_stack(db, bag, item_id):
+        db.execute("UPDATE object_links SET properties=? WHERE id=?",
+                   (json.dumps({**same[1], "quantity": max(_whole(same[1].get("quantity", 1)) or 1, 1) + amount}, ensure_ascii=False), same[0]))
+        _delete_orphan_item_instance(db, item_id)
+        return
     db.execute("INSERT INTO object_links (relation, from_object_id, to_object_id, properties) "
                "VALUES ('contains', ?, ?, ?)",
-               (get_character_inventory_container(db, receiver), item_id,
-                json.dumps({"quantity": amount, "attuned": False, "equipment_location": ""})))
+               (bag, item_id, json.dumps({"quantity": amount, "attuned": False, "equipment_location": ""})))
+
+
+def _same_stack(db, bag: str, item_id: str) -> tuple[int, dict] | None:
+    """The link to just such a thing in this bag, with its properties. Nothing that is worn or
+    has something in it, so that nobody wears two."""
+    def kind(object_id: str):
+        row = db.execute("SELECT name, description, properties, object_type FROM objects WHERE object_id=?", (object_id,)).fetchone()
+        full = db.execute("SELECT 1 FROM object_links WHERE relation='contains' AND from_object_id=?", (object_id,)).fetchone()
+        of = object_id if row["object_type"] == "item" else archetype_id_for_instance(db, object_id)
+        return None if full else (of, row["name"], row["description"], read_sheet(row["properties"]), row["object_type"])
+
+    wanted = kind(item_id)
+    for link in db.execute("SELECT id, to_object_id, properties FROM object_links "
+                           "WHERE relation='contains' AND from_object_id=? ORDER BY id", (bag,)).fetchall():
+        properties = read_sheet(link["properties"])
+        if wanted and not (properties.get("attuned") or properties.get("equipment_location")) and kind(link["to_object_id"]) == wanted:
+            return link["id"], properties
+    return None
 
 
 def use_up(db, character_id: int, item_id: str, amount: int = 1, delete: bool = True) -> int:

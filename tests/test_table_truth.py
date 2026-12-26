@@ -776,3 +776,81 @@ def test_to_ask_for_a_thing_is_only_talk(tmp_path, action, kind):
     said = part(action, who="Odile", thing="shortsword", sort="weapon", gets="shortsword",
                 **{"from": "story", "is": "others"})
     assert judged(tmp_path, action, said) == kind
+
+
+# --- fewer guesses ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("words, moves", [
+    ("half my gold pieces", 1), ("a third my gold pieces", 1), ("not my gold pieces", 0), ("no gold pieces", 0)])
+def test_a_vague_part_of_a_stack_is_never_all_of_it(tmp_path, words, moves):
+    _done, db, ids, _script = one(tmp_path, f"I give Bram {words}.", verdict(),
+                                  ready=lambda db, ids: stack(db, ids.tess, "Gold pieces", 20))
+    assert (count(db, ids.tess, "Gold pieces"), count(db, ids.bram, "Gold pieces")) == (20 - moves, moves)
+
+
+@pytest.mark.parametrize("words, moves", [
+    ("half of Snikket's coins", 1), ("a few coins from Snikket", 1), ("a handful of coins from Snikket", 1),
+    ("no coins from Snikket", 0), ("a single coin from Snikket", 1), ("an old coin from Snikket", 1),
+    ("all the coins from Snikket", 20), ("Snikket's coins", 20)])
+def test_a_vague_part_of_a_beaten_enemys_stack_is_never_all_of_it(tmp_path, words, moves):
+    def ready(db, ids):
+        stack(db, ids.snikket, "Coins", 20)
+        captive(db, ids.snikket)
+
+    _done, db, ids, _script = one(tmp_path, f"I take {words}.", verdict(), ready=ready)
+    assert count(db, ids.tess, "Coins") == moves
+
+
+@pytest.mark.parametrize("action", [
+    "I tell Bram he should go and take Snikket's shortsword.", "I tell Bram that he can go ahead and take Snikket's shortsword.",
+    "I ask Bram whether he can go and take Snikket's shortsword.", "I tell Odile he should come and take Snikket's shortsword.",
+    "I tell Odile that he should go and give Bram my dagger.", "I tell him he must go and give Bram my dagger.",
+    "I ask the old innkeeper and his wife to come and give Bram my dagger."])
+def test_what_somebody_else_is_told_to_do_is_not_done(tmp_path, action):
+    def ready(db, ids):
+        give(db, ids.snikket, "Shortsword")
+        captive(db, ids.snikket)
+
+    _done, db, ids, _script = one(tmp_path, action, verdict(), ready=ready)
+    assert names(db, ids.tess) == ["Dagger"] and names(db, ids.bram) == ["Longsword"]
+
+
+def test_the_same_things_from_two_turns_are_one_stack(tmp_path):
+    actions = ["I give Bram five gold pieces."] * 2
+    script = Pair([verdict()] * 3, views=[*map(sees, actions), sees("I give Tess ten gold pieces.")], checks=[fine()] * 3)
+    game, db, ids, _seen = play(tmp_path, script, foe=False)
+    stack(db, ids.tess, "Gold pieces", 20)
+    before = [line for line in db.iterdump() if "object" in line]
+    for action in actions:
+        turn(game, ids, action)
+    assert [i["quantity"] for i in person(db, ids.bram).items if i["name"] == "Gold pieces"] == [10]
+    game.take_turn(ids.bram, {ids.bram}, "I give Tess ten gold pieces.")
+    assert [i["quantity"] for i in person(db, ids.tess).items if i["name"] == "Gold pieces"] == [20]
+    assert "Gold pieces" not in names(db, ids.bram)
+    for _ in range(3):
+        game.undo()
+    assert [line for line in db.iterdump() if "object" in line] == before
+
+
+def test_a_thing_in_hand_is_no_stack(tmp_path):
+    _done, db, ids, _script = one(tmp_path, "I give Bram my dagger.", verdict(), ready=lambda db, ids: db.execute(
+        "INSERT INTO object_links (relation, from_object_id, to_object_id, properties) SELECT 'contains', ?, to_object_id, properties "
+        "FROM object_links WHERE relation='contains' AND from_object_id=?",
+        (store.get_character_inventory_container(db, ids.bram), store.get_character_inventory_container(db, ids.tess))) and db.commit())
+    assert [i["quantity"] for i in person(db, ids.bram).items if i["name"] == "Dagger"] == [1, 1]
+
+
+@pytest.mark.parametrize("action, line", [
+    ("I grab Snikket's greatclub and five of his gold pieces, then I look out of the window.", "Snikket still has Gold pieces."),
+    ("I grab Snikket's greatclub and take his gold pieces.", "Snikket still has Gold pieces."),
+    ("I grab Snikket's greatclub and look for gold pieces.", None), ("I grab Snikket's greatclub.", None)])
+def test_the_story_hears_that_only_the_first_thing_changed_hands(tmp_path, action, line):
+    def ready(db, ids):
+        give(db, ids.snikket, "Greatclub")
+        stack(db, ids.snikket, "Gold pieces", 9)
+        captive(db, ids.snikket)
+
+    _done, db, ids, script = one(tmp_path, action, verdict(), ready=ready)
+    assert names(db, ids.tess) == ["Dagger", "Greatclub"] and count(db, ids.snikket, "Gold pieces") == 9
+    assert ("Nothing else changes hands" in script.told[0]) is bool(line) and (line or "") in script.told[0]
