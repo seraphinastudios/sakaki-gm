@@ -150,7 +150,7 @@ CPU backup, which can need minutes for a long prompt, or refuses it when the
 backup is not available. So:
 
 - The server waits 30 seconds for the first words, which is longer than a normal
-  load. Then it cancels and asks `large`. After a refusal it does so at once.
+  load. Then it cancels and asks `large`. After a refusal it does so within seconds.
 - After one switch it stays on `large` for a few minutes, so a busy card doesn't
   cost 30 seconds every turn.
 - The page says "the storyteller is waking up" while it waits.

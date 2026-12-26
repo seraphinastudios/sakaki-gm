@@ -1,6 +1,7 @@
 """The model client against a real local streaming server."""
 import contextlib
 import json
+import math
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -448,6 +449,7 @@ def test_after_a_lost_machine_everybody_waits_a_moment(server, lost):
     started = time.monotonic()
     assert ask(talker, attempts=1).value == 1
     assert time.monotonic() - started < 0.5
+    talker._ask_after[0] = -math.inf  # long ago
     talker._lost()
     started = time.monotonic()
     assert ask(beside, attempts=1).value == 1
@@ -460,4 +462,12 @@ def test_hanging_up_is_no_loss(server):
     talker = teller(settings, first_words=5, settle=60)
     with pytest.raises(NoAnswer):
         ask(talker, deadline=0.3)
-    assert talker._ask_after == [0.0]
+    assert talker._ask_after == [-math.inf]
+
+
+def test_one_trouble_costs_one_pause(server):
+    replies, asked, settings = server
+    replies.update(first=[500], second=[['{"ok": 1}', "stop"]])
+    started = time.monotonic()
+    assert ask(teller(settings, settle=2), attempts=1).value == 1 and len(asked) == 3
+    assert time.monotonic() - started < 3.5

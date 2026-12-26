@@ -7,6 +7,7 @@ refuses. So every call streams, and silence is what counts.
 from __future__ import annotations
 
 import json
+import math
 import re
 import socket
 import threading
@@ -153,7 +154,7 @@ class Teller:
         self._preferred_until = 0.0
         self._first_after = 0.0
         self._slow = 0
-        self._ask_after = [0.0]  # shared with the lines beside this one
+        self._ask_after = [-math.inf]  # shared with the lines beside this one
         self._line = _Line()
 
     def aside(self, patience: float = 1) -> Teller:
@@ -234,8 +235,9 @@ class Teller:
                 raise self._line.reason
 
     def _lost(self) -> None:
-        """A machine went away in the middle, unless it was this side that hung up."""
-        if not self._line.reason:
+        """A machine went away in the middle, unless it was this side that hung up. What fails
+        again right after the pause is another trouble, and more pauses would not help."""
+        if not self._line.reason and self._clock() > self._ask_after[0] + self.settle:
             self._ask_after[0] = self._clock() + self.settle
 
     def _pieces(self, model: Model, messages: list[dict], options: dict, patience: float):

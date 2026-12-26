@@ -154,8 +154,8 @@ def main(argv=None) -> int:
     except (NotLocalError, OSError) as exc:
         parser.error(str(exc))
     settings = {"base_url": args.url, "api_key": key}
-    teller, second = (
-        Teller(settings, _models(args.model), first_words=args.first_words) for _ in range(2))
+    teller = Teller(settings, _models(args.model), first_words=args.first_words)
+    second = teller.aside()
     shelf = Shelf(args.campaign)
     try:
         shelf.file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
