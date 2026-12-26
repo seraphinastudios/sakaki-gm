@@ -47,7 +47,8 @@ Keep `JSON_CONTRACT`. The model returns one object with `narration`, `updates`, 
 
 ## Leave out
 
-- A vector index of notes the bottle already holds. Embeddings blur nearby shrines. Keyword misses are alias rows or extra search terms.
+- A vector index of notes the bottle already holds. (This is about the desk. The web table can look for past events by meaning: see
+  [the world list](world-list.md#in-other-words).) Embeddings blur nearby shrines. Keyword misses are alias rows or extra search terms.
 - A second retrieval pass in front of `llama3.1:8b`. Character sheets, object links, quests, the log tail, and the JSON contract are not visible to a generic RAG layer.
 - A server-wide "skip RAG" flag on port 11434. That port is shared with clients that have no campaign bottle. A future "already retrieved" bit would be per request on a shared retriever, not a property of the Ollama preset or of `rag_mode`.
 - Chat-completions fields that ask a remote proxy to limit or skip its own chunks. Extra keys are ignored unless that proxy was built to honor them. Point Ask GM at a generator.

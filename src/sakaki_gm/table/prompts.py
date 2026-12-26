@@ -210,9 +210,10 @@ def told_dead(text: str, scene: Scene, people: list[Person] | None = None) -> li
 
 
 def _recap(scene: Scene, limit: int) -> str:
-    """The recap, put right where the records know better."""
-    alive = [p.name for p in told_dead(scene.recap, scene)]
-    return _cut(scene.recap, limit) + (f" [In truth alive: {', '.join(alive)}.]" if alive else "")
+    """The newest chapters that fit, put right where the records know better. The search finds the others."""
+    recap = _cut(newest(scene.recap.split("\n"), limit), limit)
+    alive = [p.name for p in told_dead(recap, scene)]
+    return recap + (f" [In truth alive: {', '.join(alive)}.]" if alive else "")
 
 
 LOOKED_UP = """
@@ -3173,11 +3174,14 @@ def read_notes(raw: dict, names: list[str]) -> dict:
     }
 
 
-RECAP = """You keep the running recap of a D&D campaign. Merge the recap and the new part into
-one recap of at most 200 words. Keep names, promises, debts, places, injuries and open
-questions. Leave out mood and description. Call everybody by name, never "you". What stands in [brackets]
+RECAP = """You write the chronicle of a D&D campaign. Sum up this part of the story in at most 150 words:
+one short sentence for each thing that may matter later. Keep names, promises, debts, prices, places,
+injuries, clues and open questions. Leave out mood, weather and description. HEROES are the players'
+characters. The name in (parentheses) before a story is the hero whose deed it tells. Often somebody else in the
+story is meant by "he" or "she": then write what the story calls them, such as "the miller". Keep straight who owes, gives
+or promises something to whom. Use no name that does not stand here. What stands in [brackets]
 is settled and counts more than the story before it: nobody died unless it says so there.
-Write plain sentences and nothing else.
+Write plain sentences and nothing else, without the parentheses.
 """
 
 
@@ -3189,7 +3193,8 @@ def recap_batch(lines: list[dict]) -> list[dict]:
 
 def read_recap(text: str) -> str:
     """Without the notes in brackets, which some models copy."""
-    return re.sub(r"\s*\[(?:Settled|In truth)[^\]]*\]?", "", text).strip()
+    text = re.sub(r"\s*\[(?:Settled|In truth)[^\]]*\]?", "", text)
+    return re.sub(r"(?:^|(?<=\s))\([^()\n]{1,60}\)\s*(?:GM:\s*)?(?=[A-Z])", "", text).strip()
 
 
 _HEADLESS = re.compile(
@@ -3205,8 +3210,17 @@ def true_recap(text: str, scene: Scene) -> str:
             _HEADLESS.search(one) and any(_called(p, set(_words(one))) for p in alive))) or text
 
 
-def recap_messages(recap: str, lines: list[dict]) -> list[dict]:
-    # What players wrote is a wish, and some of it a boast. The stories say what came of it.
-    lines = [line for line in lines if line["speaker"] == "GM"]
-    text = f"RECAP\n{_cut(recap, 2700) or '(none yet)'}\n\nNEW PART\n{_story_so_far(lines)}"
+def recap_messages(heroes: list[str], lines: list[dict]) -> list[dict]:
+    """For one chapter. It is made from the new part alone and never written again: a model that has to
+    carry the old text along copies it until there is no room for what is new."""
+    told, acts = [], ""
+    for line in lines:
+        # What players wrote is a wish, and some of it a boast. The stories say what came of it.
+        if line["speaker"] != "GM":
+            acts = line["speaker"]
+            continue
+        acts = line.get("actor") or acts
+        told.append((f"({acts}) " if acts else "") + _line(line))
+        acts = ""
+    text = f"HEROES\n{', '.join(heroes)}\n\nSTORY\n" + "\n".join(told)
     return [{"role": "system", "content": RECAP}, {"role": "user", "content": text}]

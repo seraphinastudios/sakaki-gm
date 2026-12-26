@@ -866,7 +866,7 @@ class TurnEngine:
             return turn_id
 
     def renew_recap(self, *, force: bool = False) -> bool:
-        """Fold public lines into the recap, the oldest first. Safe to skip.
+        """Sum up public lines as the next chapter of the recap, the oldest first. Safe to skip.
 
         Nothing calls this by itself. A long log takes several calls: repeat it
         while it returns True.
@@ -878,26 +878,27 @@ class TurnEngine:
             return bool(told) and self.save_recap(work, told)
 
     def recap_work(self, *, force: bool = False) -> dict | None:
-        """What the next recap is made from, or None while there is too little."""
+        """What the next chapter is made from, or None while there is too little."""
         if self.recapper is None:
             return None
-        text, through = self._recap()
+        through = self._recap_through()
         lines = store.public_lines(self.db, after=through)
         if not lines or (len(lines) < RECAP_AFTER_LINES and not force):
             return None
         batch = prompts.recap_batch(lines)
-        return {"text": text, "through": through, "lines": batch, "source": lines[:len(batch)]}
+        heroes = [person.name for person in store.load_scene(self.db).people if person.party]
+        return {"through": through, "heroes": heroes, "lines": batch, "source": lines[:len(batch)]}
 
-    def _recap(self) -> tuple[str, int]:
-        row = self.db.execute("SELECT * FROM table_recap WHERE id=1").fetchone()
-        return (row["text"], row["through_log_id"]) if row else ("", 0)
+    def _recap_through(self) -> int:
+        return self.db.execute("SELECT MAX(through_log_id) FROM (SELECT through_log_id FROM table_recap "
+                               "UNION ALL SELECT through_log_id FROM table_chapters)").fetchone()[0] or 0
 
     def tell_recap(self, work: dict) -> str | None:
         """Asks the model and touches nothing, so it may run on another thread."""
         try:
             return prompts.read_recap(self.recapper.tell(
-                prompts.recap_messages(work["text"], work["lines"]),
-                max_tokens=400, temperature=0.2,
+                prompts.recap_messages(work["heroes"], work["lines"]),
+                max_tokens=500, temperature=0.2,
             ).value)
         except NoAnswer:
             return None
@@ -906,12 +907,9 @@ class TurnEngine:
         """False when the story it was made from changed in the meantime."""
         lines = work["source"]
         now = store.public_lines(self.db, after=work["through"])[:len(lines)]
-        if self._recap() != (work["text"], work["through"]) or now != lines:
+        if self._recap_through() != work["through"] or now != lines:
             return False
         text = prompts.true_recap(text, store.load_scene(self.db))
         with self.db:
-            self.db.execute(
-                "INSERT OR REPLACE INTO table_recap (id, text, through_log_id) VALUES (1, ?, ?)",
-                (text, lines[-1]["id"]),
-            )
+            self.db.execute("INSERT INTO table_chapters (through_log_id, text) VALUES (?, ?)", (lines[-1]["id"], text))
         return True

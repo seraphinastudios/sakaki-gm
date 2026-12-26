@@ -50,7 +50,7 @@ _TITLES = frozenset(
 )
 
 # Bookkeeping that may change after a turn without anybody losing work.
-_NOT_COMPARED = frozenset({"desk_occupancy", "session_state", "table_recap", "table_plans", "table_vectors"})
+_NOT_COMPARED = frozenset({"desk_occupancy", "session_state", "table_recap", "table_chapters", "table_plans", "table_vectors"})
 
 
 def ensure_tables(db) -> None:
@@ -125,6 +125,7 @@ def ensure_tables(db) -> None:
         text TEXT NOT NULL,
         through_log_id INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS table_chapters (through_log_id INTEGER PRIMARY KEY, text TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS table_vectors (mark TEXT PRIMARY KEY, vector BLOB NOT NULL);
     CREATE TABLE IF NOT EXISTS table_plans (
         id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -850,7 +851,9 @@ def load_scene(db, played=None) -> Scene:
     for person in people:
         person.player |= person.party and person.id in (
             (fight or {}).get("played", ()) if played is None else played)
-    recap = db.execute("SELECT text FROM table_recap WHERE id=1").fetchone()
+    # One recap for the whole campaign is what older versions wrote. It stays as the first chapter.
+    chapters = [row["text"].replace("\n", " ") for row in db.execute(
+        "SELECT text, 0 AS n FROM table_recap UNION ALL SELECT text, through_log_id FROM table_chapters ORDER BY n")]
     prompt = world_value(db, "prompt", "")
     open_facts = db.execute(
         "SELECT id, text, needs_roll, links FROM table_facts WHERE revealed_turn IS NULL ORDER BY id"
@@ -881,7 +884,7 @@ def load_scene(db, played=None) -> Scene:
         ],
         world=prompt if isinstance(prompt, str) else "",
         world_public=public_text(db, "world", "prompt"),
-        recap=recap["text"] if recap else "",
+        recap="\n".join(filter(None, chapters)),
         lines=public_lines(db, limit=STORY_LINES),
         been=places_been(db),
         places=[row["name"] for row in db.execute("SELECT name, object_type, geography_kind FROM objects")

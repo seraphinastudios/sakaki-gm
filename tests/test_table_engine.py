@@ -268,7 +268,7 @@ def test_long_campaigns_still_fit(tmp_path, word, most):
     assert "Latecomer" in referee[1]["content"]
     for messages in (
         referee, prompts.story_messages(scene, actor, "I wait.", outcome, [], None),
-        prompts.recap_messages(scene.recap, prompts.recap_batch(scene.lines)),
+        prompts.recap_messages(["Tess"], prompts.recap_batch(scene.lines)),
     ):
         size = sum(prompts.estimate_tokens(m["content"]) for m in messages)
         assert size <= most
@@ -477,6 +477,29 @@ def test_the_recap_of_a_long_log_skips_nothing(tmp_path):
         pass
     told = "".join(recapper.told)
     assert all(f"Line {n}. " in told for n in range(400))
+
+
+def test_a_chapter_is_never_written_again_and_the_newest_are_shown(tmp_path):
+    recapper = Script([], ["The first part. " + "Old. " * 300, "The second part.", "The third part."])
+    game, db, _ids, _seen = table(tmp_path, Script([]), recapper=recapper)
+    with db:
+        db.execute("INSERT INTO table_recap VALUES (1, 'From an older version.', 0)")
+    for part in range(3):
+        with db:
+            db.executemany("INSERT INTO log (speaker, message, visibility) VALUES (?, ?, 'table')",
+                           [("Bram", "I boast."), ("GM", f"He wins {part}.")])
+        assert game.renew_recap(force=True) is True
+    assert recapper.told[2].count("He wins") == 1 and "second part" not in recapper.told[2]
+    assert "(Bram) GM: He wins 2." in recapper.told[2] and "I boast" not in "".join(recapper.told)
+    assert "HEROES" in recapper.told[0] and "Tess" in recapper.told[0]
+    scene = store.load_scene(db)
+    assert scene.recap.startswith("From an older version.\nThe first part.")
+    assert prompts._recap(scene, 200).endswith("The second part.\nThe third part.")
+    assert game.recap_work(force=True) is None
+
+
+def test_a_recap_does_not_keep_the_marks_of_its_prompt():
+    assert prompts.read_recap("(Tess) GM: She wins. [Settled: x.] (Bram) He naps (a while). Done.") == "She wins. He naps (a while). Done."
 
 
 def test_undo_keeps_the_database_up_to_date(tmp_path):

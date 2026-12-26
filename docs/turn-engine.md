@@ -439,7 +439,8 @@ gives the answer or None, `later(then)` calls `then(value)` when it does come, a
 The texts of `NoAnswer` and `StoryWaiting` name models and errors. Show them to the
 GM only; the text of `TurnRefused` is fine for players.
 
-`renew_recap()` folds older lines into a short recap. The table does the same through its
+`renew_recap()` sums up the next thirty lines as a chapter of the recap. A prompt shows the newest chapters that fit; the search
+finds what is older. One recap that was renewed again and again filled up with the oldest events and took in nothing new. The table does the same through its
 [helper](table-parts.md#threads) after a turn.
 
 To compare models on a short scene with a throwaway campaign:

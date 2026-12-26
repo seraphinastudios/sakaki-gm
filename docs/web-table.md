@@ -102,7 +102,7 @@ Each call gets a fixed budget well under the gateway's 16,384 tokens:
 - the acting character's full sheet, and who else is **visibly** present;
 - the place, its exits, and the active quests;
 - the last 20 or so story lines, without the app's own messages;
-- a running recap, renewed by a small model after each scene.
+- the newest chapters of the recap: a model sums up every thirty lines once, and no chapter is written again.
 
 The referee also gets the hit points of the party, how hurt everybody else looks, hidden
 creatures and secrets. Code looks up armor class itself.
