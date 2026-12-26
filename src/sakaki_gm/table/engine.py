@@ -890,8 +890,12 @@ class TurnEngine:
         stories = [n for n, line in enumerate(lines) if line["speaker"] == "GM"]
         if not stories:
             return None
-        # A long log from before becomes several chapters. Each has a story, or nothing could be told.
-        batch = prompts.recap_batch(lines[:max(RECAP_AFTER_LINES, stories[0] + 1)])
+        # A long log from before becomes several chapters. Each ends with a story, or nothing could be told.
+        stories = [n for n in stories if n < max(RECAP_AFTER_LINES, stories[0] + 1)]
+        told = prompts.recap_batch([lines[n] for n in stories])
+        batch = lines[:stories[len(told) - 1] + 1]
+        for n, line in zip(stories, told):
+            batch[n] = line
         heroes = [person.name for person in store.load_scene(self.db).people if person.party]
         return {"through": through, "heroes": heroes, "lines": batch, "source": lines[:len(batch)]}
 

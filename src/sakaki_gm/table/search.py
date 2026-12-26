@@ -184,8 +184,9 @@ def remember(db, scene: store.Scene, action: str, meaning=None) -> None:
         about = action if (hits := find(db, action, whom=whom)) else last
         hits = hits or find(db, last, whom=whom)
         if meant:
-            # What the last story names says nothing against what the action itself means.
-            events = afar.together([int(ref) for kind, ref in hits if kind == "event" and about == action], meant)
+            events = [int(ref) for kind, ref in hits if kind == "event"]
+            # What only the last story names comes after what the action itself means.
+            events = afar.together(events, meant) if about == action else list(dict.fromkeys(meant + events))
             hits = [hit for hit in hits if hit[0] != "event"] + [("event", str(ref)) for ref in events]
         scene.hits[whom] = hits
         scene.looked_up[whom] = _entries(db, scene, hits, whom, past, things, about)

@@ -667,7 +667,8 @@ def _killed_before(db) -> set[int]:
 
 
 def forget_chapters(db, line: int) -> None:
-    """The story of this line was corrected. The chapters that were made from it are made again."""
+    """The story of this line was corrected. The chapters that were made from it are made again.
+    The one recap of an older version stays, because it cannot be."""
     db.execute("DELETE FROM table_chapters WHERE through_log_id >= ?", (line,))
 
 

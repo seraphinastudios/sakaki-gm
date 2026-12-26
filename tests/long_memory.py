@@ -189,14 +189,25 @@ def main(folder: Path, meaning=None, many: int = 0) -> None:
         return [names.get(event["told"], "something ordinary") for event in scene.looked_up["players"].get("earlier", ())]
 
     if meaning:  # a table gets the vectors of a long past in its first turns
-        while db.execute("SELECT count(*) FROM table_vectors").fetchone()[0] < many + len(EVENTS):
-            search.remember(db, store.load_scene(db), "I wait.", meaning)
+        past.AT_ONCE, before = 128, -1  # fewer requests, because a server may limit them
+        while (now := db.execute("SELECT count(*) FROM table_vectors").fetchone()[0]) > before:
+            before = now
+            search.remember(db, store.load_scene(db), f"I wait for {now} days.", meaning)
+        if now < many + len(EVENTS):
+            sys.exit("The embedding model did not answer.")
         # All in one request, because a server may limit how many there are in a minute.
         texts = [text for _kind, text, _event in ASKED]
         asked = dict(zip(texts, meaning.of(texts, asked=True, deadline=30), strict=True))
     for kind, (right, of, missed) in score(find).items():
         print(f"{kind}: {right} of {of}")
         print("".join(f"   {line}\n" for line in missed), end="")
+    if meaning:
+        events = {ref: event for ref, event in search._events(db).items() if ref < min(line["id"] for line in store.load_scene(db).lines)}
+        idle = 0
+        for kind, text, event in ASKED:
+            past._asked[meaning] = text, asked[text]
+            idle += event is None and bool(past.like(db, events, text, meaning))
+        print(f"the meaning found something for {idle} of {sum(event is None for _k, _t, event in ASKED)} actions that are about nothing")
     print(f"{sorted(took)[len(took) // 2]:.2f} s in the middle, {max(took):.2f} s at most, without asking the model")
 
 
