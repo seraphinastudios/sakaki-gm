@@ -10,6 +10,7 @@ import hashlib
 import json
 import re
 import sqlite3
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -25,6 +26,7 @@ from sakaki_gm.character_db import _is_design_scaffold
 from sakaki_gm.db import migrate
 from sakaki_gm.gm import _resolve_location_object, world_value
 from sakaki_gm.item_db import (
+    ITEM_INSTANCE_PREFIX,
     _delete_orphan_item_instance,
     archetype_id_for_instance,
     create_item,
@@ -413,7 +415,13 @@ def pass_on(db, giver: int, item_id: str, receiver: int, amount: int = 1) -> Non
     if row["object_type"] != "item" and db.execute(
             "SELECT 1 FROM object_links WHERE relation='contains' AND to_object_id=?", (item_id,)).fetchone():
         # The giver keeps some of them, so these become a thing of their own.
-        item_id = create_item_instance(db, archetype_id_for_instance(db, item_id), overrides=read_sheet(row["properties"]))
+        if of := archetype_id_for_instance(db, item_id):
+            item_id = create_item_instance(db, of, overrides=read_sheet(row["properties"]))
+        else:  # written by hand, so there is no catalog entry to make another one from
+            copy = f"{ITEM_INSTANCE_PREFIX}{uuid.uuid4().hex}"
+            db.execute("INSERT INTO objects (object_id, name, object_type, geography_kind, description, properties) "
+                       "SELECT ?, name, object_type, geography_kind, description, properties FROM objects WHERE object_id=?", (copy, item_id))
+            item_id = copy
     bag = get_character_inventory_container(db, receiver)
     if same := _same_stack(db, bag, item_id):
         db.execute("UPDATE object_links SET properties=? WHERE id=?",
@@ -426,13 +434,14 @@ def pass_on(db, giver: int, item_id: str, receiver: int, amount: int = 1) -> Non
 
 
 def _same_stack(db, bag: str, item_id: str) -> tuple[int, dict] | None:
-    """The link to just such a thing in this bag, with its properties. Nothing that is worn or
-    has something in it, so that nobody wears two."""
+    """The link to just such a thing in this bag, with its properties. Nothing that is worn, no bag,
+    and nothing without an entry in the catalog: two of those only look alike."""
     def kind(object_id: str):
         row = db.execute("SELECT name, description, properties, object_type FROM objects WHERE object_id=?", (object_id,)).fetchone()
         full = db.execute("SELECT 1 FROM object_links WHERE relation='contains' AND from_object_id=?", (object_id,)).fetchone()
         of = object_id if row["object_type"] == "item" else archetype_id_for_instance(db, object_id)
-        return None if full else (of, row["name"], row["description"], read_sheet(row["properties"]), row["object_type"])
+        single = full or of is None or row["object_type"] == "container"
+        return None if single else (of, row["name"], row["description"], read_sheet(row["properties"]), row["object_type"])
 
     wanted = kind(item_id)
     for link in db.execute("SELECT id, to_object_id, properties FROM object_links "

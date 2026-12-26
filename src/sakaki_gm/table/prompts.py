@@ -1428,7 +1428,8 @@ _ASIDE = re.compile(
     r"\b(?:with|while|because|on|onto|in|into|at|to|for|from|off|about|by|as|if|out|under|behind|beside)\b", re.IGNORECASE)
 # "I tell Odile he should go and give", but not "I ask Odile for a drink and give".
 _NOT_DONE = re.compile(
-    r"\b(?:offers?|refuses?|pretends?|wants?|would)\b|\b(?:asks?|tells?|begs?|orders?)\b(?!(?:\s+\w+){1,3}\s+(?:for|about)\b)",
+    r"\b(?:offers?|refuses?|pretends?|wants?|would)\b|\b(?:asks?|tells?|begs?|orders?)\b"
+    r"(?!(?:\s+(?!to\b)\w+){1,3}\s+(?:for|about)\b)",
     re.IGNORECASE)
 _NONE = re.compile(r"\s*(?:no|not|none)\b", re.IGNORECASE)
 # What may stand before "I give": "First", "At the door".
@@ -1501,7 +1502,8 @@ def _amount(what: str, item: dict, owner: Person | None = None) -> dict:
         number = max(number, 1) * _TIMES[word] if word in _TIMES else number + (_NUMBERS.get(word) or int(word))
     if not count:
         several = any(word.endswith("s") and not word.endswith("ss") for word in said[at:end])
-        whole = before[-1:] == ["all"] or not before and (mine and several or owner)  # not "half my arrows"
+        # "all the goblin's coins", but not "half my arrows"
+        whole = "all" in before and "not" not in before or not before and (mine and several or owner)
         number = had if whole else 1
     return {"amount": min(max(number, 1), had), "had": had}
 
@@ -2043,10 +2045,11 @@ def _meant(scene: Scene, actor: Person, targets: set, action: str) -> bool:
 
 
 def _wields(scene: Scene, actor: Person, part: str) -> bool:
-    """ "I bring my sword down on Grub", but not "I bring my sword to Grub"."""
+    """ "I bring my sword down on Grub", but not "I bring my sword to Grub" or "I lay it down before Grub"."""
     said = {word for word in _words(part) if len(word) > 2}
     armed = any(word.endswith(tuple(said)) for name in actor.weapons for word in _words(name))
-    return armed and not re.search(r"\bto\b|\bfeet\b|\?", part, re.IGNORECASE) and _struck(scene, actor, part) == "somebody"
+    return armed and not re.search(r"\bto\b|\bfeet\b|\?|\b(?:before|between|past|against|in front of)\b", part, re.IGNORECASE) and bool(
+        re.search(r"\b(?:on|onto|upon|into|at|through|across)\b", part, re.IGNORECASE)) and _struck(scene, actor, part) == "somebody"
 
 
 # With what stands before it when it is not asked of anybody: "I won't give up", "I drop that rope".

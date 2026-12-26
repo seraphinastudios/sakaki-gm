@@ -7,6 +7,7 @@ from table_campaign import (  # noqa: F401 - no_fight is a fixture
 )
 from test_table_judge import captive, fine, go, person, play, thing
 
+from sakaki_gm import item_db
 from sakaki_gm.character_db import create_character
 from sakaki_gm.object_graph_db import create_object, create_object_link
 from sakaki_gm.table import engine, judge, prompts, rules, store
@@ -792,7 +793,8 @@ def test_a_vague_part_of_a_stack_is_never_all_of_it(tmp_path, words, moves):
 @pytest.mark.parametrize("words, moves", [
     ("half of Snikket's coins", 1), ("a few coins from Snikket", 1), ("a handful of coins from Snikket", 1),
     ("no coins from Snikket", 0), ("a single coin from Snikket", 1), ("an old coin from Snikket", 1),
-    ("all the coins from Snikket", 20), ("Snikket's coins", 20)])
+    ("all the coins from Snikket", 20), ("Snikket's coins", 20), ("all of his old coins from Snikket", 20),
+    ("all Snikket's shiny coins", 20), ("not all Snikket's coins", 0)])
 def test_a_vague_part_of_a_beaten_enemys_stack_is_never_all_of_it(tmp_path, words, moves):
     def ready(db, ids):
         stack(db, ids.snikket, "Coins", 20)
@@ -806,7 +808,9 @@ def test_a_vague_part_of_a_beaten_enemys_stack_is_never_all_of_it(tmp_path, word
     "I tell Bram he should go and take Snikket's shortsword.", "I tell Bram that he can go ahead and take Snikket's shortsword.",
     "I ask Bram whether he can go and take Snikket's shortsword.", "I tell Odile he should come and take Snikket's shortsword.",
     "I tell Odile that he should go and give Bram my dagger.", "I tell him he must go and give Bram my dagger.",
-    "I ask the old innkeeper and his wife to come and give Bram my dagger."])
+    "I ask the old innkeeper and his wife to come and give Bram my dagger.",
+    "I tell Bram to look for the key and take Snikket's shortsword.", "I ask Bram to wait for me and take Snikket's shortsword.",
+    "I tell Odile to go for help and give Bram my dagger."])
 def test_what_somebody_else_is_told_to_do_is_not_done(tmp_path, action):
     def ready(db, ids):
         give(db, ids.snikket, "Shortsword")
@@ -861,6 +865,57 @@ def test_somebody_elses_departure_takes_nobody_else(tmp_path, story):
     assert odile.visible
 
 
+def put_in(db, who, item):
+    with db:
+        db.execute("INSERT INTO object_links (relation, from_object_id, to_object_id, properties) VALUES ('contains', ?, ?, ?)",
+                   (store.get_character_inventory_container(db, who), item, json.dumps({"quantity": 1})))
+    return item
+
+
+def by_hand(db, who):
+    """A thing from the desk, which has no entry in the catalog."""
+    return put_in(db, who, item_db.create_unique_item_instance(db, "Crest"))
+
+
+def pouch(db, who):
+    entry = db.execute("SELECT object_id FROM objects WHERE object_type='item' AND name='Crest'").fetchone()
+    entry = entry["object_id"] if entry else item_db.create_item(db, "Crest", is_container=True)
+    return put_in(db, who, item_db.create_container_instance_from_archetype(db, entry))
+
+
+@pytest.mark.parametrize("make", [by_hand, pouch])
+def test_bags_and_things_without_a_catalog_entry_go_there_and_back(tmp_path, make):
+    there, back = "I give Bram my crest.", "I give Tess the crest."
+    script = Pair([verdict()] * 2, views=[sees(there), sees(back)], checks=[fine()] * 2)
+    game, db, ids, _seen = play(tmp_path, script, foe=False)
+    for who in (ids.tess, ids.bram):
+        make(db, who)
+
+    def crests(who):
+        return [(i["quantity"], bool(i.get("is_container"))) for i in person(db, who).items if i["name"] == "Crest"]
+
+    one_each = crests(ids.tess)
+    assert len(one_each) == 1
+    before = [line for line in db.iterdump() if "object" in line]
+    turn(game, ids, there)
+    assert crests(ids.bram) == one_each * 2
+    game.take_turn(ids.bram, {ids.bram}, back)
+    assert crests(ids.tess) == crests(ids.bram) == one_each
+    game.undo()
+    game.undo()
+    assert [line for line in db.iterdump() if "object" in line] == before
+
+
+def test_one_of_several_without_a_catalog_entry_can_be_given(tmp_path):
+    def ready(db, ids):
+        item = by_hand(db, ids.tess)
+        with db:
+            db.execute("UPDATE object_links SET properties=? WHERE relation='contains' AND to_object_id=?", (json.dumps({"quantity": 3}), item))
+
+    _done, db, ids, _script = one(tmp_path, "I give Bram a crest.", verdict(), ready=ready)
+    assert (count(db, ids.tess, "Crest"), count(db, ids.bram, "Crest")) == (2, 1)
+
+
 BLOW = "I hit Snikket"
 
 
@@ -869,6 +924,10 @@ BLOW = "I hit Snikket"
     (f"{BLOW} and take him prisoner.", True), (f"{BLOW} and capture him.", True), (f"{BLOW} and pull him behind me.", True),
     (f"{BLOW} and throw him over my shoulder.", True), (f"{BLOW} and bring him to Odile.", True),
     (f"{BLOW} and take Snikket to Odile.", True), (f"{BLOW} and drag him along.", True),
+    (f"{BLOW} and march him to the jail.", True), (f"{BLOW} and pick him up.", True),
+    (f"{BLOW} and put him in chains.", True), (f"{BLOW} and push him ahead of me.", True), (f"{BLOW} and bring him a drink.", False),
+    (f"{BLOW} and pull him close.", False), (f"{BLOW} and take him by the throat.", False),
+    (f"{BLOW} and bring him back to his senses.", False), (f"{BLOW} and throw his cloak over my shoulders.", False),
     (f"{BLOW} and take him down.", False), (f"{BLOW} and take Snikket's sword.", False), (f"{BLOW} and take her sword.", False),
     (f"{BLOW} and bring him to his knees.", False), ("I step around the barrels and stab Snikket with my dagger.", False)])
 def test_only_plain_words_beside_a_blow_take_somebody_along(tmp_path, no_fight, action, along, strikes):
@@ -883,7 +942,9 @@ def test_a_shout_in_a_fight_takes_nobody_along(tmp_path):
     captive(db, ids.snikket)
     scene = store.load_scene(db)
     for action, fight, along in (("Drop the club!", True, []), ("I tie Snikket up.", True, [ids.snikket]),
+                                 ("I hit him and take the goblin to Odile.", True, [ids.snikket]),
                                  ("Snikket comes with us.", False, [ids.snikket])):
+        scene.by_id(ids.snikket).sheet_name = "Goblin Boss"
         scene.fight = {"order": [ids.tess, ids.snikket]} if fight else None
         assert judge._led(sees(action, captives={"Snikket": "taken"}), scene, action)["takes"] == along
 
@@ -915,6 +976,9 @@ def reads(tmp_path, action, raw, **flags):
     ("I shove the broken cart out of my way and bring my longsword down on Snikket.", True),
     ("I drive my longsword into Snikket.", True), ("I thrust my sword at Snikket.", True), ("I lunge at Snikket with my longsword.", True),
     ("I bring my longsword to Snikket.", False), ("I throw my longsword at Snikket's feet.", False),
+    ("I throw down my longsword in front of Snikket.", False), ("I throw my longsword down before Snikket.", False),
+    ("I bring my longsword up against Snikket's blow.", False), ("I bring Snikket my longsword.", False),
+    ("I throw Snikket my longsword.", False), ("I lunge past Snikket with my longsword drawn.", False),
     ("I show Snikket my longsword.", False), ("I bring Snikket down with a stare.", False)])
 def test_a_weapon_brought_down_on_an_enemy_in_a_fight_is_a_blow(tmp_path, action, blow):
     read = reads(tmp_path, action, verdict(checks=[attack("Bram", "Longsword")]))

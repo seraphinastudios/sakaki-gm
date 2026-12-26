@@ -159,12 +159,13 @@ _MORNING = re.compile(
     r"\b(?:un)?till? (?:the )?(?:next )?(?:morning|dawn|sunrise|daybreak)\b|\bfor the night\b|\bovernight\b|\bthrough the night\b",
     re.IGNORECASE)
 _TIES = re.compile(r"\b(?:tie|bind|shackle|chain|gag|carry|drag|lift)\b", re.IGNORECASE)
-# "take him prisoner", "bring him to Odile", but not "take her sword" or "take him down".
+# "take him prisoner", "bring him to Odile", but not "take her sword", "take him down" or "bring him a drink".
 _LEADS = re.compile(
-    rf"{_TIES.pattern}|\b(?:lead|haul|capture|arrest)\b|\b(?:take|bring)\b.*\b(?:along|with (?:me|us)|prisoner|hostage)\b|"
-    r"\b(?:take|bring|pull)\s+(?:him|them|her(?=\s+(?:to|behind|back|away)\b))\b"
-    r"(?!\s+(?:down|out|off|on|apart|by surprise|to (?:his|her|their|the) (?:knees|feet|ground|floor))\b)|"
-    r"\b(?:throw|sling|hoist)\b.*\bshoulders?\b", re.IGNORECASE)
+    rf"{_TIES.pattern}|\b(?:lead|haul|capture|arrest|march|escort)\b|\b(?:take|bring)\b.*\b(?:along|with (?:me|us)|prisoner|hostage)\b|"
+    r"\b(?:take|bring|pull|push)\s+(?:him|her|them)(?=\W*$|\s+(?:to|into|behind|ahead|back|away|outside|inside|home)\b)"
+    r"(?!\s+(?:back\s+)?to\s+(?:his|her|their|the)\s+(?:knees|feet|ground|floor|senses)\b)|"
+    r"\bpick\s+(?:him|her|them)\s+up\b|\b(?:him|her|them)\s+in\s+(?:chains|irons)\b|"
+    r"\b(?:throw|sling|hoist)\s+(?:him|her|them)\b.*\bshoulders?\b", re.IGNORECASE)
 # What nobody does because a player writes so.
 _ENDS = (r"(?:(?:drop|fall|collapse|faint|give|hand|surrender|yield)s|dies|"
          r"died|dropped|fell|collapsed|fainted|gave|handed|surrendered|yielded)\b")
@@ -186,10 +187,11 @@ def _led(raw: dict, scene: Scene, action: str) -> dict:
     if raw["strikes"] or scene.fight or prompts._BLOW.search(silent):
         captives = prompts._captives(scene)
         folk = {word for p in captives for word in prompts._words(p.sheet_name)} | prompts._names_of(captives) | prompts._FOLK
-        names = "|".join(filter(None, map(prompts._name_pattern, captives))) or "(?!)"
+        called = {re.escape(word) for p in captives for word in prompts._words(p.sheet_name) if len(word) > 2}
+        names = "|".join([*filter(None, map(prompts._name_pattern, captives)), *sorted(called)]) or "(?!)"
         beside = [silent[a:b] for a, b in spans if not prompts._BLOW.search(silent[a:b])]
         if not any(folk & set(prompts._words(text)) and _LEADS.search(
-                re.sub(rf"\b(?:{names})\b(?!['’])", "him", text, flags=re.IGNORECASE)) for text in beside):
+                re.sub(rf"\b(?:the\s+)?(?:{names})\b(?!['’])", "him", text, flags=re.IGNORECASE)) for text in beside):
             along["takes"] = []
     if raw["strikes"] and len(spans) == 1:
         along["leaves"] = []
