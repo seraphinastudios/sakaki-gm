@@ -123,10 +123,10 @@ def test_whoever_left_a_place_that_nobody_recorded_stays_out_of_view(tmp_path):
 def test_carrying_over_keeps_the_place_that_was_shown(tmp_path):
     db, _path, ids = old_campaign(tmp_path)
     row = db.execute("SELECT object_id FROM characters WHERE id=?", (ids.recorded,)).fetchone()
-    create_object(db, "Abbey", "Abbey", "location")
+    create_object(db, "Abbey", "abbey", "location")
     create_object_link(db, "located_at", row["object_id"], "Abbey")
     store.ensure_tables(db)
-    assert store.load_scene(db).by_id(ids.recorded).place == "Abbey"
+    assert store.load_scene(db).by_id(ids.recorded).place == "abbey"
 
 
 def test_whoever_was_struck_as_a_companion_is_no_enemy_afterwards(tmp_path):

@@ -1426,8 +1426,6 @@ _TAKING = r"(?:(?:take|grab|seize|snatch|collect|loot|lift)s?|picks?\s+up)\s+"
 # Behind these a sentence speaks of something else than the thing itself.
 _ASIDE = re.compile(
     r"\b(?:with|while|because|on|onto|in|into|at|to|for|from|off|about|by|as|if|out|under|behind|beside|before|after|until)\b", re.IGNORECASE)
-# What may stand behind a gift: "I give Odile the bell back now".
-_AFTER_IT = frozenset("back now again too please then first".split())
 # "I tell Odile he should go and give", but not "I ask Odile for a drink and give".
 _NOT_DONE = re.compile(
     r"\b(?:offers?|refuses?|pretends?|wants?|would)\b|\b(?:asks?|tells?|begs?|orders?)\b"
@@ -1513,8 +1511,9 @@ def _amount(what: str, item: dict, owner: Person | None = None) -> dict:
 def _handed(scene: Scene, actor: Person, controls: set[str], action: str, thing: set[str],
             struck: set[str] = frozenset()) -> dict | None:
     """What a hero of this player gives to somebody else in view, in the player's own words.
-    Referees see that somebody gets it, and not that somebody else had it. Whoever is ``struck``
-    gets a wound and not the weapon."""
+    Referees see that somebody gets it, and not that somebody else had it. To somebody
+    outside the party goes only the ``thing`` that the referee named as well, and whoever is
+    ``struck`` gets a wound and not the weapon."""
     mine = [p for p in scene.people if p.party and p.name in controls]
     thing = set(_stems(" ".join(thing)))
     for before, given in _deeds(_GIVING, mine, action):
@@ -1523,9 +1522,8 @@ def _handed(scene: Scene, actor: Person, controls: set[str], action: str, thing:
             continue
         whole_words = set(_stems(what))
         # Not the rope in "the end of the rope", but the arrows in "five of my arrows".
-        phrase = [w for w in _stems(re.split(r"\bof\b", _SOME_OF.sub(r"\1", what))[0]) if w not in _AFTER_IT]
-        words = set(phrase)
-        if not to.party and (to.name in struck or not phrase):
+        words = set(_stems(re.split(r"\bof\b", _SOME_OF.sub(r"\1", what))[0]))
+        if not to.party and to.name in struck:
             continue
         named = set(_words(before)) | set(_words(what))
         givers = [actor] if re.search(r"\bmy\b", what, re.IGNORECASE) else sorted(
@@ -1534,7 +1532,7 @@ def _handed(scene: Scene, actor: Person, controls: set[str], action: str, thing:
             for giver in givers:
                 for item in giver.items:
                     name = _stems(item["name"])
-                    if not to.party and phrase[-1] not in name:
+                    if not to.party and not thing & set(name):
                         continue  # "a dagger thrust" and "my dagger between the ribs" are no gifts
                     if name and giver is not to and (set(name) <= (whole_words if "of" in name else words) or not whole and (
                             name[-1] in words or thing and thing <= set(name))):

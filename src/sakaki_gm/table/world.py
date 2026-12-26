@@ -565,7 +565,7 @@ def carry_over(db) -> None:
         recorded = {}
         for row in db.execute(
                 "SELECT c.id, o.object_id FROM object_links l JOIN characters c ON c.object_id = l.from_object_id "
-                "JOIN objects o ON o.object_id = l.to_object_id WHERE l.relation='located_at' ORDER BY o.name, l.id"):
+                "JOIN objects o ON o.object_id = l.to_object_id WHERE l.relation='located_at' ORDER BY o.name COLLATE NOCASE, o.object_id"):
             recorded.setdefault(row["id"], row["object_id"])
         present, homes = {}, {}
         if old:

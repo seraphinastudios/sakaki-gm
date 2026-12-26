@@ -156,9 +156,11 @@ def test_a_threat_is_no_gift(tmp_path, action):
 
 
 @pytest.mark.parametrize("action", ["I give Odile my dagger.", "I hand my dagger to Odile before we leave.",
-                                    "I give Odile the dagger back."])
+                                    "I give Odile the dagger back.", "I give Odile my dagger, smiling.",
+                                    "I give Odile my dagger instead.", "I give Odile the dagger that I found.",
+                                    "I give the dagger I found to Odile."])
 def test_a_gift_to_somebody_of_the_story_is_theirs(tmp_path, action):
-    _done, db, ids, _script = one(tmp_path, action, verdict())
+    _done, db, ids, _script = one(tmp_path, action, verdict(item=thing("dagger", "gives")))
     assert names(db, ids.tess) == [] and "Dagger" in names(db, ids.odile)
 
 
