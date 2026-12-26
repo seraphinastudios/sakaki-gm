@@ -91,7 +91,8 @@ A key may allow only a few questions at the same time, so at most four run:
 | A new campaign is made | three of the helper (`worldmaking.AT_ONCE`), and one late checker |
 
 A turn ends the questions of the helper before it begins its own, and the late checker before its story.
-After a server error or a lost connection, a question is sent once more to the same model.
+After a server error or a lost connection, a question is sent once more to the same model. Before that
+every line waits 7 seconds, once: the gateway needs up to 5 to notice that a machine is gone.
 
 A teller without `aside()` has no second line: then the referee decides alone and nobody checks the story.
 

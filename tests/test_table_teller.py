@@ -1,6 +1,7 @@
 """The model client against a real local streaming server."""
 import contextlib
 import json
+import math
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -69,7 +70,7 @@ def server():
 
 def teller(settings, **options):
     return Teller(settings, [Model("first"), Model("second", {"reasoning_effort": "none"})],
-                  **{"first_words": 0.3, "busy_waits": (), **options})
+                  **{"first_words": 0.3, "busy_waits": (), "settle": 0, **options})
 
 
 def hear(talker, messages=({"role": "user", "content": "go"},)):
@@ -433,3 +434,40 @@ def test_one_server_error_is_not_the_end(server):
     with pytest.raises(NoAnswer):
         ask(teller(settings), attempts=1, models=1)
     assert len(asked) == 1
+
+
+@pytest.mark.parametrize("lost", [500, ['{"o', "break"]])
+def test_after_a_lost_machine_everybody_waits_a_moment(server, lost):
+    """Until the gateway notices, it sends the next question to the same machine."""
+    replies, asked, settings = server
+    replies.update(first=[lost, ['{"ok": 1}', "stop"]], second=[['{"ok": 1}', "stop"]])
+    talker = teller(settings, settle=0.8)
+    beside = talker.aside()
+    started = time.monotonic()
+    assert ask(talker, attempts=1).value == 1 and len(asked) == 2
+    assert time.monotonic() - started >= 0.8
+    started = time.monotonic()
+    assert ask(talker, attempts=1).value == 1
+    assert time.monotonic() - started < 0.5
+    talker._ask_after[0] = -math.inf  # long ago
+    talker._lost()
+    started = time.monotonic()
+    assert ask(beside, attempts=1).value == 1
+    assert time.monotonic() - started >= 0.7
+
+
+def test_hanging_up_is_no_loss(server):
+    replies, _asked, settings = server
+    replies.update(first=["silent"], second=["silent"])
+    talker = teller(settings, first_words=5, settle=60)
+    with pytest.raises(NoAnswer):
+        ask(talker, deadline=0.3)
+    assert talker._ask_after == [-math.inf]
+
+
+def test_one_trouble_costs_one_pause(server):
+    replies, asked, settings = server
+    replies.update(first=[500], second=[['{"ok": 1}', "stop"]])
+    started = time.monotonic()
+    assert ask(teller(settings, settle=2), attempts=1).value == 1 and len(asked) == 3
+    assert time.monotonic() - started < 3.5

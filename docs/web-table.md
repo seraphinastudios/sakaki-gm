@@ -150,7 +150,7 @@ CPU backup, which can need minutes for a long prompt, or refuses it when the
 backup is not available. So:
 
 - The server waits 30 seconds for the first words, which is longer than a normal
-  load. Then it cancels and asks `large`. After a refusal it does so at once.
+  load. Then it cancels and asks `large`. After a refusal it does so within seconds.
 - After one switch it stays on `large` for a few minutes, so a busy card doesn't
   cost 30 seconds every turn.
 - The page says "the storyteller is waking up" while it waits.
@@ -230,7 +230,8 @@ Built in `table/pictures.py`, with a panel for the GM page in `web/pictures.js`.
   `flux2-klein-4b-background`: that one is refused while a chat model is loaded on every
   machine, which is nearly always so during a game (tried on 2026-12-26). The price is that
   one machine's chat model makes room for the picture, while the other machines go on telling
-  the story. Only the newest turn is drawn; turns that passed meanwhile are skipped. The GM's own requests go first, then the turn, then a new place, which still
+  the story. When that cuts off an answer, the table waits 7 seconds before it asks again,
+  because the gateway needs up to 5 to notice. Only the newest turn is drawn; turns that passed meanwhile are skipped. The GM's own requests go first, then the turn, then a new place, which still
   gets a picture of its own for the top of the page. When no machine is free, the table
   tries again after 10, 20 and 40 seconds, then gives up, and only the GM's Pictures
   view says why. The GM can switch it off, ask again for the newest turn, and show, hide or
