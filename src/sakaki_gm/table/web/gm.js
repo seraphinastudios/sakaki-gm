@@ -866,7 +866,7 @@ const editWorld = (world) => form({
     { name: "prompt", label: "Secret notes for the referee", type: "area", value: world.prompt }],
 });
 
-const remove = (what, name, send, id) => sure(`Remove this ${what}?`, name, "Remove", send, { id });
+const remove = (what, name, send, id, more = {}) => sure(`Remove this ${what}?`, name, "Remove", send, { id, ...more });
 
 function drawCampaign() {
   const secret = state.secret;
@@ -951,7 +951,7 @@ function thingCard(list, thing, at, where = "") {
     words(thing.text), thing.spot && words(`Hidden: ${thing.spot}`),
     quiet([where, thing.owner && `Belongs to ${thing.owner}`].filter(Boolean).join(". ")),
     !thing.box && row(button("Change", () => editThing(list, thing, at), thing.name),
-      button("Remove", () => remove("thing", thing.name, "things/remove", thing.id), thing.name)));
+      button("Remove", () => remove("thing", thing.name, "things/remove", thing.id, { was: thing.was }), thing.name)));
 }
 
 function drawThings() {
@@ -971,6 +971,7 @@ function drawThings() {
     fresh.length > 0 && group("New", fresh),
     (fresh.length > 0 || list.twice.length > 0) && row(button("I have seen these", () => change("things/seen"))),
     list.holders.map((holder) => group(holder.name,
+      holder.at.startsWith("in:") && quiet("Players do not see what is in here until somebody has it."),
       row(button("New thing", () => editThing(list, null, holder.at), holder.name),
         holder.at.startsWith("place:") && button("New door", () => editDoor(list, holder, null), holder.name)),
       holder.things.filter((thing) => !thing.new).map((thing) => thingCard(list, thing, holder.at)),

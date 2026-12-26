@@ -16,6 +16,7 @@ from sakaki_gm.object_graph_db import get_navigation_exits
 from sakaki_gm.table import gm_actions, plans, prompts, store, world, worldmaking
 from sakaki_gm.table.prompts import InvalidAnswer, _cut, _dump, _limited
 from sakaki_gm.table.server import Refused
+from sakaki_gm.table.teller import NoAnswer
 
 SORTS = (world.PLAIN, *world.WEIGHTY)
 NEW = "new"  # in a thing's properties, until the Game Master has seen it
@@ -259,7 +260,13 @@ def watch(table) -> None:
         if (work := prepare(engine.db, asked, tries)) is None:
             return
         asked.add(work["key"])
-        tries[work["key"]] += 1
+
+        def ask(teller, _job):
+            try:
+                return think(teller, work)
+            except NoAnswer:  # and not when a turn interrupted it
+                tries[work["key"]] += 1
+                raise
 
         def keep(found) -> None:
             def write(same) -> None:
@@ -273,7 +280,7 @@ def watch(table) -> None:
                 table.start(write)
 
         with suppress(Busy):
-            helper.start("things", owner, lambda teller, _job: think(teller, work), keep, yields=True)
+            helper.start("things", owner, ask, keep, yields=True)
 
     table.after_change(stop)
     table.when_ready(begin)
@@ -304,6 +311,8 @@ def for_gm(db, scene: store.Scene) -> dict:
     holders = [{"at": f"place:{row['object_id']}", "name": row["name"], "ref": row["object_id"]} for row in db.execute(
         "SELECT object_id, name, object_type FROM objects WHERE object_id != ? ORDER BY name COLLATE NOCASE", (world.NOWHERE,))
         if row["object_type"] not in ("character", "container", "item", "item_instance", world.DOOR)]
+    here = world.party_place(db)
+    holders.sort(key=lambda holder: holder["ref"] != here)  # where the party is comes first
     for person in scene.people:
         bag = db.execute(
             "SELECT l.to_object_id FROM characters c JOIN object_links l ON l.from_object_id = c.object_id "
@@ -358,14 +367,13 @@ def save_thing(db, data):
     to = _to(db, data)
     owner = gm_actions._person(db, gm_actions._id(data, "owner")).id if data.get("owner") else None
     ref = _thing(db, data) if data.get("id") else None
-    if hidden and "person" in to and next(p for p in store.load_scene(db).people if p.id == to["person"]).party:
+    if hidden and _with_a_hero(db, world._holder(db, to)):
         raise Refused("Whoever plays a hero sees all they carry, so it cannot be hidden there.")
     if ref is not None:
-        if sort == "weapon" and _properties(db, ref).get("sort") != "weapon" and "weapon" not in _numbers(db, ref):
+        if sort == "weapon" and _properties(db, ref).get("sort") != "weapon" and "weapon" not in {
+                **_numbers(db, ref), **_properties(db, ref)}:
             raise Refused("This has no numbers of a weapon. Remove it, and add it as a new weapon.")
-        # The form may be older than the last turn.
-        if data.get("was") is not None and data["was"] != _where(db, ref):
-            raise Refused("It changed hands meanwhile. Look at it again.", status=409)
+        _still(db, ref, data)
     with db:
         if ref is None:
             ref = _add(db, to, thing, owner)
@@ -384,6 +392,24 @@ def _where(db, ref: str) -> str:
         "SELECT from_object_id, properties FROM object_links WHERE relation='contains' AND to_object_id=? ORDER BY id", (ref,)))
 
 
+def _still(db, ref: str, data: dict) -> None:
+    """The Game Master's page may be older than the last turn."""
+    if data.get("was") is not None and data["was"] != _where(db, ref):
+        raise Refused("It changed hands meanwhile. Look at it again.", status=409)
+
+
+def _with_a_hero(db, holder: str) -> bool:
+    """Whether a hero of the party has this bag, also inside another one."""
+    party = world.party_ids(db)
+    heroes = {row["object_id"] for row in db.execute("SELECT id, object_id FROM characters") if row["id"] in party}
+    seen = set()
+    while holder and holder not in seen and holder not in heroes:
+        seen.add(holder)
+        row = db.execute("SELECT from_object_id FROM object_links WHERE relation='contains' AND to_object_id=?", (holder,)).fetchone()
+        holder = row["from_object_id"] if row else ""
+    return holder in heroes
+
+
 def _numbers(db, ref: str) -> dict:
     """What the kind of a thing says about it."""
     row = db.execute("SELECT k.properties FROM object_links l JOIN objects k ON k.object_id = l.to_object_id "
@@ -393,6 +419,7 @@ def _numbers(db, ref: str) -> dict:
 
 def remove_thing(db, data):
     ref = _thing(db, data)
+    _still(db, ref, data)
     with db:
         db.execute("DELETE FROM object_links WHERE relation='contains' AND to_object_id=?", (ref,))
         world._gone(db, ref, "taken off the list by the Game Master")

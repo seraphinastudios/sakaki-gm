@@ -1,5 +1,6 @@
 """What stands at places the party reaches, and the Game Master's list of all things."""
 import json
+import threading
 from collections import Counter
 
 import pytest
@@ -12,7 +13,7 @@ from sakaki_gm.table import gm_actions, store, things, world
 from sakaki_gm.table.engine import ChangedSinceTurn, TurnEngine
 from sakaki_gm.table.helper import Helper
 from sakaki_gm.table.server import Refused
-from sakaki_gm.table.teller import Answer, Cancelled
+from sakaki_gm.table.teller import Answer, Cancelled, NoAnswer
 
 ROOM = {"things": [{"name": name, "text": "Plain.", "owner": "Odile"} for name in ("Bench", "Barrel", "Broom")],
         "doors": [{"to": "The mill", "name": "Back door", "state": "locked"}],
@@ -289,3 +290,71 @@ def test_a_key_opens_no_door_that_is_gone(page):
         key = world.add(db, {"id": "inn"}, "Iron key", sort="key", opens=gate)
     app.post("/api/gm/doors/remove", id=gate)
     assert "opens" not in things._properties(db, key)
+
+
+def test_a_bag_of_a_heros_hides_nothing_either(page):
+    app, db, ids = page
+    pack = create_object(db, "pack", "Backpack", "container")
+    create_object_link(db, "contains", world._holder(db, {"person": ids.tess}), pack)
+    with pytest.raises(Refused, match="sees all"):
+        app.post("/api/gm/things", name="Coin", at="in:pack", hidden=True)
+    app.post("/api/gm/things", name="Coin", at="in:pack")
+
+
+def test_nothing_is_removed_that_changed_hands_meanwhile(page):
+    app, db, ids = page
+    ref = app.post("/api/gm/things", name="Bell", at="place:inn")["id"]
+    was = listed(app, "place:inn")["things"][0]["was"]
+    with db:
+        world.pick_up(db, ids.tess, "The inn", ref)
+    with pytest.raises(Refused, match="meanwhile"):
+        app.post("/api/gm/things/remove", id=ref, was=was)
+
+
+class Slow(Asked):
+    """Has no answer for a place until it is told to, or is still thinking when the next turn begins."""
+
+    def __init__(self, waits):
+        super().__init__()
+        self.waits, self.stuck, self.begun, self.stopped = waits, True, [], threading.Event()
+
+    def cancel(self):
+        super().cancel()
+        self.stopped.set()
+
+    def ask_json(self, messages, schema, read, **options):
+        if self.stuck and "doors" in schema["properties"]:
+            self.begun.append("place")
+            if not self.waits:
+                raise NoAnswer("nobody there")
+            self.stopped.wait(10)
+            self.stuck = False
+            raise Cancelled("a turn began")
+        return super().ask_json(messages, schema, read, **options)
+
+
+@pytest.mark.parametrize("waits, first", [(True, "THE PLACE"), (False, "STORIES")])
+def test_only_a_question_without_an_answer_waits_behind_the_others(play, waits, first):  # noqa: F811
+    asked = Slow(waits)
+    game, ids, _gm, player = play(Script([verdict(), verdict()], ["Odile nods.", "Rain falls."]), helper=Helper(asked))
+    zoey, _token = player("Zoey", ids.tess)
+    act(zoey, ids.tess)
+    ready(game)
+    wait_for(lambda: asked.begun)
+    act(zoey, ids.tess)
+    ready(game)
+    wait_for(lambda: asked.asked)
+    assert first in asked.asked[0][0]
+
+
+def test_after_a_story_is_told_anew_the_place_is_asked_for_anew(play):  # noqa: F811
+    asked = Asked()
+    game, ids, gm, player = play(Script([verdict()], ["Odile nods.", "Odile sighs."]), helper=Helper(asked))
+    zoey, _token = player("Zoey", ids.tess)
+    act(zoey, ids.tess)
+    ready(game)
+    wait_for(lambda: len(asked.asked) == 2)
+    assert gm.ask("POST", "/api/gm/retell", {})[0] == 200
+    wait_for(lambda: len(asked.asked) > 2)
+    assert "sighs" in asked.asked[2][0]["TOLD HERE"]
+    assert wait_for(lambda: zoey.ask("GET", "/api/state")[1]["things"]) == ["Bench", "Barrel", "Broom"]
