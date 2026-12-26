@@ -50,7 +50,7 @@ _TITLES = frozenset(
 )
 
 # Bookkeeping that may change after a turn without anybody losing work.
-_NOT_COMPARED = frozenset({"desk_occupancy", "session_state", "table_recap", "table_plans"})
+_NOT_COMPARED = frozenset({"desk_occupancy", "session_state", "table_recap", "table_plans", "table_vectors"})
 
 
 def ensure_tables(db) -> None:
@@ -125,6 +125,7 @@ def ensure_tables(db) -> None:
         text TEXT NOT NULL,
         through_log_id INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS table_vectors (mark TEXT PRIMARY KEY, vector BLOB NOT NULL);
     CREATE TABLE IF NOT EXISTS table_plans (
         id INTEGER PRIMARY KEY CHECK (id = 1),
         telling TEXT NOT NULL,

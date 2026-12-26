@@ -2,11 +2,12 @@
 
 Every event is told once, long before the last forty lines. An action names the event it is about. ``kind`` is
 how the player says it: in the same words, in other words, misspelled, or in German. Several events are
-alike on purpose. Run it without a model: ``python -m tests.long_memory``.
+alike on purpose. Run it with ``python tests/long_memory.py``: no model is needed for the words.
 """
 from __future__ import annotations
 
 import sys
+import time
 from collections import defaultdict
 from pathlib import Path
 
@@ -149,24 +150,42 @@ def score(find) -> dict[str, tuple[int, int, list[str]]]:
     return {kind: (right[kind], sum(k == kind for k, _t, _e in ASKED), missed[kind]) for kind in dict.fromkeys(k for k, _t, _e in ASKED)}
 
 
-def main(folder: Path) -> None:
+def main(folder: Path, meaning=None, pause: float = 0) -> None:
+    """Through ``search.remember``, as in a turn, so with everything that a prompt would show."""
     from table_campaign import campaign
 
-    from sakaki_gm.table import search
+    from sakaki_gm.table import search, store
 
     db, _path, _ids = campaign(folder)
-    names = told(db)
-    with db:
-        search.refresh(db)
-    for kind, (right, of, missed) in score(lambda text: [
-            names[int(ref)] for what, ref in search.find(db, text, whom=search.PLAYERS) if what == "event" and int(ref) in names]).items():
+    told(db)
+    names, took = {story: name for name, (_who, _action, story) in EVENTS.items()}, []
+
+    def find(text):
+        time.sleep(pause)
+        scene, begun = store.load_scene(db), time.monotonic()
+        search.remember(db, scene, text, meaning)
+        took.append(time.monotonic() - begun)
+        return [names.get(event["told"], "the road") for event in scene.looked_up["players"].get("earlier", ())]
+
+    for kind, (right, of, missed) in score(find).items():
         print(f"{kind}: {right} of {of}")
         print("".join(f"   {line}\n" for line in missed), end="")
+    print(f"{sorted(took)[len(took) // 2]:.2f} s in the middle, {max(took):.2f} s at most")
 
 
 if __name__ == "__main__":
+    import argparse
     import tempfile
 
-    sys.path.insert(0, str(Path(__file__).parent))
+    sys.path[:0] = [str(Path(__file__).parent), str(Path(__file__).parent.parent / "src")]
+    from sakaki_gm.table.meaning import Meaning
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--meaning", default="", help="the embedding model; without it only the words count")
+    parser.add_argument("--url", default="")
+    parser.add_argument("--key-file", type=Path)
+    parser.add_argument("--pause", type=float, default=0, help="seconds between two questions, for a server with a limit")
+    args = parser.parse_args()
+    key = args.key_file.read_text().strip() if args.key_file else "local"
     with tempfile.TemporaryDirectory() as folder:
-        main(Path(folder))
+        main(Path(folder), Meaning({"base_url": args.url, "api_key": key}, args.meaning) if args.meaning else None, args.pause)

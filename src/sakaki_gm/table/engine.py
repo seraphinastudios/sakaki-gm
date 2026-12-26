@@ -234,7 +234,7 @@ class TurnEngine:
             else:
                 verdict = prompts.uses_what_is_gone(scene, actor, mine, action, store.given_away(self.db, actor.id))
                 if not verdict:
-                    search.remember(self.db, scene, action)
+                    search.remember(self.db, scene, action, getattr(self.teller, "meaning", None))
                     verdict = self._verdict(scene, actor, mine, action)
                 if not verdict["possible"]:
                     raise rules.refusal(verdict, actor.name)
@@ -249,7 +249,7 @@ class TurnEngine:
 
     def _by_list(self, scene, actor, controls: set[int], action: str, choice: int | None) -> tuple:
         """Who acts and their moves, from two judges or from the button that the player took."""
-        search.remember(self.db, scene, action)
+        search.remember(self.db, scene, action, getattr(self.teller, "meaning", None))
         decider = deciding.Decider(self.db, scene, actor, action, self.teller, self.asks_twice, controls)
         waiting = self._choices.pop(actor.id, None)
         if choice is not None:
@@ -510,7 +510,7 @@ class TurnEngine:
         actor = scene.by_id(row["actor_id"])
         if actor is None:
             raise TurnRefused("The acting character no longer exists. Drop this turn.")
-        search.remember(self.db, scene, row["action"])
+        search.remember(self.db, scene, row["action"], getattr(self.teller, "meaning", None))
         dice = [rules.dice_line(roll) for roll in outcome["rolls"]]
         self.emit("dice", {"turn": turn_id, "lines": dice})
         self.emit("gm", {"turn": turn_id, "verdict": verdict, "outcome": outcome})

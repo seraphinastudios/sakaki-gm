@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import re
 
-from sakaki_gm.table import store, world
+from sakaki_gm.table import past as afar, store, world
 
 PLAYERS, GM = "players", "gm"
 ENTRIES, EVENTS = 6, 3
@@ -165,8 +165,9 @@ def _part(db, text: str, ref: str) -> str:
     return row[0] if row else ""
 
 
-def remember(db, scene: store.Scene, action: str) -> None:
-    """Look up what an action may be about and put it on the scene, for each of the two."""
+def remember(db, scene: store.Scene, action: str, meaning=None) -> None:
+    """Look up what an action may be about and put it on the scene, for each of the two.
+    With a ``Meaning`` also past events that say nearly the same in other words."""
     if db.in_transaction:
         raise RuntimeError("Look things up before the turn is saved.")
     with db:
@@ -174,9 +175,16 @@ def remember(db, scene: store.Scene, action: str) -> None:
     # "I give it to her" names nothing. Then it is about what was told last.
     last = next((line["message"] for line in reversed(scene.lines) if line["speaker"] == "GM"), "")
     past, things = _events(db), {held.thing: (held, holder) for held, holder in _things(db)}
+    shown = min((line["id"] for line in scene.lines), default=0)
+    meant = afar.like(db, {ref: event for ref, event in past.items() if ref < shown}, action, meaning)
     for whom in (PLAYERS, GM):
         about = action if (hits := find(db, action, whom=whom)) else last
-        scene.hits[whom] = hits = hits or find(db, last, whom=whom)
+        hits = hits or find(db, last, whom=whom)
+        if meant:
+            # What the last story names says nothing against what the action itself means.
+            events = afar.together([int(ref) for kind, ref in hits if kind == "event" and about == action], meant)
+            hits = [hit for hit in hits if hit[0] != "event"] + [("event", str(ref)) for ref in events]
+        scene.hits[whom] = hits
         scene.looked_up[whom] = _entries(db, scene, hits, whom, past, things, about)
 
 
@@ -190,7 +198,7 @@ def _entries(db, scene, hits, whom: str, past: dict, things: dict, about: str) -
         if kind == "event":
             event = past.get(int(ref))
             if event and shown is not None and int(ref) < shown and len(events) < EVENTS:
-                events.append({**{key: value for key, value in event.items() if value}, "part": _part(db, about, ref)})
+                events.append({**{key: value for key, value in event.items() if value}, "part": _part(db, about, ref) or event["told"]})
             continue
         if kind == "place" and ref != (scene.place or {}).get("object_id"):
             row = db.execute("SELECT name, description FROM objects WHERE object_id=?", (ref,)).fetchone()
