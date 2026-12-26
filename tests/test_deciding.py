@@ -866,11 +866,17 @@ def test_a_button_for_talk_or_a_try_keeps_the_words(play, moves, sees, label):
     assert say in judges.story
 
 
-def test_nobody_strikes_a_door_for_a_goblin(play):
+@pytest.mark.parametrize("say", ["I attack the goblin!", "I attack the goblin with all my might!", "I attack the goblin that mocks us!"])
+def test_nobody_strikes_a_door_or_a_table_for_a_goblin(play, say):
     t = play()
-    for sees in (None, ()):
-        said = t.refused(Judges([{"do": "strike", "it": "Cellar door", "using": "Dagger"}], sees), "I attack the goblin!")
-        assert "nobody like that here" in str(said)
+    with t.db:
+        world.add_door(t.db, "The inn", "The mill", "iron gate")
+    scene = store.load_scene(t.db)
+    assert "iron gate" in deciding.Decider(t.db, scene, scene.by_id(t.ids["Tess"]), say, Judges([])).sheet.names()
+    for thing in ("iron gate", "Oak table"):
+        for sees in (None, ()):
+            said = t.refused(Judges([{"do": "strike", "it": thing, "using": "Dagger"}], sees), say)
+            assert "nobody like that here" in str(said)
 
 
 @pytest.mark.parametrize("say", ["I light the lamp.", "Ich zünde die Laterne an."])
@@ -882,3 +888,9 @@ def test_a_thing_may_be_used_by_another_name(play, say):
 def test_a_potion_without_a_name_is_not_swapped_either(play):
     t = play()
     assert "nothing like that here" in str(t.refused(Judges([{"do": "use", "it": "Silver bell"}], [("drinks", "")]), "I drink my healing potion."))
+
+
+def test_a_potion_that_is_none_is_not_poured_into_bram(play):
+    t = play()
+    pours = {"do": "use", "it": "Silver bell", "to": "Bram", "words": "healing potion"}
+    assert "no healing potion in sight" in str(t.refused(Judges([pours], [("drinks", "")]), "I pour my healing potion into Bram's mouth."))
