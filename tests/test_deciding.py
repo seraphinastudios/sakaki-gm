@@ -1100,3 +1100,74 @@ def test_nobody_gets_two_daggers_from_nowhere(play):
     t = play()
     for thing in ("two daggers", "healing potions", "hunting bow", "axe"):
         assert "in sight" in str(t.refused(Judges([{"do": "take", "words": thing}], [("takes", "")], here={"kind": "plain", "surely": True}), f"I take {thing}."))
+
+
+REST, POTION = {"do": "rest an hour"}, "I drink my healing potion."
+
+
+@pytest.mark.parametrize("judges", [
+    Judges([REST], [("drinks", "")], meant={"meant": "Tess rests for an hour"}),
+    Judges([REST], [("looks", "")], meant={"meant": "neither"}),
+    Judges([REST], None),
+    Judges([{"do": "look"}], [("drinks", "")], deed={"deed": "does something"}, again={"moves": [
+        {"at": 1, "it": "", "using": "", "to": "", "number": "", "words": "", **REST}]}, meant={"meant": "Tess rests for an hour"}),
+], ids=["drunk", "nothing done", "one judge", "asked again"])
+def test_a_potion_that_nobody_has_gives_no_rest(play, judges):
+    """A real model made an hour's rest of it, and a rest heals."""
+    ask = play("inn, heroes hurt").refused(judges, POTION)
+    assert [label for label, _moves in ask.options] == ["Tess rests for an hour", "Tess looks"]
+
+
+@pytest.mark.parametrize(("moves", "sees", "say"), [
+    ([REST], [("rests", "")], "We rest for an hour."),
+    ([REST], [("drinks", ""), ("rests", "")], "I drink an ale and rest for an hour."),
+    ([REST], [("looks", "")], "We sit by the fire for an hour."),
+], ids=["both", "after an ale", "the third question says so"])
+def test_a_rest_that_is_meant(play, moves, sees, say):
+    done = play("inn, heroes hurt").do(Judges(moves, sees, meant={"meant": "Tess rests for an hour"}), say)
+    assert "short rest" in str(done.outcome["rolls"])
+
+
+def test_a_potion_and_a_rest_drink_one_potion(play):
+    t = play("inn, heroes hurt")
+    with t.db:
+        world.add(t.db, {"person": t.ids["Tess"]}, "Healing potion", "", "potion", count=3)
+    drinks = {"do": "use", "it": "Healing potion"}
+    t.do(Judges([drinks, {**REST, "words": "healing potion"}], [("drinks", "Healing potion")],
+                meant={"meant": "Tess uses the Healing potion and rests for an hour"}), "I drink a healing potion and rest for an hour.")
+    assert t.has("Tess", "Healing potion") == 2
+
+
+def test_a_potion_that_is_there_is_on_the_buttons(play):
+    t = play("inn, heroes hurt")
+    with t.db:
+        world.add(t.db, {"person": t.ids["Tess"]}, "Healing potion", "", "potion")
+    with pytest.raises(deciding.Ask) as ask:
+        t.do(Judges([REST], [("drinks", "Healing potion")], meant={"meant": "neither"}), POTION)
+    assert [label for label, _moves in ask.value.options] == ["Tess rests for an hour", "Tess uses the Healing potion"]
+
+
+def test_a_rest_before_a_journey_is_asked_about_and_one_after_it_is_not(play):
+    t, goes = play("inn, heroes hurt"), {"do": "go", "to": "The mill"}
+    ask = t.refused(Judges([REST, {**goes, "at": 2}], [("drinks", ""), ("leaves", "")]), "I drink my healing potion and go to the mill.")
+    assert [label for label, _moves in ask.options] == ["Tess rests for an hour and leaves for The mill", "Tess leaves for The mill"]
+    done = t.do(Judges([goes, {**REST, "at": 2}], [("leaves", ""), ("looks", "")]), "We go to the mill and sit down there.")
+    assert "short rest" not in str(done.outcome["rolls"])
+
+
+def test_a_rest_next_to_an_enemy_says_why_not(play):
+    t = play("Snikket stands there")
+    assert "enemies" in str(t.refused(Judges([REST], None), "We rest for an hour."))
+
+
+def test_a_rest_that_only_the_second_judge_sees_changes_nothing(play):
+    t = play("fight")
+    done = t.do(Judges([{"do": "strike", "it": "Snikket", "using": "Dagger", "at": 2}], [("rests", ""), ("hits", "Snikket")]),
+                "I catch my breath and stab the goblin.")
+    assert "attack" in str(done.outcome["rolls"])
+
+
+def test_the_button_for_what_is_laid_on_a_table(play):
+    judges = Judges([{"do": "give", "it": "Dagger", "to": "Oak table"}], [("hits", "Odile")], meant={"meant": "neither"})
+    ask = play("inn").refused(judges, "I leave my dagger on the table.")
+    assert "Tess puts down the Dagger" in [label for label, _moves in ask.options]

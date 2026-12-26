@@ -541,7 +541,9 @@ def label(found: list[dict], actor: Person, scene: Scene, now: world.List) -> st
         kind = move["move"]
         if kind not in _LABELS or kind == "look" and len(found) > 1 or kind == "say" and deeds:
             continue
-        words = "puts down {what}" if kind == "give" and move.get("to") is None else _LABELS[kind]
+        words = _LABELS[kind]
+        if kind == "give" and not isinstance(move.get("to"), int):
+            words = "puts {what} into {to}" if move.get("to") in now.states else "puts down {what}"
         if kind == "rest" and move.get("how") == "night":
             words = "sleeps until morning"
         if kind == "say" and move.get("to") is None:

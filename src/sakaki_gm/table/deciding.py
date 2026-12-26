@@ -92,13 +92,14 @@ class Decider:
             if self.harsh(found) or any(self.unnamed(move) or move["move"] == "cast" and self.other_spell(move) for move in found):
                 raise self.choose(found)
             self.together(found)
-            return found
+            return self.rested(found, parts)
         if all(move["move"] == "claim" for move in found):
             return found
         try:
             self.compare(found, parts)
         except Ask as ask:
             return self.settle(ask)
+        found = self.rested(found, parts)
         if unsure:
             raise self.choose(found)
         # What NAME tells somebody else to do is easily taken for what NAME does.
@@ -110,6 +111,20 @@ class Decider:
                 self.settled = True
                 return talk
         return found
+
+    def rested(self, found: list[dict], parts: dict | None) -> list[dict]:
+        """An hour's rest heals, and a real model made one of a potion that nobody has. So a rest that
+        only judge A sees is asked about. After a journey there is no time for one anyway."""
+        rest = next((n for n, move in enumerate(found) if move["move"] == "rest" and move["how"] == "hour"), None)
+        sees = [(kind, effect) for kind, effect, _many in (parts or {}).values()]
+        if not self.aside or rest is None or any(kind in ("rests", "sleeps") for kind, _effect in sees) or any(
+                move["move"] == "go" for move in found[:rest]):
+            return found
+        self.possible(found)  # if it cannot be, the reason says more than a button
+        ask = self.choose(found, [move for move in found if move["move"] != "rest"] or [{"move": "look", "part": 1}])
+        if parts is None or ("drinks", ()) in sees:  # it is drunk, and it isn't on the list
+            raise ask
+        return self.settle(ask)
 
     def aimed(self, found: list[dict]) -> bool:
         """A blow at somebody peaceful whom the action does not name: perhaps it is meant for a goblin who
@@ -145,6 +160,8 @@ class Decider:
             self.does = before
             return talk  # to lift a mace while talking
         self.possible(found)
+        if any(move["move"] == "rest" for move in found):
+            raise self.choose(found, talk)
         found = self.settle(self.choose(found, talk))
         if found is talk:
             self.does = before
