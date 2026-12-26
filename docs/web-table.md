@@ -228,9 +228,9 @@ Built in `table/pictures.py`, with a panel for the GM page in `web/pictures.js`.
 - **Each turn** gets a picture under its story, on the players' pages and the GM page. The
   story never waits for it. It is smaller than the others. It isn't drawn with
   `flux2-klein-4b-background`: that one is refused while a chat model is loaded on every
-  machine, which is always so during a game (tried on 2026-12-26). The price is that one
-  machine's chat model makes room for the picture, and the others tell on. Only the newest turn is drawn; turns that passed meanwhile are
-  skipped. The GM's own requests go first, then the turn, then a new place, which still
+  machine, which is nearly always so during a game (tried on 2026-12-26). The price is that
+  one machine's chat model makes room for the picture, while the other machines go on telling
+  the story. Only the newest turn is drawn; turns that passed meanwhile are skipped. The GM's own requests go first, then the turn, then a new place, which still
   gets a picture of its own for the top of the page. When no machine is free, the table
   tries again after 10, 20 and 40 seconds, then gives up, and only the GM's Pictures
   view says why. The GM can switch it off, ask again for the newest turn, and show, hide or

@@ -1195,8 +1195,9 @@ class Studio:
             auto.want(key)
         if now < auto.due:
             return False
-        if auto is self.turn and self.table.is_checking():
-            self._next_request = now + 1  # the story may still change a little
+        if self.table.is_checking():
+            # The story may still change a little, and a picture may take the checker's machine.
+            self._next_request = now + 1
             return True
         try:
             self._draw(thing, model=auto.model, size=auto.size, source="auto")

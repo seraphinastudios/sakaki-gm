@@ -177,7 +177,8 @@ _SMALL_CHANGE = frozenset("gold silver coin money purse".split())
 _WEAPONS = frozenset({"weapon", "sword", "blade", "armor", "armour"}) | {
     prompts._words(entry["name"].split(",")[0])[-1].removesuffix("s")
     for entry in DEFAULT_5E_EQUIPMENT if "weapon" in entry["properties"]}
-_PAYS = re.compile(r"\b(?:pay|buy|purchase|spend|rent|hire|order)s?\b|\bfor\b", re.IGNORECASE)
+_PAYS = re.compile(r"\b(?:pay|buy|purchase|spend|rent|hire|order)s?\b", re.IGNORECASE)
+_FOR = re.compile(r"\bfor\b", re.IGNORECASE)
 _REQUEST = re.compile(r"\?|\bplease\b|\b(?:give|hand|pass|lend|throw|show|tell|bring) (?:me|us)\b", re.IGNORECASE)
 
 
@@ -248,12 +249,16 @@ def _kind(part: dict, scene: Scene, actor: Person, mine: set[str], action: str, 
                 magic & set(prompts._words(str(part.get("thing"))))) and not part.get("gets"):
             return NOT_THEIRS
     gets = set(prompts._words(str(part.get("gets") or ""))) - {"no", "none", "nothing"}
-    # Whoever pays for a loaf may say so. Whether they get it is told later. The action is asked, since
-    # "I put two coins on the table and pay for the soup" is two parts.
-    buys = _PAYS.search(action) and set(prompts._words(part.get("thing"))[-1:]) & (prompts._MONEY | {"purse"}) and not (
+    # Whoever pays for a loaf may say so. Whether they get it is told later. "I put two coins on the
+    # table and pay for the soup" is two parts, but "I look for Odile. I conjure gold." pays nothing.
+    buys = (_PAYS.search(action) or _FOR.search(text)) and set(prompts._words(part.get("thing"))[-1:]) & (prompts._MONEY | {"purse"}) and not (
         _single(" ".join(gets)) & (_WORTH | _WEAPONS | {"scroll"}) or gets & prompts._POTION_WORDS)
-    if part.get("thing") and part.get("from") == "nowhere" and sort not in SORTS[:2] and not buys:
-        return NOT_THEIRS
+    if part.get("thing") and part.get("from") == "nowhere" and sort not in SORTS[:2]:
+        # Some judges say so of small change that is not on the sheet. It buys nothing dear.
+        dear = _single(action) & (_WORTH - _SMALL_CHANGE | _WEAPONS | {"scroll"}) or (
+            set(prompts._words(action)) & prompts._POTION_WORDS)
+        if not buys or dear:
+            return NOT_THEIRS
     # A few coins may be spent without a word on the sheet.
     worth = _WORTH & (_single(part.get("thing")) - _SMALL_CHANGE | _single(part.get("gets")))
     if worth and part.get("from") in ("carries", "story") and not _SEEKS.search(text):

@@ -1354,6 +1354,15 @@ def test_through_the_real_server(tmp_path, gateway):
         raise AssertionError("The drawing thread outlives its table")
 
 
+def test_a_place_waits_for_the_checker_too(play):
+    play.table.checking = True
+    play.step(200)
+    assert play.gateway.asked == []
+    play.table.checking = False
+    play.step(200)
+    assert len(play.gateway.asked) == 1
+
+
 def test_a_turn_is_drawn_when_nothing_of_it_can_change_any_more(play, turns):
     turns.take("Odile gives Tess a golden key.")
     play.table.checking = True
