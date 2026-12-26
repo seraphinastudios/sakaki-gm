@@ -234,15 +234,15 @@ def _price(words: str, name: str) -> str:
 def _deeds(listed: q.Sheet, reading: list[dict], known: dict[str, str | None]) -> list[dict]:
     """What is done in each part, with lines of the list in place of the words."""
     actor, found = listed.actor, []
-    held, took = {line.ref for line in listed.lines if line.kind == "mine"}, {}
+    held = {line.ref for line in listed.lines if line.kind == "mine"}
 
     def meant(one: dict, key: str) -> q.Line | str | None:
         lines, phrase = choices(listed, one["does"], key), one[key]
         name = (bound(lines, phrase) or known.get(phrase)) if phrase and lines else None
         return lines.get(name) or (name if name in ((BODY, UNARMED) if key == "using" else (THING, ABSENT)) else None)
 
-    def add(one: dict, do: str, it=None, to=None, tool=None, number: str = "", words: str = "", bought: bool = False) -> None:
-        found.append({"at": one["at"], "do": do, "it": it, "to": to, "tool": tool, "number": number, "words": words, "bought": bought})
+    def add(one: dict, do: str, it=None, to=None, tool=None, number: str = "", words: str = "", **marks) -> None:
+        found.append({"at": one["at"], "do": do, "it": it, "to": to, "tool": tool, "number": number, "words": words, "marks": marks})
 
     def holds(person: q.Line, thing: q.Line) -> bool:
         return thing.kind == "theirs" and thing.group == f"{person.name} holds"
@@ -250,8 +250,7 @@ def _deeds(listed: q.Sheet, reading: list[dict], known: dict[str, str | None]) -
     for one in reading:
         does, it, to, tool = one["does"], meant(one, "it"), meant(one, "to"), meant(one, "using")
         do = _DOES[does][1]
-        # "His coins" are all of them, and "I give them to Bram" is as many as were just taken.
-        number = one["number"] or do == "give" and isinstance(it, q.Line) and took.get(it.ref) or "all"
+        number = one["number"] or "all"  # "his coins" are all of them
         if it == ABSENT:
             raise TurnRefused(NOBODY)
         if it == THING:  # a match, a stool, a wall
@@ -267,14 +266,13 @@ def _deeds(listed: q.Sheet, reading: list[dict], known: dict[str, str | None]) -
         elif does == "hands over" and it and to and holds(to, it) and it.ref not in held:
             continue  # they have it
         elif does == "hands over" and it and to and it.ref not in held:  # "I hand Bram the lantern from the counter"
-            add(one, "take", it, number=number)
+            add(one, "take", it, number=number, handed=True)
             held.add(it.ref)
         # Who readies what another holds takes it, and who puts away what they never held does so too.
         elif it and (does == "readies" and it.kind == "theirs" or do == "give" and it.ref not in held):
             do, to = "take", None
         if do == "take" and it:
             held.add(it.ref)
-            took[it.ref] = number
         if does == "more":
             continue
         if do in ("look", "claim", "try"):
@@ -288,6 +286,8 @@ def _deeds(listed: q.Sheet, reading: list[dict], known: dict[str, str | None]) -
             if one["using"] and not tool:
                 raise TurnRefused(f"{actor.name} has no {_LEAD.sub('', one['using'])}.")
             add(one, "take", it, number=number, words=words, bought=True)
+            if it:
+                held.add(it.ref)
             if tool:
                 add(one, "give", tool, to, number=_price(one["using"], tool.name))
         elif do in ("go", "go alone"):
@@ -317,8 +317,11 @@ def _deeds(listed: q.Sheet, reading: list[dict], known: dict[str, str | None]) -
 def _several(found: list[dict]) -> list[dict]:
     """Without what is said twice, and without looks beside a deed."""
     # "I take his money, all 20 coins" is one deed.
-    found = [one for n, one in enumerate(found) if not (one["do"] == "take" and one["it"] and one["number"] == "all" and any(
+    found = [one for n, one in enumerate(found) if not (one["do"] == "take" and one["it"] and one["number"] == "all" and not one["marks"].get("handed") and any(
         other["do"] == "take" and other["it"] is one["it"] for m, other in enumerate(found) if m != n and (other["number"] != "all" or m < n)))]
+    # "I give Odile coins. Five of them, for the room."
+    found = [one for n, one in enumerate(found) if not (one["do"] == "give" and one["it"] and one["number"] == "all" and any(
+        other["do"] == "give" and (other["it"], other["to"]) == (one["it"], one["to"]) and other["number"] != "all" for other in found[n + 1:]))]
     if any(one["to"] for one in found if one["do"] in ("go", "go alone")):  # "we get out of here and go to the docks"
         found = [one for one in found if one["do"] not in ("go", "go alone") or one["to"]]
     return [one for one in found if one["do"] != "look"] or found[:1]
@@ -345,7 +348,7 @@ def _move(listed: q.Sheet, one: dict) -> dict:
     """One deed as a move. What needs a line of the list and has none is ``missing``."""
     (kind, how), it, to, tool, words = _AS.get(one["do"], (one["do"], "")), one["it"], one["to"], one["tool"], one["words"]
     move = {"move": kind, "part": one["at"], "what": it and it.ref, "with": tool.ref if tool and tool.kind in _WHAT[:3] else None,
-            "to": to and to.ref, "how": how, "words": words, "bought": one["bought"]}
+            "to": to and to.ref, "how": how, "words": words, **one["marks"]}
     if any(line and line.kind == "away" for line in (it, to)):
         return {**move, "move": "away", "what": next(line.ref for line in (to, it) if line and line.kind == "away")}
     if kind in _COUNTED:
@@ -441,7 +444,7 @@ def told(reading: list[dict], action: str) -> str | None:
 
 def unsaid(judge, found: list[dict], reading: list[dict], parts: dict) -> bool:
     """"I give Odile coins", and nobody says how many. All of them go only when the player says so, but what was just taken is passed on."""
-    without, many = {one["at"] for one in reading if one["does"] in ("hands over", "puts down") and not one["number"]}, q.of_parts(parts, judge.now)
+    without, many = {one["at"] for one in reading if one["does"] in ("hands over", "puts down") and not one["number"]}, q.of_parts(parts, judge.actor, judge.now)
     for n, move in enumerate(found):
         held = judge.now.find(move["what"]) if move["move"] == "give" and move["part"] in without else None
         if held and held.amount > 1 and not any(one["move"] == "take" and one["what"] == move["what"] for one in found[:n]):
@@ -464,7 +467,7 @@ def check(judge, found: list[dict], parts: dict) -> list[dict]:
     seen, mine = judge.matter(q.seen(parts)), judge.matter(q.effects(found, actor, now))
     if "casts" in kinds:  # what a spell does is for the rules to say
         mine -= {("hurt", move["what"]) for move in found if move["move"] == "cast"}
-    ours, theirs = q.of_moves(found, actor, now), q.of_parts(parts, now)
+    ours, theirs = q.of_moves(found, actor, now), q.of_parts(parts, actor, now)
     only_first, only_second = q.compare(mine - q.passed_on(ours, actor), seen - q.passed_on(theirs, actor))
     same = all(ours.get(one, "?") in (many, "?") or many == "?" for one, many in theirs.items())
     talk = [move for move in found if move["move"] == "say"]

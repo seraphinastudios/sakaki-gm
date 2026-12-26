@@ -1086,9 +1086,10 @@ def test_coins_without_a_number_never_just_go(play):
         ask = t.refused(Judges([gives], sees), "Odile gets coins.")
         assert [label for label, _ in ask.options] == ["Tess gives all 20 Gold pieces to Odile"]
     twice = [("words", ""), ("gives", "Gold pieces", "Odile", "5")]
-    assert t.refused(Judges([gives, {**gives, "number": "5"}], twice), "Odile gets coins. Five of them.").options
-    t.do(Judges([gives], [("gives", "Gold pieces", "Odile", "3")], right="Tess gives 3 of the 20 Gold pieces to Odile"), "Odile gets three.")
-    assert t.has("Odile", "Gold pieces") == 3
+    t.do(Judges([gives, {**gives, "number": "5"}], twice), "Odile gets coins. Five of them.")
+    assert t.has("Odile", "Gold pieces") == 5
+    t.do(Judges([gives], [("gives", "Gold pieces", "Odile", "3")], right="Tess gives 3 of the 15 Gold pieces to Odile"), "Odile gets three.")
+    assert t.has("Odile", "Gold pieces") == 8
 
 
 def test_what_was_just_taken_is_passed_on(play):
@@ -1211,3 +1212,58 @@ def test_what_is_taken_and_given_back_is_back(play):
     t = play("inn, Odile has a rope")
     t.do(Judges([{"does": "takes", "it": "Rope"}, {"does": "hands over", "it": "Rope", "to": "Odile"}], None), "I take the rope. I give it back to Odile.")
     assert t.has("Odile", "Rope") == 1 and t.has("Tess", "Rope") == 0
+
+
+COINS, JAVELIN = "Gold coins", "Javelin"
+
+
+def hands(it, to="", number=""):
+    return {"does": "hands over", "it": it, "to": to, "number": number}
+
+
+def takes(it, number=""):
+    return {"does": "takes", "it": it, "number": number}
+
+
+@pytest.mark.parametrize("reads, sees, has", [
+    ([takes(COINS, "5"), hands(COINS, "Bram", "all")], [("takes", COINS, "", "5"), ("gives", COINS, "Bram", "all")], {"Bram": 5}),
+    ([takes(COINS, "5"), hands(COINS, "Bram", "all")], [("takes", COINS, "", "5"), ("gives", COINS, "Bram")], {"Bram": 5}),
+    ([takes(COINS, "10"), hands(COINS, "Bram", "half")], [("takes", COINS, "", "10"), ("gives", COINS, "Bram", "half")], {"Tess": 5, "Bram": 5}),
+    ([takes(COINS, "2"), takes(COINS, "3"), hands(COINS, "Bram")], [("takes", COINS, "", "2"), ("takes", COINS, "", "3"), ("gives", COINS, "Bram")], {"Bram": 5}),
+    ([takes(COINS, "5"), hands(COINS, "Bram", "2"), hands(COINS, "Odile")], None, {"Bram": 2, "Odile": 3})])
+def test_all_of_them_are_as_many_as_are_in_hand(play, reads, sees, has):
+    t = play("Snikket lies there")
+    t.do(Judges(reads, sees), "I take some of the gold coins. I share them. That is fair.")
+    assert {who: many for who in ("Tess", "Bram", "Odile") if (many := t.has(who, COINS))} == has
+
+
+@pytest.mark.parametrize("reads, has", [
+    ([{"does": "buys", "it": JAVELIN, "number": "2", "to": "Odile", "using": "1 Gold pieces"}, hands(JAVELIN, "Bram")], {"Bram": 2}),
+    ([hands(JAVELIN, "Bram", "2"), hands(JAVELIN, "Odile", "3")], {"Bram": 2, "Odile": 3}),
+    ([hands(JAVELIN, "Bram", "2"), hands(JAVELIN, "Odile")], {"Bram": 2, "Odile": 4})])
+def test_what_lies_there_is_bought_or_handed_on(play, reads, has):
+    t = play()
+    with t.db:
+        world.add(t.db, {"place": "The inn"}, JAVELIN, "", "plain", count=6)
+    t.do(Judges(reads, None), "Bram gets some of the javelins. The others get some, too.")
+    assert {who: many for who in ("Tess", "Bram", "Odile") if (many := t.has(who, JAVELIN))} == has
+
+
+def test_more_than_is_in_hand_is_refused_before_anything_is_done(play):
+    t = play("Snikket lies there")
+    assert "would not have that many" in str(t.refused(Judges([takes(COINS, "5"), hands(COINS, "Bram", "7")], None), "I take five gold coins. I give Bram seven."))
+    assert t.has("Tess", COINS) == 0
+
+
+def test_half_and_half_are_all(play):
+    t = play()
+    t.do(Judges([hands("Gold pieces", "Bram", "half"), hands("Gold pieces", "Odile", "half")],
+                [("gives", "Gold pieces", "Bram", "half"), ("gives", "Gold pieces", "Odile", "half")]), "I give Bram half of my gold. I give Odile the other half.")
+    assert (t.has("Bram", "Gold pieces"), t.has("Odile", "Gold pieces")) == (10, 10)
+
+
+def test_what_is_given_away_is_not_given_twice(play):
+    t = play()
+    gold = "Gold pieces"
+    t.refused(Judges([hands(gold, "Bram", "all"), takes(gold, "5"), hands(gold, "Odile", "1")], None), "I give Bram all my gold. I take five. I give Odile one.")
+    assert t.has("Tess", gold) == 20

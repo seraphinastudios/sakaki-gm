@@ -70,7 +70,7 @@ class Decider:
             raise not_here(self.scene.by_id(gone["what"]).known_as)
         if any(move["move"] == "missing" and move["for"] == "cast" for move in found):
             raise TurnRefused(_SENTENCES[UNKNOWN_SPELL].format(name=self.actor.name))
-        found = self.tidy(q.settle_counts(self.on_the_list(found), self.now))
+        found = self.tidy(q.settle_counts(self.on_the_list(found), self.actor, self.now))
         for move in found:
             other = self.scene.by_id(move["what"]) if move["move"] == "strike" and isinstance(move["what"], int) else None
             if other and not other.party and not move["finish"] and self.tally.down(other) and not self.tally.dead(other):
@@ -80,12 +80,18 @@ class Decider:
                 if q.effects([move], self.actor, self.now):
                     raise self.how_many(move)
                 move["count"] = 1
+        self.enough(found)
         found = reading.at_most(found)
         self.together(found)
         return found
 
     def how_many(self, move: dict) -> TurnRefused:
         return TurnRefused(f"How many of the {self.name(move['what'])}? Please say it with a number.")
+
+    def enough(self, found: list[dict]) -> None:
+        """Before anything is done, so that nothing is done by half."""
+        if short := next((move for move in found if move.get("short")), None):
+            raise TurnRefused(f"{self.actor.name} would not have that many of the {self.name(short['what'])} by then.")
 
     def parts_kept(self, parts: dict[int, tuple]) -> dict[int, tuple]:
         """What the second judge saw. "I keep five and give Bram the rest": what somebody gives to themselves is not in the rest."""
@@ -184,6 +190,7 @@ class Decider:
         """Try it with dice that count for nothing. All of it is taken back, also what everybody holds."""
         if way and all(move["move"] == "missing" for move in way):
             raise self.not_there(way[0]["words"])
+        self.enough(way)
         held = [(person, person.items) for person in self.scene.people]
         try:
             moves.play(self.db, self.scene, self.actor, [move for move in way if move["move"] != "missing"], random.Random(0))

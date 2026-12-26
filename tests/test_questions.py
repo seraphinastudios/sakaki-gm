@@ -32,7 +32,7 @@ class At:
     def picks(self, *said):
         """The reading, one entry for each part: what is done, and the words for it, to whom and with what."""
         empty = {"it": "", "to": "", "using": "", "number": "1", "by": self.actor.id}
-        return q.settle_counts(reading.as_moves(self.sheet, [{**empty, "at": n, "does": does, **words} for n, (does, words) in enumerate(said, 1)], {}), self.now)
+        return q.settle_counts(reading.as_moves(self.sheet, [{**empty, "at": n, "does": does, **words} for n, (does, words) in enumerate(said, 1)], {}), self.actor, self.now)
 
     def sees(self, *parts):
         """The second judge sees this, one entry for each part."""

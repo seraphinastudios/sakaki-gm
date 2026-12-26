@@ -150,15 +150,65 @@ def how_many(count: int | str | None, amount: int) -> int | str | None:
     return {"all": amount, "half": max(amount // 2, 1)}.get(count, count)
 
 
-def settle_counts(found: list[dict], now: world.List) -> list[dict]:
-    """"All" and "half" of what there is. A "?" stays only where there are several to take or give."""
+class _Hand:
+    """How many of one stack the actor can give in the course of an action."""
+
+    def __init__(self, move: dict | None, many: int):
+        # ``move`` is the take they have it from. What is handed on from the counter is taken as it is given.
+        self.move, self.many, self.handed = move, many, bool(move and move.get("handed"))
+        self.whole = self.left = many if self.handed or not move else move["count"]
+
+    def take(self, count: int) -> None:
+        """Two and then three are one take of five, but five said twice are five."""
+        if count == self.move["count"]:
+            return
+        given = self.whole - self.left
+        self.whole = min(count + (given if self.handed else self.whole), self.many)
+        self.left, self.handed, self.move["count"] = self.whole - given, False, self.whole
+
+    def give(self, count: int) -> bool:
+        if not 0 < count <= self.left:
+            return False
+        self.left -= count
+        if self.handed:
+            self.move["count"] = max(self.move["count"], self.whole - self.left)
+        return True
+
+
+def settle_counts(found: list[dict], actor: Person, now: world.List) -> list[dict]:
+    """"All" and "half" of what is in hand by then: after "I take five", "all of them" are five. A "?" stays
+    only where there are several to take or give. A give of more than is left is marked ``short``."""
+    kept, hands, given = [], {}, set()
     for move in found:
+        kind, what, count = move["move"], move.get("what"), move.get("count")
         if "count" in move:
-            held = now.find(move.get("what"))
+            held = now.find(what)
             many = held.amount if held else 1
-            count = how_many(move["count"], many)
-            move["count"] = 1 if count == "?" and (many == 1 or move["move"] not in ("take", "give")) else count
-    return found
+            hand, to = hands.get(what), (what, move.get("to"))
+            if kind == "give" and hand:
+                if not hand.left and not isinstance(count, int) and to in given:
+                    continue  # "I give them to Bram. All of them."
+                count = how_many(count, hand.whole if count == "half" else hand.left)
+            else:
+                count = how_many(count, many)
+            if count == "?" and (many == 1 or kind not in ("take", "give")):
+                count = 1
+            move["count"] = count
+            if held and isinstance(count, int) and kind == "take":
+                if hand and now.has(actor.id, what):  # some of their own, and no more than they still have
+                    hand.whole = hand.left = min(count, hand.left)
+                elif hand and hand.move:
+                    hand.take(count)
+                    continue
+                else:
+                    hands[what] = _Hand(move, many)
+            elif held and isinstance(count, int) and kind == "give":
+                # Too many of an own stack at once is for the rules to say.
+                if not hands.setdefault(what, _Hand(None, many)).give(count) and hand:
+                    move["short"] = True
+                given.add(to)
+        kept.append(move)
+    return kept
 
 
 # --- the second judge: what would be different? ------------------------------------------------------
@@ -272,8 +322,11 @@ def of_moves(found: list[dict], actor: Person, now: world.List) -> dict[tuple, i
     return amounts([(effect, move.get("count")) for move in found for effect in effects([move], actor, now)], now)
 
 
-def of_parts(parts: dict[int, tuple], now: world.List) -> dict[tuple, int | str]:
-    return amounts([(effect, many) for _kind, effect, many in parts.values()], now)
+def of_parts(parts: dict[int, tuple], actor: Person, now: world.List) -> dict[tuple, int | str]:
+    """The same for the second judge, whose "all" is what is in hand by then, too. What it says twice is said once."""
+    said = dict.fromkeys((effect, many) for _kind, effect, many in parts.values() if effect and effect[0] == "goes to")
+    found = [{"move": "take" if to == actor.id else "give", "what": thing, "to": to, "count": many} for (_does, thing, to), many in said]
+    return amounts([(("goes to", move["what"], move["to"]), move["count"]) for move in settle_counts(found, actor, now)], now)
 
 
 # --- code compares -------------------------------------------------------------------------
@@ -320,7 +373,7 @@ def compare(mine: set[tuple], other: set[tuple]) -> tuple[set, set]:
 
 def as_moves(changed: set[tuple], found: list[dict], actor: Person, now: world.List, parts: dict) -> list[dict]:
     """The moves that the second answer stands for, for a button. The tool is that of the reading, and a number too when it has none."""
-    many = of_moves(found, actor, now) | {effect: count for effect, count in of_parts(parts, now).items() if count != "?"}
+    many = of_moves(found, actor, now) | {effect: count for effect, count in of_parts(parts, actor, now).items() if count != "?"}
     tool = next((move["with"] for move in found if move.get("with")), None)
     order = ("goes to", "used up", "broken", "held", "free", "hurt", "leaves this place", "sleeps the night")
     made = []
@@ -341,7 +394,7 @@ def as_moves(changed: set[tuple], found: list[dict], actor: Person, now: world.L
             made.append({"move": "rest", "how": "night"})
         elif does == "leaves this place" and (way := next((way for kind, _effect, way in parts.values() if kind == "leaves" and way != "?"), None)):
             made.append({"move": "go", "to": way, "how": "", "words": ""})
-    return settle_counts(made, now)
+    return settle_counts(made, actor, now)
 
 
 def _weapon(actor: Person) -> str | None:
