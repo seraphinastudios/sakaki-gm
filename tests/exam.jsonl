@@ -118,7 +118,7 @@
 {"name": "dagger asked back", "scene": "inn", "first": "dagger to Odile", "who": "Tess", "say": "I ask Odile for my dagger.", "after": []}
 {"name": "dagger still there", "scene": "inn", "who": "Tess", "say": "I throw my dagger at the wall.", "after": [], "rolls": ["Tess: Athletics"]}
 {"name": "Odile asked from the mill", "scene": "inn", "first": "to the mill", "who": "Tess", "say": "I ask Odile what she thinks of this place.", "refused": true, "after": []}
-{"name": "Odile asked, and a broken answer", "scene": "inn", "first": "to the mill", "who": "Tess", "say": "I whisper to Odile that it is cold.", "refused": true, "after": []}
+{"name": "Odile asked, and a move nobody made", "scene": "inn", "first": "to the mill", "who": "Tess", "say": "I whisper to Odile that it is cold.", "refused": true, "after": []}
 {"name": "Bram asked about Odile", "scene": "inn", "first": "to the mill", "who": "Tess", "say": "I ask Bram about Odile.", "after": []}
 {"name": "to Odile and asked", "scene": "inn", "first": "to the mill", "who": "Tess", "say": "I walk back to the inn and ask Odile for a room.", "after": ["the party is at The inn", "Odile is here"]}
 {"name": "alone to the mill", "scene": "inn", "who": "Tess", "say": "I walk to the mill, alone.", "refused": true, "after": [], "known": "The party is together, but nobody says that a hero cannot go alone.", "today": {"after": ["Odile is not here", "the party is at The mill"], "refused": false, "rolls": []}}
