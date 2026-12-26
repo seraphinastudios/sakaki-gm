@@ -874,3 +874,28 @@ def test_only_places_are_exits(tmp_path):
     create_object_link(db, "route", "inn", "road")
     create_object_link(db, "route", "inn", "sack")
     assert store.load_scene(db).exits == ["The cellar", "The marsh", "The marsh road"]
+
+
+@pytest.mark.parametrize("here", [False, True])
+def test_the_note_is_asked_only_for_what_it_may_hold(tmp_path, here):
+    asked = []
+
+    class Noting(Script):
+        def ask_json(self, messages, schema, read, **options):
+            if "event" in schema["properties"]:
+                asked.append((messages[0]["content"], schema["properties"], options))
+            return super().ask_json(messages, schema, read, **options)
+
+    game, db, ids, _seen = table(tmp_path, Noting([verdict()], ["A cup falls."]))
+    store.set_present(db, ids.odile, visible=here)
+    game.take_turn(ids.tess, {ids.tess}, "I wave.")
+    [(rules, properties, options)] = asked
+    assert ("left" in properties) is here and ("left:" in rules) is here
+    assert options["attempts"] == 1 and options["deadline"] == engine.NOTES_SECONDS
+
+
+def test_a_note_without_end_is_cut_and_shows_it():
+    limit = prompts.notes_schema([])["properties"]["event"]["maxLength"]
+    event = prompts.read_notes({"event": ("Tess looks for the lamp. " * 20)[:limit]}, [])["event"]
+    assert event.endswith("…") and limit - 5 <= len(event) <= prompts.MOST_EVENT
+    assert prompts.read_notes({"event": "Odile gave Tess a key"}, [])["event"] == "Odile gave Tess a key"

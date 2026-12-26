@@ -30,6 +30,7 @@ JUDGE_SECONDS = 8
 AFAR_SECONDS = 4  # for the short question before all others
 AGAIN_SECONDS = 15
 THINK_SECONDS = 20
+NOTES_SECONDS = 10  # the players wait for this, and a turn does without
 # How long a told story waits for its check before it is saved, and the check in all.
 CHECK_SECONDS, LATE_SECONDS = 10, 60
 # The role of somebody whose arrival is being told. It counts for nothing.
@@ -685,9 +686,10 @@ class TurnEngine:
             return {"event": known or "", "left": []}
         try:
             notes = self.teller.ask_json(
-                prompts.notes_messages(story, prompts.how_it_ends(scene, actor, outcome)),
+                prompts.notes_messages(story, prompts.how_it_ends(scene, actor, outcome), names),
                 prompts.notes_schema(names),
-                lambda raw: prompts.read_notes(raw, names), max_tokens=200,
+                lambda raw: prompts.read_notes(raw, names), max_tokens=400,
+                attempts=1, deadline=NOTES_SECONDS,
             ).value
             # Small models let people go who only speak, so the story has to say it plainly.
             notes["left"] = [name for name in notes["left"] if prompts.goes_away(story, scene.by_name(name), scene)]
