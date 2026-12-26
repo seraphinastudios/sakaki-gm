@@ -9,13 +9,13 @@ from test_world_play import any_verdict, refresh, table
 
 from sakaki_gm import item_db
 from sakaki_gm.object_graph_db import create_object
-from sakaki_gm.table import gm_actions, prompts, rules, search, store, world
+from sakaki_gm.table import gm_actions, judge, prompts, rules, search, store, world
 
 HIDDEN = "zanzibar"  # stands in every text that only the Game Master knows
 
 
 def index(db):
-    return sorted(map(tuple, db.execute("SELECT key, secret, title, body FROM table_search")))
+    return sorted(map(tuple, db.execute("SELECT key, secret, title, body, told FROM table_search")))
 
 
 def rebuilt(db):
@@ -123,23 +123,22 @@ def test_no_secret_comes_out_for_the_players(secrets):
     scene = look_up(db, "Who is Zanzibar, and where are the bell, the lantern, the key, the cave, the chest and the murderer?")
     assert search.find(db, HIDDEN, whom=search.GM) and not search.find(db, HIDDEN, whom=search.PLAYERS)
     assert HIDDEN not in json.dumps([scene.looked_up["players"]]).casefold()
-    assert not db.execute("SELECT 1 FROM table_search WHERE secret=0 AND (title || body) LIKE ?", (f"%{HIDDEN}%",)).fetchone()
+    assert not db.execute("SELECT 1 FROM table_search WHERE secret=0 AND (title || body || told) LIKE ?", (f"%{HIDDEN}%",)).fetchone()
     actor = scene.by_id(ids.tess)
     outcome = rules.resolve(scene, actor, prompts.no_verdict(""), random.Random(1))
     assert HIDDEN not in str(prompts.story_messages(scene, actor, "I wait.", outcome, [], scene.place)).casefold()
 
 
-def test_a_new_name_stays_secret_until_the_players_see_that_person_again(tmp_path):
+def test_what_is_written_for_the_next_meeting_stays_secret(tmp_path):
     db, _path, ids = campaign(tmp_path)
-    store.set_present(db, ids.odile)
+    tell(db, ("GM", "Odile pours the wine."))
     store.set_absent(db, ids.odile)
     with db:
         db.execute("UPDATE characters SET name='Duchess Vell' WHERE id=?", (ids.odile,))
-    look_up(db, "x")
-    assert not search.find(db, "duchess", whom=search.PLAYERS) and search.find(db, "Odile", whom=search.PLAYERS)
-    store.set_present(db, ids.odile)
-    look_up(db, "x")
-    assert search.find(db, "duchess", whom=search.PLAYERS)
+    store.set_public_text(db, "character", ids.odile, "Duchess Vell, the ruler of the marsh.")
+    scene = look_up(db, "Where is Odile, or the duchess of the marsh?")
+    assert scene.hits["players"] == [("event", "1")] and "Vell" not in json.dumps(scene.looked_up["players"])
+    assert search.find(db, "duchess", whom=search.GM)
 
 
 @pytest.mark.parametrize("whom", [None, "", "everybody"])
@@ -161,6 +160,52 @@ def test_an_old_event_comes_back_and_the_list_puts_it_right(tmp_path):
     assert "LOOKED UP" in str(prompts.referee_messages(scene, scene.by_id(ids.tess), {"Tess"}, "Who was that merchant?"))
     # What still stands in the story so far is not said twice.
     assert all(re.search(r"day \d\b", e["told"]) for e in look_up(db, "rain").looked_up["players"]["earlier"])
+
+
+def test_the_part_that_answers_is_shown_and_counts_as_known(tmp_path):
+    db, _path, ids = campaign(tmp_path)
+    long = "The rain drums on the roof while carts roll by. " * 12
+    tell(db, ("GM", f"{long}At last the merchant gives his name: Corvin."),
+         *[("GM", f"Day {n} goes by.") for n in range(store.STORY_LINES)])
+    scene = look_up(db, "What was the merchant's name?")
+    assert "Corvin" in prompts._looked_up(scene, "players")
+    tess = scene.by_id(ids.tess)
+    outcome = rules.resolve(scene, tess, prompts.no_verdict(""), random.Random(1))
+    assert any("Corvin" in line for line in judge.check_facts(scene, tess, "I wait.", outcome, [], []))
+
+
+def test_an_old_story_is_not_told_again(tmp_path):
+    game, db, ids, _rng = table(tmp_path, 1)
+    old = "A pale rider crosses the ford at midnight and drops a glove of white leather into the reeds."
+    tell(db, ("GM", old), *[("GM", f"Day {n} goes by.") for n in range(store.STORY_LINES)])
+    game._verdict = lambda *_args: prompts.no_verdict("")
+    real, asked = game.teller.tell, []
+
+    def telling(messages, on_text=lambda _text: None, *args, **options):
+        asked.append(str(messages))
+        return real(messages, on_text, *args, **options) if len(asked) > 1 else type(
+            real(messages, on_text, *args, **options))(old, "fake", "here")
+
+    game.teller.tell = telling
+    turn = game.take_turn(ids.tess, {ids.tess}, "I think of the pale rider.")
+    assert old not in turn.story and "pale rider crosses" in asked[0] and "pale rider crosses" not in asked[1]
+
+
+def test_names_are_found_in_any_letters(tmp_path):
+    db, _path, _ids = campaign(tmp_path)
+    tell(db, ("GM", "Bo wohnt in der Straße."), ("GM", "李白 waves."), ("GM", "Zoë sings."))
+    look_up(db, "x")
+    for text, line in (("Straße", "1"), ("Where is Bo?", "1"), ("李白", "2"), ("zoe", "3")):
+        assert search.find(db, text, whom=search.PLAYERS) == [("event", line)]
+
+
+def test_a_thing_that_is_nowhere_says_no_place(tmp_path):
+    db, _path, _ids = campaign(tmp_path)
+    with db:
+        kind = item_db.create_item(db, "Lamp", commit=False)
+        world._link(db, world.place_id(db, "", make=True), item_db.create_item_instance(db, kind), 1)
+    assert look_up(db, "the lamp").looked_up["gm"]["records"] == [{"thing": "Lamp", "amount": 1}]
+    assert not search.find(db, "inventory", whom=search.GM)
 
 
 def test_the_referee_hears_who_holds_a_thing_now(tmp_path):

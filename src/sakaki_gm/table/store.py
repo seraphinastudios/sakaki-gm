@@ -10,6 +10,7 @@ import hashlib
 import json
 import re
 import sqlite3
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -135,7 +136,7 @@ def ensure_tables(db) -> None:
     from sakaki_gm.table import search  # it needs this file
 
     search.ensure(db)
-    with db:
+    with suppress(sqlite3.OperationalError), db:  # busy: every question does this again
         search.refresh(db)
 
 

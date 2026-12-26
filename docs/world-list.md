@@ -367,8 +367,11 @@ Each row says who may see it, and that is part of the query itself. The function
 What is in view and in the heroes' hands is before everybody's eyes anyway. The search adds what is not here, and it puts the quests, handouts and notes that fit
 first, because only the first ones have room. Today's referee gets it as the Game Master knows it, since it knows all secrets already; the storyteller gets what everybody knows.
 
-What counts as known to everybody is meant strictly. A person counts once the players have met them, under the name they heard then. A place counts once the party was there. A thing
-counts while the party has it: what the Game Master put at a place may be a treasure that nobody has found.
+What counts as known to everybody is meant strictly: the stories and actions that everybody read, the facts that came out, and quests and handouts with a public text.
+Of people, places and things that are not here, players find what the stories told. The public text of somebody who is away may be written for the next meeting already.
+A past event comes with the part of its story that the words are about. The check of the new story knows it too, and an old story told again word for word is noticed.
+
+Limits: Chinese and Japanese names are found only as they stand between two signs or spaces, not as a part of a longer run.
 
 ### After every turn
 
@@ -379,7 +382,7 @@ the two are saved together or not at all. There is one way in for everybody, and
 |---|---|
 | a turn is saved, told again or corrected late | `refresh` in the same transaction |
 | undo | the index lies in the file that comes back |
-| the Game Master edits, or the desk writes to the file | the search notices that the file has changed and refreshes before it answers |
+| the Game Master edits, or the desk writes to the file | `refresh` runs before every answer |
 | a new campaign, or another one is opened | `refresh` when it is opened |
 | an old campaign | built after it was carried over |
 

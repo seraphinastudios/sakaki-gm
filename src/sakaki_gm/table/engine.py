@@ -508,12 +508,13 @@ class TurnEngine:
             told = tell(scene)
         except NoAnswer as exc:
             raise StoryWaiting(str(exc)) from exc
-        earlier = [line["message"] for line in scene.lines if line["speaker"] == "GM"]
+        earlier = [line["message"] for line in scene.lines if line["speaker"] == "GM"] + [
+            event["told"] for event in scene.looked_up.get("players", {}).get("earlier", ())]
         if copied := prompts.repeated(told.value, earlier):
             # Small models sometimes tell an old story again. Without it in sight they can't.
             self.emit("withdrawn", None)
             try:
-                told = tell(replace(scene, lines=[
+                told = tell(replace(scene, looked_up={}, lines=[
                     {**line, "message": "(something else)"} if line["message"] in copied else line for line in scene.lines]))
             except NoAnswer:
                 self.emit("story", told.value)

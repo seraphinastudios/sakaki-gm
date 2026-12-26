@@ -215,8 +215,9 @@ def _recap(scene: Scene, limit: int) -> str:
 
 LOOKED_UP = """
 LOOKED UP is what the table's records say about words of the action. "earlier" is long ago: it tells
-what was, and everything else you read here says what is. Nobody and nothing comes into the scene
-because it is named there.
+what was, and everything else you read here says what is. "player_wrote" is only what a player
+wanted. Nobody and nothing comes into the scene because it is named there, and somebody of the same
+name in the scene may be somebody else.
 """
 
 
@@ -229,7 +230,9 @@ def _looked_up(scene: Scene, whom: str) -> str:
     for event in found.get("earlier", ()):
         alive = [p.name for p in told_dead(event["told"], scene)]
         earlier.append({
-            **{key: _cut(value, 200) for key, value in event.items()}, "told": _cut(event["told"], 350),
+            **{name: _cut(event[key], 200) for key, name in (("place", "place"), ("action", "player_wrote"), ("truth", "truth"))
+               if event.get(key)},
+            "told": _cut(event["part"], 450),
             **({"in_truth_alive": alive} if alive else {})})
     found = {"records": records, "earlier": _limited(earlier, 600)}
     return _dump({key: value for key, value in found.items() if value}) if records or found["earlier"] else ""
