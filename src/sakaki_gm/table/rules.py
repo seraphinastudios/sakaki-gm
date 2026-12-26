@@ -979,6 +979,13 @@ def resolve(scene: Scene, actor: Person, verdict: dict, rng: random.Random, then
         outcome["item"] |= {key: item[key] for key in ("amount", "had", "keeps") if key in item}
         outcome["item"]["holder"] = scene.by_name(item["who"]).id
         outcome["item"]["to_id"] = scene.by_name(item["to"]).id if item["to"] else None
+    return conclude(run, actor, verdict, earned, then)
+
+
+def conclude(run: Run, actor: Person, verdict: dict, earned=lambda _item: True, then=None) -> dict:
+    """What follows once the player's action is rolled: who comes along and who waits there, who
+    strikes back, the fight, and time."""
+    scene, outcome = run.scene, run.outcome
     _take_along(run, verdict.get("along"))
     if verdict["move"] is not None and earned(verdict["move"]):
         if run.tally.has(actor, "grappled", "restrained"):

@@ -18,7 +18,7 @@ from dataclasses import dataclass, replace
 
 from sakaki_gm.character_db import delete_character, update_character
 from sakaki_gm.gm import _write_events
-from sakaki_gm.table import combat, companions, judge, plans, prompts, rules, search, spells, store, world
+from sakaki_gm.table import combat, companions, judge, moves, plans, prompts, rules, search, spells, store, world
 from sakaki_gm.table.rules import TurnRefused
 from sakaki_gm.table.teller import Answer, NoAnswer, Question, Teller, _clean
 
@@ -89,11 +89,15 @@ def _still_there(now: world.List, people: list, item: dict) -> bool:
 def turn_changes(now: world.List, people: list, outcome: dict, tally: rules.Tally, left=()) -> list[dict]:
     """What a settled turn changes on the list, in order, written down before anything is changed."""
     changes, by_id, place = [], {p.id: p for p in people}, now.place
+    left = {*left, *outcome.get("leaves", ())}
     change = outcome.get("party_change") or {}
     joins = change.get("id") if change.get("change") == "joins" else None
     for person_id, person in by_id.items():
         if (person_id in tally.touched or person_id == joins) and tally.hp[person_id] != person.hp:
             changes.append({"do": "hp", "who": person_id, "hp": tally.hp[person_id], "most": tally.hp_max(person)})
+    # What the moves did, in their order. The others act after that.
+    if deeds := outcome.get("deeds"):
+        changes, now = changes + deeds, world.expected(now, deeds)
     changes += [{"do": "spend", "who": who, "thing": thing, "amount": 1} for who, thing in tally.used
                 if now.has(who, thing)]
     if (item := outcome.get("item")) and _still_there(now, people, item):
@@ -225,9 +229,9 @@ class TurnEngine:
                 if scene.fight or _strikes(verdict, scene):
                     # Enemies have turns of their own in a fight.
                     verdict["reaction"] = None
-                outcome = rules.resolve(
-                    scene, actor, verdict, self.rng, combat.carry_on,
-                    companions.plan(scene, self.teller))
+                rest = self.rng, combat.carry_on, companions.plan(scene, self.teller)
+                outcome = (moves.play(self.db, scene, actor, verdict["moves"], *rest) if verdict.get("moves")
+                           else rules.resolve(scene, actor, verdict, *rest))
             turn_id = self._store_pending(actor_id, action, verdict, outcome)
             return self._finish(turn_id)
 
@@ -507,6 +511,8 @@ class TurnEngine:
             now = world.look(self.db, scene.people)
             if outcome.get("item") and not _still_there(now, scene.people, outcome["item"]):
                 outcome["item"] = None
+            if outcome.get("deeds"):
+                outcome["deeds"] = moves.still(self.db, outcome["deeds"])
             outcome["changes"] = turn_changes(now, scene.people, outcome, tally)
         place = scene.place
         if outcome["move_to"]:
@@ -771,9 +777,9 @@ class TurnEngine:
                 companions.settle(db, outcome["party_change"])
             elif change["do"] == "go":
                 store.travel(db, change["place"], change["along"])
-            else:
-                world.change(db, change)
-        for person_id in left:
+            elif world.change(db, change) != change.get("is") and "by" in change:
+                raise Outdated("The Game Master changed something that this story tells of.")
+        for person_id in dict.fromkeys([*left, *outcome.get("leaves", ())]):
             store.go_away(db, person_id)
         world.check(before, world.look(db, store.load_scene(db).people), changes)
 
