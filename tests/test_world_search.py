@@ -206,7 +206,7 @@ def test_small_words_are_no_names(tmp_path):
     look_up(db, "x")
     for text in ("We take it.", "Is it here?", "In we go!", "à"):
         assert not search.find(db, text, whom=search.PLAYERS)
-    assert look_up(db, "We take it.").hits["gm"][0][0] == "thing"
+    assert look_up(db, "We take it.").hits["gm"] == search.find(db, "Something rings: the silver bell!", whom=search.GM) != []
 
 
 def test_an_index_of_another_version_is_made_anew(tmp_path):
@@ -214,7 +214,7 @@ def test_an_index_of_another_version_is_made_anew(tmp_path):
     db.execute("DROP TABLE table_search")
     db.execute("CREATE VIRTUAL TABLE table_search USING fts5(title, body, key UNINDEXED, secret UNINDEXED)")
     store.ensure_tables(db)
-    assert search.find(db, "bell", whom=search.GM)
+    assert search.find(db, "Odile", whom=search.GM)
 
 
 def test_a_thing_that_is_nowhere_says_no_place(tmp_path):
