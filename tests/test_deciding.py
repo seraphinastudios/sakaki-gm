@@ -1039,6 +1039,13 @@ def test_a_potion_after_a_bowl_is_told_to_be_missing(play, sees):
     assert "There is no healing potion in sight" in judges.story
 
 
+def test_a_potion_in_the_same_part_as_a_bowl_is_told_to_be_missing(play):
+    t = play()
+    judges = Judges([{"do": "take", "it": "Soup bowl"}, {"do": "use", "words": "healing potion"}], [("takes", "Soup bowl")])
+    t.do(judges, "I take the soup bowl and drink my healing potion.")
+    assert "There is no healing potion in sight" in judges.story
+
+
 def test_a_weapon_in_the_wrong_field_is_still_used(play):
     t = play("fight")
     turn = t.do(Judges([{"do": "strike", "it": "Snikket", "words": "dagger"}], [("hits", "Snikket")]), "I attack Snikket with my dagger.")
@@ -1052,7 +1059,8 @@ def test_the_second_asking_may_find_a_plain_thing(play):
     assert t.has("Tess", "wooden spoon") == 1
 
 
-@pytest.mark.parametrize("say", ["I give Bram my gold pieces, every single one.", "I give Bram my gold pieces, down to the last one."])
+@pytest.mark.parametrize("say", ["I give Bram my gold pieces, every single one.", "I give Bram my gold pieces, down to the last one.",
+                                 "I give Bram every single one of my gold pieces."])
 def test_every_single_one_is_not_one(play, say):
     t = play()
     ask = t.refused(Judges([{"do": "give", "it": "Gold pieces", "to": "Bram", "number": "all"}], [("gives", "Gold pieces", "Bram", "1")]), say)
@@ -1090,5 +1098,5 @@ def test_talk_that_is_settled_is_not_asked_again(play):
 
 def test_nobody_gets_two_daggers_from_nowhere(play):
     t = play()
-    for thing in ("two daggers", "healing potions"):
+    for thing in ("two daggers", "healing potions", "hunting bow", "axe"):
         assert "in sight" in str(t.refused(Judges([{"do": "take", "words": thing}], [("takes", "")], here={"kind": "plain", "surely": True}), f"I take {thing}."))

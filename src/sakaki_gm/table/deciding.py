@@ -27,8 +27,8 @@ _EARNED = {"comes along": "Persuasion", "gives up": "Intimidation"}
 
 
 # Of these no player's word makes one, whatever a model thinks of it.
-_NEVER_PLAIN = {"potion", "elixir", "draught", "trank", "heiltrank", "elixier"} | judge._WEAPONS - {"net"}
 _WEAPONS = judge._WEAPONS | {"bow", "axe", "knife"}
+_NEVER_PLAIN = {"potion", "elixir", "draught", "trank", "heiltrank", "elixier"} | _WEAPONS - {"net", "knife"}
 _IT = {"it", "them", "this", "that", "these", "those", "both", "everything", "all"}
 
 
@@ -230,7 +230,7 @@ class Decider:
     def numbered(self, found: list[dict], ours: dict, theirs: dict) -> None:
         """One judge says how many, and the other only copies how many there are: the number that the player wrote counts."""
         said = {q._count(word) for word in prompts._words(self.action)} - {1}
-        if said & {"all", "half"}:
+        if set(prompts._words(self.action)) & {"all", "half", "every", "each", "last"}:
             return
         for effect, many in theirs.items():
             count, held = ours.get(effect), self.now.find(effect[1])
@@ -370,7 +370,7 @@ class Decider:
                 or move["move"] == "missing" and len(found) > 1 and (
                     kind in ("words", "looks", "plan", "other") or self.scene.fight and any(one["move"] == "strike" for one in found))
                 # "... and tuck it into my belt" is no thing to use: judge B sees the same thing taken.
-                or move["move"] == "missing" and move["for"] == "use" and kept and (
+                or move["move"] == "missing" and move["for"] == "use" and kept and move["part"] != kept[-1]["part"] and (
                     (effect := parts.get(move["part"], ("", ()))[1]) and effect == parts.get(kept[-1]["part"], ("", ()))[1])
                 # In a fight there is time for one thing, and the blow is what counts.
                 or (move["move"] == "try" or move["move"] == "say" and kind != "words") and deeds and self.scene.fight
