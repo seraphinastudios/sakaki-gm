@@ -777,7 +777,7 @@ class TurnEngine:
                 companions.settle(db, outcome["party_change"])
             elif change["do"] == "go":
                 store.travel(db, change["place"], change["along"])
-            elif not world.change(db, change) and "by" in change:
+            elif world.change(db, change) != change.get("is") and "by" in change:
                 raise Outdated("The Game Master changed something that this story tells of.")
         for person_id in dict.fromkeys([*left, *outcome.get("leaves", ())]):
             store.go_away(db, person_id)

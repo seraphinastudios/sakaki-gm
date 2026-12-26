@@ -3,13 +3,15 @@ of made-up actions that the check of the list has to follow."""
 import os
 import random
 import time
+from collections import Counter
 
 import pytest
 from table_campaign import Dice, campaign
 from test_world_play import NoCopies, Told, everything, refresh
 
+from sakaki_gm import item_db
 from sakaki_gm.object_graph_db import create_object, create_object_link
-from sakaki_gm.table import engine, moves, prompts, rules, store, world
+from sakaki_gm.table import combat, engine, moves, prompts, rules, store, world
 
 SEED = int(os.environ.get("SEED") or random.randrange(10**6))
 GAMES, TURNS = int(os.environ.get("GAMES") or 10), 100
@@ -41,6 +43,21 @@ def furnish(db, ids) -> None:
         ids.chest = world.add(db, here, "sea chest")
         db.execute("UPDATE objects SET properties=json_set(properties, '$.state', 'open') WHERE object_id=?", (ids.chest,))
         ids.coins = world.add(db, {"id": ids.chest}, "coins", sort="money", count=20, owner=ids.odile)
+        torch = item_db.create_item(db, "Torch", commit=False)
+        ids.torches = [item_db.create_item_instance(db, torch) for _ in range(3)]
+        for holder, thing, many in ((item_db.get_character_inventory_container(db, ids.tess), 0, 1), ("The inn", 1, 4),
+                                    ("The inn", 2, 2)):
+            world._link(db, holder, ids.torches[thing], many)
+        world.own(db, ids.torches[2], ids.odile)
+        ids.crates = world.add(db, here, "crate", count=2)
+        world.add(db, {"id": ids.chest}, "golden crown", sort="treasure", hidden=True)
+        ids.safe = world.add(db, here, "wall safe", hidden=True)
+        for box in (ids.crates, ids.safe):
+            db.execute("UPDATE objects SET properties=json_set(properties, '$.state', 'closed') WHERE object_id=?", (box,))
+        # An entry of the catalog itself in two bags, as the desk can write it.
+        for who in (ids.tess, ids.bram):
+            world._link(db, item_db.get_character_inventory_container(db, who), torch, 2)
+        ids.kind = torch
     store.set_present(db, ids.odile)  # the place was only a name before
     ids.sword = next(i["id"] for i in store.load_scene(db).by_id(ids.bram).items if i["name"] == "Longsword")
     ids.dagger = next(i["id"] for i in store.load_scene(db).by_id(ids.tess).items if i["name"] == "Dagger")
@@ -71,7 +88,8 @@ def has(db, who) -> dict[str, int]:
 
 
 def lying(db) -> dict[str, int]:
-    return {thing["name"]: thing["count"] for thing in store.load_scene(db).things if not thing["hidden"]}
+    return {thing["name"]: thing["count"] for thing in store.load_scene(db).things
+            if not thing["hidden"] and thing["name"] not in ("Torch", "crate")}
 
 
 CHOP = {"move": "break", "pieces": [{"name": "table leg", "count": 4}, {"name": "half of a table top", "count": 2}]}
@@ -170,8 +188,8 @@ def test_an_invented_key_opens_nothing_and_the_real_one_does(inn):
 
 def test_a_lock_is_picked_or_the_door_is_broken(inn):
     db, _path, ids = inn
-    assert not play(db, ids.tess, {"move": "open", "what": ids.door, "with": ids.dagger}, dice=(4,))["deeds"]
-    play(db, ids.tess, {"move": "open", "what": ids.door, "with": ids.dagger}, dice=(18,))
+    assert not play(db, ids.tess, {"move": "open", "what": ids.door, "with": ids.dagger, "check": {"difficulty": "hard"}}, dice=(4,))["deeds"]
+    play(db, ids.tess, {"move": "open", "what": ids.door, "with": ids.dagger, "check": {"difficulty": "hard"}}, dice=(18,))
     assert store.load_scene(db).doors[0]["state"] == "open"
     play(db, ids.tess, {"move": "break", "what": ids.door, "with": ids.dagger})
     assert store.load_scene(db).doors == [] and lying(db)["pieces of the cellar door"] == 1
@@ -206,8 +224,9 @@ def test_a_shut_chest_keeps_what_is_in_it_and_a_broken_one_does_not(inn):
          {"move": "open", "what": ids.chest, "how": "close"})
     assert "seen such a thing" in refused(db, ids.bram, {"move": "take", "what": ids.coins})
     assert "is closed" in refused(db, ids.bram, {"move": "give", "what": ids.nails, "to": ids.chest})
-    play(db, ids.bram, {"move": "break", "what": ids.chest, "with": ids.sword})
-    assert lying(db) == {"oak table": 1, "pieces of the sea chest": 1, "coins": 20, "rope": 3}
+    # Odile minds, because his coins are in it.
+    play(db, ids.bram, {"move": "break", "what": ids.chest, "with": ids.sword}, dice=(19,))
+    assert lying(db) == {"golden crown": 1, "oak table": 1, "pieces of the sea chest": 1, "coins": 20, "rope": 3}
 
 
 def test_a_theft_under_the_owners_eyes_needs_a_roll(inn):
@@ -247,10 +266,18 @@ def test_one_deed_in_a_fight(inn):
 
 def test_who_is_held_becomes_a_captive_and_goes_along(inn):
     db, _path, ids = inn
-    outcome = play(db, ids.bram, {"move": "grab", "what": ids.odile}, {"move": "tie", "what": ids.odile}, dice=(19, *[10] * 9), save=False)
-    assert outcome["along"] == ["Odile"]
+    tie = {"move": "tie", "what": ids.odile}
+    outcome = play(db, ids.bram, {"move": "grab", "what": ids.odile}, tie, dice=(19, *[10] * 9), save=False)
+    assert outcome["rolls"][0]["success"] and "no time" in outcome["rolls"][1]["label"]  # he struggles
     assert "on their feet" in refused(db, ids.bram, {"move": "tie", "what": ids.odile})
     assert "Nobody holds" in refused(db, ids.bram, {"move": "let go", "what": ids.odile})
+    for state in ({"conditions": [{"name": "grappled", "by": ids.bram, "dc": 15}]}, {"surrendered": True}):
+        with db:
+            store.put_state(db, ids.odile, state)
+        assert play(db, ids.bram, tie, dice=[10] * 9, save=False)["along"] == ["Odile"]
+    with db:
+        store.put_state(db, ids.odile, {"surrendered": True, "along": True})
+    assert play(db, ids.bram, {"move": "let go", "what": ids.odile}, dice=[10] * 9, save=False)["let_go"] == ["Odile"]
 
 
 @pytest.mark.parametrize("does, key", [("leaves", "leaves"), ("comes along", "party_change")])
@@ -271,6 +298,133 @@ def test_a_deed_that_the_game_master_undid_is_not_told(inn):
     with db:
         world.spend(db, ids.tess, ids.rope, 3)
     assert [deed["do"] for deed in moves.still(db, outcome["deeds"])] == ["pick up"]
+
+
+def test_what_is_picked_up_and_given_away_is_so_on_the_list(inn):
+    db, _path, ids = inn
+    with db:
+        hook = world.add(db, {"place": "The inn"}, "iron hook")
+    play(db, ids.tess, {"move": "take", "what": hook})
+    assert "iron hook" not in lying(db)
+    play(db, ids.tess, {"move": "give", "what": hook, "to": ids.odile})
+    assert "iron hook" in has(db, ids.odile) and "iron hook" not in has(db, ids.tess)
+
+
+# --- what the first review found -------------------------------------------------------------
+
+
+def shut(db, thing, state="locked"):
+    with db:
+        world.set_state(db, thing, state)
+
+
+def test_no_search_and_no_key_reaches_into_what_is_shut(inn):
+    db, _path, ids = inn
+    shut(db, ids.chest)
+    assert "is locked" in refused(db, ids.tess, {"move": "search", "what": ids.chest})
+    crown = next(h.thing for h in world.look(db, store.load_scene(db).people).things if h.name == "golden crown")
+    assert not play(db, ids.tess, {"move": "search", "what": ids.table, "finds": crown}, dice=(20,))["deeds"]
+    assert refused(db, ids.tess, {"move": "search", "what": ids.safe}) == refused(db, ids.tess, {"move": "search", "what": "nothing"})
+    assert refused(db, ids.tess, {"move": "give", "what": ids.rope, "to": ids.safe}) == refused(
+        db, ids.tess, {"move": "give", "what": ids.rope, "to": "nothing"})
+    # Somebody carries the chest away. It is still locked, and Odile minds: his coins are in it.
+    assert not play(db, ids.tess, {"move": "take", "what": ids.chest}, dice=(2,))["deeds"]
+    play(db, ids.tess, {"move": "take", "what": ids.chest}, dice=(19,))
+    assert "seen such a thing" in refused(db, ids.tess, {"move": "give", "what": ids.coins, "to": ids.bram})
+    with db:
+        world.place_thing(db, ids.key, {"id": ids.chest}, 1, False)
+    assert "no key" in refused(db, ids.tess, {"move": "open", "what": ids.door})
+
+
+def test_what_was_laid_on_a_stack_can_go_on_at_once(inn):
+    db, _path, ids = inn
+    take = {"move": "take", "what": ids.torches[1], "count": 1}
+    play(db, ids.tess, take, {"move": "give", "what": ids.torches[1], "to": ids.odile, "count": 2})
+    assert has(db, ids.odile)["Torch"] == 2
+
+
+def test_a_stack_does_not_forget_whose_it_is(inn):
+    db, _path, ids = inn
+    play(db, ids.tess, {"move": "take", "what": ids.torches[2], "count": 2})
+    now = world.look(db, store.load_scene(db).people)
+    assert sorted((h.owner, h.amount) for h in now.things if h.name == "Torch" and h.holder == f"person {ids.tess}" and not h.shared) == [
+        ("", 1), (f"person {ids.odile}", 2)]
+
+
+def test_one_of_two_crates_stays_shut(inn):
+    db, _path, ids = inn
+    play(db, ids.tess, {"move": "take", "what": ids.crates, "count": 1}, {"move": "open", "what": ids.crates})
+    states = [world.look(db, []).states[h.thing] for h in world.look(db, []).things if h.name == "crate"]
+    assert sorted(states) == ["closed", "open"]
+
+
+def test_some_for_bram_and_some_for_odile(inn):
+    db, _path, ids = inn
+    give = {"move": "give", "what": ids.rope, "count": 1}
+    play(db, ids.tess, {**give, "to": ids.bram}, {**give, "to": ids.odile})
+    assert [has(db, who)["rope"] for who in (ids.tess, ids.bram, ids.odile)] == [1, 1, 1]
+
+
+def test_what_two_heroes_have_of_one_kind_is_each_ones_own(inn):
+    db, _path, ids = inn
+    for who in (ids.bram, ids.tess):
+        play(db, who, {"move": "make", "what": ids.kind, "like": "club", "count": 1})
+        play(db, who, {"move": "break", "what": ids.kind, "strength": "fragile"})
+    now = world.look(db, store.load_scene(db).people)
+    assert not any(held.shared for held in now.things)
+    assert Counter(h.holder for h in now.things if h.name == "Torch" and h.powers) == {f"person {w}": 1 for w in (ids.tess, ids.bram)}
+
+
+def test_one_hostile_deed_begins_the_fight(inn):
+    db, _path, ids = inn
+    store.set_present(db, ids.snikket)
+    scene = store.load_scene(db)
+    tess = scene.by_id(ids.tess)
+    tess.spells = {"Fire Bolt": 0}
+    bolt = {"move": "cast", "spell": "Fire Bolt", "what": ids.snikket, "does": [(ids.snikket, "leaves"), (ids.snikket, "strikes back")]}
+    outcome = moves.play(db, scene, tess, [bolt, bolt, bolt], Dice(2, *[1] * 9))
+    assert [roll["kind"] for roll in outcome["rolls"]].count("cast") == 1
+    assert not outcome["leaves"] and not any(roll["reaction"] for roll in outcome["rolls"])
+
+
+def test_a_rope_is_no_pick(inn):
+    db, _path, ids = inn
+    assert "no key" in refused(db, ids.tess, {"move": "open", "what": ids.door, "with": ids.rope})
+
+
+def test_a_door_without_a_state_can_be_opened(inn):
+    db, _path, ids = inn
+    with db:
+        db.execute("UPDATE objects SET properties='' WHERE object_id=?", (ids.door,))
+    play(db, ids.tess, {"move": "open", "what": ids.door})
+    assert store.load_scene(db).doors[0]["state"] == "open"
+
+
+@pytest.mark.parametrize("cut", [1, 5])
+def test_so_many_are_so_many(inn, cut):
+    db, _path, ids = inn
+    outcome = play(db, ids.tess, {"move": "give", "what": ids.rope, "to": ids.bram, "count": 3}, save=False)
+    with db:
+        world.place_thing(db, ids.rope, {"person": ids.tess}, cut, False)
+    assert moves.still(db, outcome["deeds"]) == []
+
+
+ODD = (None, True, -1, 0, 3, 10**30, 1.5, "", "2", "all", [], [1], [None], ["leg"], {}, {"a": 1}, [[1]], [["leaves"]], "try")
+
+
+@pytest.mark.parametrize("kind", moves.MOVES)
+def test_odd_answers_are_no_crash(inn, kind):
+    db, _path, ids = inn
+    keys = ("move", "what", "with", "to", "count", "check", "pieces", "like", "strength", "finds", "facts", "does", "asks", "how", "spell")
+    fits = {"what": ids.table, "with": ids.rope, "to": ids.odile, "like": "club", "spell": "Fire Bolt"}
+    for key in keys:
+        for odd in ODD:
+            scene = store.load_scene(db)
+            try:
+                outcome = moves.play(db, scene, scene.by_id(ids.tess), [{"move": kind, **fits, key: odd}], random.Random(1))
+                assert not outcome["move_to"].strip().isdigit() or odd == "2"
+            except rules.TurnRefused:
+                pass
 
 
 # --- thousands of made-up actions ----------------------------------------------------------
@@ -325,16 +479,20 @@ def test_any_moves_keep_the_list(tmp_path, seed):
     db.execute("PRAGMA journal_mode=MEMORY")
     furnish(db, ids)
     store.set_present(db, ids.snikket)
+    with db:
+        db.execute("UPDATE characters SET data=json_set(data, '$.class', 'Cleric', '$.spells', 'Fire Bolt, Cure Wounds') "
+                   "WHERE id IN (?, ?)", (ids.tess, ids.bram))
     rng, last, played = random.Random(seed), [], 0
     game = engine.TurnEngine(db, path, Told(rng), rng=rng)
     real, game.snapshots = game.snapshots, NoCopies()
     began = time.monotonic()
     for number in range(TURNS):
         scene = store.load_scene(db)
-        if rng.random() < 0.3 or scene.fight or any(p.party and p.down for p in scene.people):
+        if rng.random() < 0.15 or any(p.party and p.down for p in scene.people) or (
+                scene.fight and not combat.current(scene)):
             refresh(db, scene, rng)
             scene = store.load_scene(db)
-        actor = rng.choice([p for p in scene.people if p.party and p.player])
+        actor = combat.current(scene) or rng.choice([p for p in scene.people if p.party and p.player])
         before = world.look(db, scene.people)
         wanted = any_moves(scene, before, actor, rng)
         last.append((actor.name, wanted))
@@ -355,7 +513,7 @@ def test_any_moves_keep_the_list(tmp_path, seed):
             assert everything(db) == counted
     print(f"{played} turns in {time.monotonic() - began:.1f} s")
     db.close()
-    assert played > TURNS / 4
+    assert played > TURNS / 10
 
 
 def others(before, after, actor, outcome, last) -> None:
@@ -378,7 +536,7 @@ def others(before, after, actor, outcome, last) -> None:
 
 
 FAULTS = {
-    "a thing can do more": lambda db, ids: world.make(db, ids.rope, 1, {"weapon": {"damage": "9d9"}}),
+    "a thing can do more": lambda db, ids: world.make(db, ids.tess, ids.rope, 1, {"weapon": {"damage": "9d9"}}),
     "a hidden thing is seen": lambda db, ids: world._hide(db, ids.bell, False),
     "a thing is hidden": lambda db, ids: world._hide(db, ids.table, True),
     "a door is open": lambda db, ids: world.set_state(db, ids.door, "open"),

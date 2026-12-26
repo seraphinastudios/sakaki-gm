@@ -253,12 +253,13 @@ def spend(db, person_id: int, thing: str, amount: int = 1, how: str = "used up")
 
 def hand(db, person_id: int, thing: str, to: dict, amount: int = 1, new: str | None = None) -> str | None:
     """So many of a thing go from a person to another one, or are put down at a place. Gives the
-    thing as it is there: ``new`` when the giver keeps some, or a stack that it was laid on."""
+    thing as it is there: ``new`` when the giver keeps some or it is an entry of the catalog itself,
+    or a stack that it was laid on."""
     holder = _holder(db, to)
     taken, all_of_it = _take(db, person_id, thing, amount)
     if not taken:
         return None
-    if not all_of_it:  # the giver keeps some, so these become a thing of their own
+    if new or not all_of_it:  # the giver keeps some, so these become a thing of their own
         thing = _copy(db, thing, new)
     return _lay(db, holder, thing, taken)
 
@@ -268,10 +269,10 @@ def pick_up(db, person_id: int, place: str, thing: str, amount: int = 1, new: st
     link = next(filter(None, (_held(db, at, thing) for at in _all_places(db, place))), None)
     if link is None:
         return None
-    if some := (had := _count(_read(link["properties"]))) > amount:
+    if (had := _count(_read(link["properties"]))) > amount or new:
         thing = _copy(db, thing, new)
     _fewer(db, link, amount)
-    return _lay(db, get_character_inventory_container(db, person_id), thing, amount if some else had)
+    return _lay(db, get_character_inventory_container(db, person_id), thing, min(amount, had))
 
 
 def _fewer(db, link, amount: int) -> bool:
@@ -285,15 +286,18 @@ def _fewer(db, link, amount: int) -> bool:
     return True
 
 
-def _link_of(db, thing: str):
+def _link_of(db, thing: str, who: int | None = None):
+    """Where a thing is. Of an entry of the catalog in many bags, the one that ``who`` has."""
+    if who and (held := _held(db, get_character_inventory_container(db, who), thing)):
+        return held
     return db.execute("SELECT * FROM object_links WHERE relation='contains' AND to_object_id=? ORDER BY id",
                       (thing,)).fetchone()
 
 
-def break_up(db, thing: str, place: str, pieces: list[dict], how: str) -> str | None:
+def break_up(db, thing: str, place: str, pieces: list[dict], how: str, who: int | None = None) -> str | None:
     """One of a thing, or a door, is broken. Its pieces and what was in it lie at the place, and
     the pieces belong to whoever owned it. They are plain, whatever they are called."""
-    door, link = _kind(db, thing) == DOOR, _link_of(db, thing)
+    door, link = _kind(db, thing) == DOOR, _link_of(db, thing, who)
     if not door and link is None or "gone" in _read(_properties(db, thing)):
         return None
     floor = _holder(db, {"place": place})
@@ -312,10 +316,10 @@ def break_up(db, thing: str, place: str, pieces: list[dict], how: str) -> str | 
     return thing
 
 
-def make(db, thing: str, amount: int, powers: dict, new: str | None = None) -> str | None:
+def make(db, who: int, thing: str, amount: int, powers: dict, new: str | None = None) -> str | None:
     """Something that is held gets the numbers of a weapon. ``new``: only so many of it, as a
     thing of their own."""
-    link = _link_of(db, thing)
+    link = _link_of(db, thing, who)
     if link is None:
         return None
     if new:
@@ -331,7 +335,8 @@ def make(db, thing: str, amount: int, powers: dict, new: str | None = None) -> s
 
 def set_state(db, thing: str, state: str) -> str | None:
     """A door or a chest is open, closed or locked from now on."""
-    if "state" not in (sheet := _read(_properties(db, thing))) or "gone" in sheet:
+    sheet = _read(_properties(db, thing))
+    if "state" not in sheet and _kind(db, thing) != DOOR or "gone" in sheet:
         return None
     db.execute("UPDATE objects SET properties=? WHERE object_id=?", (_dump({**sheet, "state": state}), thing))
     return thing
@@ -406,7 +411,9 @@ def _stack(db, holder: str, thing: str) -> tuple[int, dict, str] | None:
         of = object_id if row["object_type"] == "item" else archetype_id_for_instance(db, object_id) or (
             FROM_STORY if sheet.get(FROM_STORY) else None)
         single = full or of is None or row["object_type"] == "container"
-        return None if single else (of, row["name"], row["description"], sheet, row["object_type"])
+        owners = db.execute("SELECT to_object_id FROM object_links WHERE relation='owned_by' AND from_object_id=?",
+                            (object_id,)).fetchall()
+        return None if single else (of, row["name"], row["description"], sheet, row["object_type"], [o[0] for o in owners])
 
     wanted, place = alike(thing), _kind(db, holder) not in _NO_HOLDERS
     for link in db.execute("SELECT id, to_object_id, properties FROM object_links "
@@ -519,9 +526,10 @@ def doors_at(db, place: str) -> list[dict]:
             "SELECT o.object_id, o.name, o.properties, t.name AS other FROM object_links l "
             "JOIN objects o ON o.object_id = json_extract(l.properties, '$.door') "
             "JOIN objects t ON t.object_id = CASE l.from_object_id WHEN ? THEN l.to_object_id ELSE l.from_object_id END "
-            "WHERE l.relation='route' AND json_extract(o.properties, '$.gone') IS NULL AND json_valid(l.properties) AND ? IN (l.from_object_id, l.to_object_id)", (place, place)):
-        found.setdefault(row["object_id"], {
-            "id": row["object_id"], "name": row["name"], "to": row["other"], "state": _read(row["properties"]).get("state", "closed")})
+            "WHERE l.relation='route' AND json_valid(l.properties) AND ? IN (l.from_object_id, l.to_object_id)", (place, place)):
+        if "gone" not in (sheet := _read(row["properties"])):
+            found.setdefault(row["object_id"], {
+                "id": row["object_id"], "name": row["name"], "to": row["other"], "state": sheet.get("state", "closed")})
     return list(found.values())
 
 
@@ -581,8 +589,10 @@ class List:
         return List(self.party, self.place, {key: replace(one) for key, one in self.people.items()},
                     [replace(held) for held in self.things], set(self.doubled), dict(self.states))
 
-    def find(self, thing) -> Held | None:
-        return next((held for held in self.things if held.thing == thing), None)
+    def find(self, thing, root: str = "") -> Held | None:
+        """An entry of the catalog may be in many bags: then the one in this one's, if it is there."""
+        found = [held for held in self.things if held.thing == thing]
+        return next((held for held in found if len(found) > 1 and self.root(held.holder) == root), found[0] if found else None)
 
     def above(self) -> dict[str, str]:
         """What each thing is in, for asking ``root`` about many of them."""
@@ -665,6 +675,10 @@ def change(db, what: dict) -> str | None:
     """One of the fixed changes. Hit points and who belongs to the party are kept elsewhere.
     Gives the thing it is about as it is afterwards, or None when there is no such thing."""
     do = what["do"]
+    if "by" in what and "amount" in what:  # a move means just so many
+        link = _link_of(db, what["thing"], what["who"])
+        if link is None or _count(_read(link["properties"])) < what["amount"]:
+            return None
     if do == "spend":
         return what["thing"] if spend(db, what["who"], what["thing"], what["amount"]) else None
     elif do == "hand":
@@ -672,9 +686,9 @@ def change(db, what: dict) -> str | None:
     elif do == "pick up":
         return pick_up(db, what["who"], what["place"], what["thing"], what.get("amount", 1), what.get("new"))
     elif do == "break":
-        return break_up(db, what["thing"], what["place"], what["pieces"], what["how"])
+        return break_up(db, what["thing"], what["place"], what["pieces"], what["how"], what.get("who"))
     elif do == "make":
-        return make(db, what["thing"], what["amount"], what["powers"], what.get("new"))
+        return make(db, what["who"], what["thing"], what["amount"], what["powers"], what.get("new"))
     elif do == "state":
         return set_state(db, what["thing"], what["state"])
     elif do == "reveal":
@@ -705,8 +719,12 @@ def expected(before: List, changes: list[dict]) -> List:
         held.amount -= amount
         return held, amount
 
-    def give(held: Held, amount: int, holder: str, new: str | None = None) -> Held:
-        if held.amount:
+    def give(held: Held, amount: int, holder: str, what: dict) -> Held:
+        new, stack = what.get("new"), now.find(what.get("is"))
+        if stack and stack is not held:  # it was laid on just such things
+            stack.amount += amount
+            return stack
+        if held.amount or new:
             now.things.append(held := replace(held, thing=new or f"{held.thing} (some)", shared=False))
         # Otherwise all of it, with what is inside.
         held.holder, held.amount, held.hidden = holder, amount, False
@@ -723,14 +741,14 @@ def expected(before: List, changes: list[dict]) -> List:
             if lost := lose(me, what["thing"], what["amount"]):
                 to = what["to"]
                 give(*lost, to["id"] if "id" in to else f"person {to['person']}" if "person" in to
-                     else f"at {_same(to['place'])}", what.get("new"))
+                     else f"at {_same(to['place'])}", what)
         elif do == "pick up":
             if lost := lose(f"at {_same(what['place'])}", what["thing"], what.get("amount", 1)):
-                give(*lost, me, what.get("new"))
+                give(*lost, me, what)
         elif do == "get":
             now.things.append(Held("", what["name"], me, 1))
         elif do == "break":
-            floor, held = f"at {_same(what['place'])}", now.find(what["thing"])
+            floor, held = f"at {_same(what['place'])}", now.find(what["thing"], me)
             if held:
                 held.amount -= 1
             if not held or not held.amount:
@@ -741,7 +759,7 @@ def expected(before: List, changes: list[dict]) -> List:
             now.things += [Held(piece["id"], piece["name"], floor, piece["count"], owner=held.owner if held else "")
                            for piece in what["pieces"]]
         elif do == "make":
-            if held := now.find(what["thing"]):
+            if held := now.find(what["thing"], me):
                 if what.get("new"):
                     held.amount -= what["amount"]
                     now.things.append(held := replace(held, thing=what["new"], amount=what["amount"], hidden=False))
@@ -801,7 +819,7 @@ def check(before: List, after: List, changes: list[dict]) -> None:
             wrong.append(f'"{new[thing].name}" can do something else than before.')
         if old[thing].owner != new[thing].owner:
             wrong.append(f'"{new[thing].name}" belongs to somebody else.')
-    if want.states != after.states:
+    if any(after.states.get(thing) != state for thing, state in want.states.items()):
         wrong.append("A door or a chest is not as the turn left it.")
     for what in changes:  # who may do it
         doer, holder = before.people.get(what.get("by")), before.people.get(what.get("who"))

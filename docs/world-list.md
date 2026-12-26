@@ -528,7 +528,8 @@ whose it was; the story and the Game Master's page name the owner once the moves
 
 What `moves.py` decided in number 5: moves are done one after the other on the campaign itself and taken back, so the second sees what the first
 changed. What follows a move that failed falls away, except after talk, a search or a missed blow. Plain things may be taken without a roll while their owner
-looks on. A pick is `open` with a thing in hand, force is `break`. How strong a thing is comes from its entry, then from the small question, else plain
+looks on. A pick is `open` with a thing in hand and a small question's word for how hard it is, force is `break`.
+Nothing is found, taken or used in what is shut, also when the hero carries it. A chest is minded like the best thing in it. How strong a thing is comes from its entry, then from the small question, else plain
 things are wood and the others iron. To the answers of other people comes one more: they hand something over. What is built into a weapon is used up,
 also when the roll fails. The enemies and companions of a fight still choose their blows as before; the blows, spells and potions are the same code.
 How a secret names the thing it is about waits for the questions in number 6, and so does what is put on the list because a player reaches for it.

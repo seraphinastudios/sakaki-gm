@@ -230,7 +230,7 @@ def test_a_turn_that_breaks_the_list_is_not_saved(tmp_path, monkeypatch, late):
     monkeypatch.setattr(game, "_verdict", lambda *_args: found)
     real, calls = world.hand, []
 
-    def loses(db, who, thing, to, amount=1):
+    def loses(db, who, thing, to, amount=1, _new=None):
         calls.append(1)
         return real(db, who, thing, to, amount) if late and len(calls) == 1 else world.spend(db, who, thing, amount)
 
