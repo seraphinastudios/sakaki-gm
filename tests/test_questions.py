@@ -24,22 +24,20 @@ class At:
         return self
 
     def n(self, name):
-        return next(number for number, line in enumerate(self.sheet.lines, 1) if line.name == name)
+        return next(called for called, line in zip(self.sheet.names(), self.sheet.lines) if line.name == name)
 
     def ref(self, name):
         return self.sheet.at(self.n(name)).ref
 
     def picks(self, *picked):
-        """Judge A picks these. Names stand for numbers."""
-        raw = [{key: self.n(value) if key in ("it", "using", "to") and isinstance(value, str) else value
-                for key, value in {"at": 1, "it": 0, "using": 0, "to": 0, "number": "1", "words": "", **one}.items()}
-               for one in picked]
+        """Judge A picks these."""
+        raw = [{"at": 1, "it": "nothing", "using": "nothing", "to": "nothing", "number": "1", "words": "", **one} for one in picked]
         return q.settle_counts(q.which(self.scene, self.sheet, self.say)[2]({"moves": raw}), self.now)
 
     def sees(self, *parts):
         """Judge B sees this, one entry for each part."""
         return q.seen(q.read_parts({"parts": {str(number): {
-            "does": does, **{key: self.n(name) for key, name in zip(("it", "to"), names)}}
+            "does": does, **dict(zip(("it", "to"), names))}
             for number, (does, *names) in enumerate(parts, 1)}}, self.sheet, len(parts)))
 
     def differ(self, picked, seen):
@@ -61,7 +59,7 @@ def at(tmp_path):
 def test_the_list_has_what_the_hero_sees_and_nothing_hidden(at):
     t = at("search")
     text = q.which(t.scene, t.sheet, "I pick up the silver bell.")[0][1]["content"]
-    assert "1 Tess (the one who acts)" in text and "Barrel" in text and "The mill" in text
+    assert "people: Tess (the one who acts) | " in text and "Barrel" in text and "The mill" in text
     assert "ilver bell" not in t.sheet.text()
     assert not any(line.name == "Silver bell" for line in t.sheet.rest)
 
@@ -89,7 +87,7 @@ def test_what_the_action_names_comes_first_when_there_is_no_room(at, monkeypatch
 
 def test_the_prompts_are_short(at):
     t = at("fight", "Bram", "I smash the soup bowl.")
-    for ask, most in ((q.which, 1100), (q.different, 900)):
+    for ask, most in ((q.which, 1200), (q.different, 900)):
         messages, schema, _ = ask(t.scene, t.sheet, t.say)
         assert sum(prompts.estimate_tokens(m["content"]) for m in messages) < most and json.dumps(schema)
 
@@ -174,13 +172,13 @@ def test_a_spell_finds_its_target(at):
 def test_the_small_questions_read_only_fixed_choices(at):
     t = at("inn")
     hard = q.how_hard(t.scene, t.actor, "I sneak out.", {"move": "try", "what": None}, "tries it")[2]
-    assert hard({"could_fail": False}) == {}
-    assert hard({"could_fail": True, "skill": "Stealth", "how_hard": "absurd", "effect": 4}) == {
+    assert hard({"act": "plain"}) == {}
+    assert hard({"act": "risky", "skill": "Stealth", "how_hard": "absurd", "effect": 4}) == {
         "skill": "Stealth", "difficulty": "medium", "inflicts": "none"}
     odile = t.scene.by_id(t.ids["Odile"])
     does = q.what_now("Tess", odile, "Tess asks for the key.", [("k", "Cellar key")])[2]
-    assert does({"does": "hands it over", "thing": 1}) == ("hands it over", "k")
-    assert does({"does": "hands it over", "thing": 0}) == ("nothing", None)
+    assert does({"does": "hands it over", "thing": "Cellar key"}) == ("hands it over", "k")
+    assert does({"does": "hands it over", "thing": "Crown"}) == ("nothing", None)
     secret = q.which_secret("Where is it?", [("F1", "one"), ("F2", "two")])[2]
     assert (secret({"secret": 2}), secret({"secret": 0})) == ("F2", None)
     here = q.surely_here(t.scene, "a mug")[2]
@@ -231,13 +229,13 @@ def test_a_slip_in_the_form_is_put_right(at):
     assert t.sees(("takes", "Dagger"), ("gives", "Greatclub", "Tess"), ("leaves",), ("words", "Snikket")) == {("leaves this place",)}
 
 
-def test_a_recording_keeps_names_and_not_numbers(at):
+def test_a_recording_still_fits_when_the_list_has_grown(at):
     t = at("inn")
     messages, schema, read = q.which(t.scene, t.sheet, t.say)
-    raw = {"moves": [{"at": 1, "do": "give", "it": t.n("Silver bell"), "number": "1", "to": t.n("Bram"), "using": 0, "words": ""}]}
+    raw = {"moves": [{"at": 1, "do": "give", "it": t.n("Silver bell"), "number": "1", "to": t.n("Bram"), "using": "nothing", "words": ""}]}
     said = recorded.to_names(raw, messages, "moves")
-    assert (said["moves"][0]["it"], said["moves"][0]["to"], said["moves"][0]["using"]) == ("Silver bell", "Bram", "")
-    world.add(t.db, {"person": t.ids["Tess"]}, "Apple")  # now all numbers are others
+    assert (said["moves"][0]["it"], said["moves"][0]["to"], said["moves"][0]["using"]) == ("Silver bell", "Bram", "nothing")
+    world.add(t.db, {"person": t.ids["Tess"]}, "Apple")
     t.db.commit()
     t.look("Tess", "I wait.")
     messages, schema, read = q.which(t.scene, t.sheet, t.say)

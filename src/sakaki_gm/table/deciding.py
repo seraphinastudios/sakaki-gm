@@ -16,6 +16,7 @@ from sakaki_gm.table.teller import NoAnswer, Question
 
 # How long the first judge may take, the second once the first has answered, and a small question.
 FIRST, SECOND, SMALL = 15, 6, 8
+TOGETHER = "The party travels together. Shall all of them go?"
 SURE = "That could mean two things. Which one is it?"
 ELSE = "Something else: I'll write it again"
 UNCLEAR = "That could mean two different things. Please say it a little more exactly."
@@ -27,8 +28,8 @@ class Ask(TurnRefused):
     """The judges disagree about something that matters, so the player says which it is.
     ``options`` are pairs of a button's text and its moves. No turn is lost."""
 
-    def __init__(self, options: list[tuple[str, list[dict]]]):
-        super().__init__(SURE)
+    def __init__(self, options: list[tuple[str, list[dict]]], why: str = SURE):
+        super().__init__(why)
         self.options = options
 
 
@@ -74,6 +75,11 @@ class Decider:
         if gone := next((move for move in first if move["move"] == "away"), None):
             raise not_here(self.scene.by_id(gone["to"] or gone["what"]).known_as)
         found = self.tidy(q.settle_counts(self.on_the_list(first), self.now), parts or {})
+        done = {kind for kind, _effect in (parts or {}).values()}
+        if done == {"claim"} and all(move["move"] in ("say", "look") for move in found):
+            return [{**move, "move": "claim"} for move in found]
+        if "goes alone" in done and any(move["move"] == "go" for move in found) and sum(p.party for p in self.scene.visible) > 1:
+            raise Ask(self.choose(found).options, TOGETHER)
         if any(self.named_otherwise(move) for move in found) or parts is None and self.harsh(found):
             raise self.choose(found)
         if parts is not None:
@@ -99,6 +105,8 @@ class Decider:
         shown, seen = {line.ref for line in self.sheet.lines}, self.matter(q.seen(parts))
         lost = [move for move in found if move["move"] == "missing"]
         before = found[:found.index(lost[0])] if lost else found  # what follows a missing thing falls away
+        if any(kind == "casts" for kind, _effect in parts.values()):  # what a spell does is for the rules to say
+            before = [move for move in before if move["move"] != "cast"]
         mine = {one for one in self.matter(q.effects(before, self.actor, self.now)) if not one[1:] or one[1] in shown}
         if seen and (any(move["move"] == "unclear" for move in found) or lost and not any(move["words"] for move in lost)):
             raise self.choose(q.as_moves(seen, found, self.actor, self.now))
@@ -107,7 +115,10 @@ class Decider:
         only_first, only_second = q.compare(mine, seen)
         if not only_first and (lost or not only_second):
             return
-        other = q.as_moves(seen, found, self.actor, self.now) or [{"move": "look"}]
+        other = q.as_moves(seen, found, self.actor, self.now)
+        if not other:
+            self.possible(found)  # if it cannot be, the reason says more than a button
+            other = [move for move in found if move["move"] == "say"] or [{"move": "look"}]
         ask = self.choose(found, other)
         # Whoever sees something that cannot be is mistaken, so there is nothing to ask.
         if len(ask.options) > 1 or ask.options[0][1] is not found:
@@ -126,7 +137,8 @@ class Decider:
                 # A place that is no way on the list, and nobody leaves: a corner of this one.
                 move["move"] == "go" and move["to"] not in shown and parts and not leaves
                 # A stool that is in the way: nobody needs to have it.
-                or move["move"] == "missing" and len(found) > 1 and kind in ("words", "looks", "plan", "other")
+                or move["move"] == "missing" and len(found) > 1 and (
+                    kind in ("words", "looks", "plan", "other") or self.scene.fight and any(one["move"] == "strike" for one in found))
                 # In a fight there is time for one thing, and the blow is what counts.
                 or move["move"] == "try" and deeds and self.scene.fight
                 # Bram has the rope already.
@@ -179,7 +191,7 @@ class Decider:
     # --- what is not on the list ---
 
     def on_the_list(self, found: list[dict]) -> list[dict]:
-        """Somebody named a thing that no number fitted: it had no room, or the judge missed it."""
+        """Somebody named a thing that no line fitted: it had no room, or the judge missed it."""
         return [self.looked_up(move) if move["move"] == "missing" else move for move in found]
 
     def looked_up(self, move: dict) -> dict:

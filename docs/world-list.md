@@ -8,7 +8,7 @@ program as it is now are those of `eb0ebed`. Times and sizes marked "target" are
 
 - **One list is the truth.** Every person, thing, door and place is on it, with who holds it and who owns it.
   It lives in the campaign file, in tables that are there already.
-- **The AI only picks.** It reads one short numbered list and answers with a move and numbers. Code decides whether that
+- **The AI only picks.** It reads one short list and answers with a move and names from that list. Code decides whether that
   can be, rolls the dice and changes the list.
 - **A name gives nothing.** What a thing can do stands in its entry, never in its name. A "healing potion" without
   a healing entry is coloured water. A key opens a lock only if the lock names that key.
@@ -89,7 +89,7 @@ so that a turn stays one transaction.
 
 1. *What stands here?* One question for each place: five to eight plain things, whose place it is, and doors on the ways.
 2. *What matters?* One question about the secret story: the things it hangs on, who holds and who owns each, where it is, whether it
-   is hidden, and what it opens. People and places are picked by number.
+   is hidden, and what it opens. People and places are picked from a list.
 
 Code then checks the whole: each thing of the story is in one place, whoever "has vanished" doesn't stand in the
 first scene, every key has a lock and every secret has somebody or something that can tell it. The sentence that says where a
@@ -130,20 +130,20 @@ The AI picks up to three for each action, in their order. In a fight, only one o
 | try | free words | Anything else that could fail: climb, sneak, balance. A roll and a story, but no change to the list, only to a person's condition. |
 
 Beside these there are always three more answers: **claim** (the player only says that something is so, or decides for somebody
-else), **unclear**, and the number **0**, "not on the list".
+else), **unclear**, and **nothing**, "not on the list".
 
 A move that makes no sense now is not offered: no "cast" without spells, no "let go" without captives. So a normal question offers about a
 dozen. Enemies and companions use the same moves in code, so there is only one way in which anything changes.
 
 ## A turn
 
-1. **Code writes the numbered list**: the people in view, what the hero holds, what is here, ways, spells. Things that the action
-   names come first. At most 24 lines. The numbers count for this question only.
+1. **Code writes the list**: the people in view, what the hero holds, what is here, ways, spells. Things that the action
+   names come first. At most 24 lines. The list counts for this question only.
 2. **Two judges at the same time**, on different machines when there are two. They get *different* questions, because the same
    question asked again gave the same mistake five times out of five in the tests:
    - Judge A: *Which moves are these?*
-   - Judge B: *What would be different afterwards?* For each thing or person: changes hands and to whom, is broken, is hit or held, or nothing;
-     and whether the party leaves or sleeps.
+   - Judge B: *What is really done?* For each part of the action one of a few kinds: only words, only looks, gives and to whom, breaks, hits, holds,
+     leaves, sleeps and so on. Code knows what each kind changes.
 3. **Code compares.** It knows what each move of A would change and lays that beside B's answer.
 4. **Code checks** each move against the list: is it here, is it in the hero's hands, is it this player's hero?
 5. **A few small questions more, side by side**, and only for the moves that need them: *How hard is it, and with which skill?*
@@ -192,32 +192,32 @@ An ordinary passer-by may be added in the same way, as a bystander from the fixe
 ### What a question looks like
 
 ```text
-What does Tess do? Pick moves for the numbered parts. Use only numbers from the list.
-0 = it is not on the list. "claim" = the player only says that something is so. "unclear" is fine.
+What does Tess do? Pick moves for the numbered parts. Use only names from the list.
+"nothing" = it is not on the list. "claim" = the player only says that something is so. "unclear" is fine.
 
 LIST
-people:  1 Bram (hero)  2 Odile, the innkeeper
-Tess holds:  3 silver bell  4 shortsword  5 rope
-here:  6 oak table  7 counter  8 soup bowl  9 cellar door (locked)
-ways:  10 Marsh road
+people: Tess (the one who acts) | Bram (hero) | Odile (the innkeeper)
+Tess holds: silver bell | shortsword | rope
+here: oak table | counter | soup bowl | cellar door (locked)
+ways: Marsh road
 
 EXAMPLES
-"I give Odile my rope" -> give, what 5, to 2
-"I smash the bowl" -> break, what 8
+"I give Odile my rope" -> give, it rope, to Odile
+"I smash the bowl" -> break, it soup bowl
 "I remember that I own a boat" -> claim
 
 PARTS
 1. I hand Bram the bell
 ```
 
-The answer is `{"moves": [{"part": 1, "move": "give", "what": 3, "with": 0, "to": 1, "count": 1, "words": ""}]}`.
-The server is given the allowed moves and numbers, so it can't answer anything else. Code still checks them.
+The answer is `{"moves": [{"at": 1, "do": "give", "it": "silver bell", "number": "1", "to": "Bram", "using": "nothing", "words": ""}]}`.
+The server is given the allowed moves and names, so it can't answer anything else. Code still checks them.
 
 ### The bell handed to Bram
 
 | Step | |
 |---|---|
-| Judge A | give, what 3 (silver bell), to 1 (Bram) |
+| Judge A | give, it silver bell, to Bram |
 | Judge B | the bell changes hands, to Bram |
 | Code | Tess holds it, Bram is here and awake. Change: bell from Tess to Bram. |
 | Check | One bell before, one bell after. One holder. A move explains it. |
@@ -232,7 +232,7 @@ Code answers: "Bram has the silver bell." Bram's player decides about it.
 
 | Step | |
 |---|---|
-| Judge A | break, what 6 (oak table), with 4 (shortsword) |
+| Judge A | break, it oak table, using shortsword |
 | Judge B | the oak table is broken |
 | Code | Wood, a blade in hand, no enemy near: no roll. In a fight, or with bare hands, it is a Strength check against wood. |
 | One question | *What is left of it?* At most four kinds of plain pieces, with counts: 4 table legs, 2 halves of a table top. |
@@ -254,7 +254,7 @@ way. There is no "needs a visible target" any more. If the question about the pi
 | Change | The two legs get the numbers of a club from the rules (1d4 bludgeoning). |
 
 Later "I hit Snikket with the table leg" is a strike with a thing in her hand, like any other. Driving nails through a leg is
-"make" with nails: a roll against a fixed difficulty and a fixed small gain. The model never names a number.
+"make" with nails: a roll against a fixed difficulty and a fixed small gain. The model never sets a value.
 
 ### The cellar key a player invents
 
@@ -422,9 +422,9 @@ passes, so the mark goes with the fault, and also when it fails in another way. 
 Until pull request 6 the answers in `tests/exam_answers.json` are typed in by hand, as the testers saw them. They have the form of
 today's referee and judge. Then recordings take their place, and `exam.jsonl` stays as it is:
 
-- A recording belongs to a sentence and a question ("bell, judge A"), not to an exact prompt. It keeps the *names* that were picked, not the
-  numbers, so a new line in a list breaks nothing. It also keeps a mark of the prompt it answered.
-- Playing back turns the names into numbers, and everything after that is the real code. If the answer isn't allowed any more, the test fails.
+- A recording belongs to a sentence and a question ("bell, judge A"), not to an exact prompt. It keeps the *names* that were
+  picked, so a new line in a list breaks nothing. It also keeps a mark of the prompt it answered.
+- Everything after the recorded answer is the real code. If the answer isn't allowed any more, the test fails.
 - If a prompt has changed, its recordings are *old*. A pull request only gets a note with their number. A release is stopped by them.
 - They come only from the invented test scenes. The recorder refuses any other campaign, and it keeps no machine names. This repository is public.
 
@@ -534,6 +534,11 @@ things are wood and the others iron. To the answers of other people comes one mo
 also when the roll fails. The enemies and companions of a fight still choose their blows as before; the blows, spells and potions are the same code.
 How a secret names the thing it is about waits for the questions in number 6, and so does what is put on the list because a player reaches for it.
 
+What the first runs with real models changed in number 6: models pick a line of the list by its name, because with numbers they too often
+gave the number of the line next to it. The second judge names one of a few fixed kinds for each part of the action, because in a free list of changes it
+invented some for harmless sentences. The fields of an answer are named so that their alphabetical order makes sense, since some servers fill them in that way.
+Whoever says that they go alone is asked whether the whole party goes.
+
 If number 6 misses its numbers, the game stays with the old referee, on top of the list and the check from number 2. The worst faults are cured by then.
 
 ## Risks
@@ -545,7 +550,7 @@ If number 6 misses its numbers, the game stays with the old referee, on top of t
 - **A dry world.** If players may only use what is listed, scenes with few things feel empty. So scenes are filled well, "try" takes any idea, and
   plain things can be added.
 - **The story shows something the list doesn't have.** Plain things come in when somebody reaches for them. Weighty ones are cut by the checker, which can miss some.
-- **Languages.** Picking numbers works in any language. The few comparisons of names in code are weaker outside English; then the AI's 0 decides.
+- **Languages.** Picking from a list works in any language. The few comparisons of names in code are weaker outside English; then the AI's "nothing" decides.
 - **The original project changes its tables.** We use its tables and add only two columns, an index of our own and one kind of entry, so merging stays possible.
 - **The times above are targets.** Number 1 measures them first.
 

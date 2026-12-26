@@ -1,4 +1,4 @@
-"""Answers of real models to the questions of ``questions.py``, kept by names and not by numbers.
+"""Answers of real models to the questions of ``questions.py``, kept by names.
 
 A recording belongs to a sentence of the exam and one question about it, such as "moves" or
 "changes". So a new line in a list breaks nothing. ``mark`` tells whether the fixed part of the
@@ -12,10 +12,9 @@ import time
 
 from sakaki_gm.table.teller import Answer, NoAnswer
 
-# A question is known by one key of its answer. The numbers in an answer are under these keys.
-KINDS = {"moves": "moves", "parts": "changes", "could_fail": "hard", "secret": "secret", "surely": "here",
-         "made_of": "left", "like": "like", "does": "now", "how": "afar"}
-NUMBERS = {"moves": ("by", "it", "to", "using"), "changes": ("it", "to"), "now": ("thing",), "secret": ("secret",)}
+# A question is known by one key of its answer.
+KINDS = {"moves": "moves", "parts": "changes", "how_hard": "hard", "secret": "secret", "surely": "here",
+         "made_of": "left", "like": "like", "does": "now"}
 
 
 def kind(schema: dict) -> str:
@@ -29,37 +28,28 @@ def mark(messages: list[dict]) -> str:
     return hashlib.sha256(fixed.encode()).hexdigest()[:8]
 
 
-def names(messages: list[dict]) -> dict[int, str]:
-    """The numbered lines of a question. Of two with one name the second is "Dagger #2"."""
-    text = re.split(r"\n\n(?:PARTS|WHAT HAPPENED|THE PLAYER WRITES|\w+ DOES)\n", messages[1]["content"])[0]
-    found: dict[int, str] = {}
-    for number, name in re.findall(r"(?m)(?:^|  )(\d+) (.+?)(?= \(|  |$)", text.split("LIST\n")[-1]):
-        if int(number) == len(found) + 1:
-            same = sum(re.sub(r" #\d+$", "", other) == name for other in found.values())
-            found[int(number)] = f"{name} #{same + 1}" if same else name
-    return found
-
-
-def _swap(raw, keys: tuple, change):
-    if isinstance(raw, dict):
-        return {key: change(value) if key in keys else _swap(value, keys, change) for key, value in raw.items()}
-    return [_swap(one, keys, change) for one in raw] if isinstance(raw, list) else raw
+def _secrets(messages: list[dict]) -> dict[int, str]:
+    return {int(number): text for number, text in re.findall(
+        r"(?m)^(\d+) (.+)$", messages[1]["content"].split("\n\nTHE PLAYER WRITES\n")[0])}
 
 
 def to_names(raw, messages, what: str):
-    called = names(messages)
-    return _swap(raw, NUMBERS.get(what, ()), lambda n: called.get(n, "") if type(n) is int else "")
+    """All answers are names, but for a secret, which is too long. It is kept by its text."""
+    if what != "secret" or not isinstance(raw, dict):
+        return raw
+    return {**raw, "secret": _secrets(messages).get(raw.get("secret"), "")}
 
 
 def to_numbers(raw, messages, what: str):
-    called = {name: number for number, name in names(messages).items()}
-    return _swap(raw, NUMBERS.get(what, ()), lambda name: called.get(name, 0))
+    if what != "secret" or not isinstance(raw, dict):
+        return raw
+    return {**raw, "secret": next((number for number, text in _secrets(messages).items() if text == raw.get("secret")), 0)}
 
 
 def about(messages: list[dict], what: str) -> str:
     """Which of several questions of a kind this is: each move of an action may have its own."""
     if what in ("hard", "now"):
-        return f"{what}: {messages[0]['content'].split('settled: ')[-1].split('. Could')[0]}" if what == "hard" else (
+        return f"{what}: {messages[0]['content'].split('settled: ')[-1].split('. What kind')[0]}" if what == "hard" else (
             f"{what}: {messages[1]['content'].split(':')[0]}")
     return f"{what}: {messages[1]['content'].split(': ', 1)[-1]}" if what in ("left", "like") else what
 

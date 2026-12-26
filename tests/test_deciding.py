@@ -181,7 +181,7 @@ def test_only_her_own_secrets_are_asked_about_and_none_is_told_without_a_roll(pl
     bell = next(held.thing for held in world.look(t.db, store.load_scene(t.db).people).things if held.name == "Silver bell")
     secret(t, "Odile hid the silver bell.", who=t.ids["Odile"], about=bell)
     secret(t, "The miller is a ghost.", place="The mill")
-    judges = Judges([{"do": "say", "to": "Odile"}], [], hard={"could_fail": False}, secret={"secret": "Odile hid the silver bell."})
+    judges = Judges([{"do": "say", "to": "Odile"}], [], hard={"act": "plain"}, secret={"secret": "Odile hid the silver bell."})
     turn = t.do(judges, "I ask Odile where the bell is.")
     assert len(turn.dice) == 1 and not any("ghost" in text for text in judges.seen)
     scene = store.load_scene(t.db)
@@ -197,7 +197,7 @@ def test_a_search_finds_what_is_hidden_here(play):
 @pytest.mark.parametrize("luck", [True, False])
 def test_somebody_hands_over_what_matters_only_after_a_roll(play, luck):
     t = play(luck=luck)
-    turn = t.do(Judges([{"do": "say", "to": "Odile"}], [], hard={"could_fail": False},
+    turn = t.do(Judges([{"do": "say", "to": "Odile"}], [], hard={"act": "plain"},
                        now={"does": "hands it over", "thing": "Cellar key"}), "Odile, give me your key.")
     assert len(turn.dice) == 1 and t.has("Tess", "Cellar key") == luck
 
@@ -221,7 +221,7 @@ def test_who_is_elsewhere_cannot_be_spoken_to(play):
 
 
 def test_every_kind_of_question_is_known_to_the_recorder():
-    assert set(KINDS.values()) >= {"moves", "changes", "hard", "now", "secret", "here", "left", "like", "afar"}
+    assert set(KINDS.values()) >= {"moves", "changes", "hard", "now", "secret", "here", "left", "like"}
     assert issubclass(deciding.Ask, rules.TurnRefused)
 
 
@@ -277,3 +277,42 @@ def test_when_the_first_judge_is_silent_the_second_one_counts_only_for_what_is_d
     t = play()
     t.do(Judges(None, [("gives", "Silver bell", "Bram")]), "I give Bram the silver bell.")
     assert t.has("Bram", "Silver bell") == 1
+
+
+def test_a_thing_that_bram_holds_is_not_given_by_tess(play):
+    t = play()
+    t.do(Judges([GIVE], [("gives", "Silver bell", "Bram")]))
+    judges = Judges([{"do": "give", "it": "Silver bell", "to": "Odile"}], [("gives", "Silver bell", "Odile")])
+    said = t.refused(judges, "I give Odile the bell.")
+    assert "Bram has the" in str(said) and not hasattr(said, "options")
+
+
+def test_what_the_second_judge_calls_a_claim_is_not_played_as_talk(play):
+    t = play()
+    t.refused(Judges([{"do": "say", "to": "Odile"}], [("claim", "")]), "I find a purse with 500 gold pieces.")
+
+
+def test_who_wants_to_go_alone_is_asked_whether_all_go(play):
+    t = play()
+    judges = Judges([{"do": "go", "to": "The mill"}], [("goes alone", "The mill")])
+    ask = t.refused(judges, "I walk to the mill, alone.")
+    assert "travels together" in str(ask) and [label for label, _ in ask.options] == ["Tess leaves for The mill"]
+    t.do(judges, "I walk to the mill, alone.", choice=0)
+    assert store.load_scene(t.db).location == "The mill"
+
+
+def test_who_buys_something_that_is_not_there_keeps_the_money(play):
+    buys = [{"do": "take", "words": "magic ring"}, {"do": "give", "it": "Gold pieces", "number": "2", "to": "Odile"}]
+    t = play()
+    pays = [("gives", "Gold pieces", "Odile")]
+    t.refused(Judges(buys, pays, here={"kind": "treasure", "surely": True}), "I buy a magic ring for two coins.")
+    buys[0]["words"] = "loaf of bread"
+    t.do(Judges(buys, pays, here={"kind": "plain", "surely": True}), "I buy a loaf of bread for two coins.")
+    assert t.has("Odile", "Gold pieces") == 2 and t.has("Tess", "loaf of bread") == 1
+
+
+def test_the_spell_is_enough_for_both_judges(play):
+    t = play("fight")
+    t.game.teller = Judges([{"do": "cast", "it": "Sacred Flame", "to": "Snikket"}], [("casts", "Snikket")])
+    decider = deciding.Decider(t.db, store.load_scene(t.db), store.load_scene(t.db).by_id(t.ids["Bram"]), "I cast it.", t.game.teller)
+    assert decider.decide()[0]["move"] == "cast"
