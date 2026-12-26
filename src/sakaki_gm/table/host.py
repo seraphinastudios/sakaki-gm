@@ -404,8 +404,9 @@ class Table:
 
     # -- turns --
 
-    def act(self, seat, character: int, name: str, text: str, request: str) -> None:
-        """Start a turn, or raise ``Busy``. A repeated request does nothing."""
+    def act(self, seat, character: int, name: str, text: str, request: str, choice: int | None = None) -> None:
+        """Start a turn, or raise ``Busy``. A repeated request does nothing. ``choice`` is the button
+        that the player took when it was not clear what the same text meant."""
         with self._lock:
             key = (seat.id, request)
             if request and key in self._seen:
@@ -423,7 +424,7 @@ class Table:
             self.publish("action", {"who": name, "text": text})
         controls = set(seat.characters)
         self.start(lambda engine: self._play(
-            engine, lambda: engine.take_turn(character, controls, text), seat.id))
+            engine, lambda: engine.take_turn(character, controls, text, choice), seat.id))
 
     def play(self, turn) -> None:
         """Play a turn nobody typed: ``turn(engine)``. Returns at once; events follow."""
@@ -530,7 +531,7 @@ class Table:
 
     def _play(self, engine, turn, seat_id: int | None = None) -> None:
         """Play a turn and say what happened to everybody it concerns."""
-        refused = ""
+        refused, choices = "", []
         # Whether telling a stored turn again can help.
         again = True
         self.trouble = ""
@@ -541,6 +542,7 @@ class Table:
             turn()
         except TurnRefused as exc:
             refused, again = str(exc), False
+            choices = [label for label, _moves in getattr(exc, "options", ())]
         except StoryWaiting as exc:
             self.trouble = str(exc)
         except NoAnswer as exc:
@@ -560,7 +562,7 @@ class Table:
             print(f"Trouble: {self.trouble}", file=sys.stderr, flush=True)
             self.publish("trouble", {"text": self.trouble}, to="gm")
         if refused and seat_id is not None and not self._waiting:
-            self.publish("refused", {"text": refused}, to=seat_id)
+            self.publish("refused", {"text": refused, **({"choices": choices} if choices else {})}, to=seat_id)
         if self._waiting:
             if again:
                 self._try_again_later()

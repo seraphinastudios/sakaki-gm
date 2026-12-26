@@ -8,6 +8,7 @@ how many. Small questions may add to it, always with fixed choices:
   rolled, except where the rules below want it.
 - ``pieces`` (name and count) and ``strength``, for breaking. ``like``: a key of ``LIKE``, for making.
 - ``finds``: what a search brings to light, or ``facts``: which secrets are told, by their ids.
+- ``adds``: the name of a plain thing that a player reaches for and that would surely be here.
 - ``does``: what others do in answer, as pairs of a person's id and one of ``ANSWERS``; ``asks`` is
   the thing that they hand over.
 
@@ -94,8 +95,8 @@ def _read(move: dict) -> dict:
     """A move with only what it may hold. A model may write anything, and a slip is no crash."""
     ref = (int, str)
     found = {key: move[key] if isinstance(move.get(key), kind) and not isinstance(move[key], bool) else None
-             for key, kind in {"what": (*ref, list), "with": str, "to": ref, "count": int, "spell": str, "like": str,
-                               "strength": str, "how": str, "finds": ref, "asks": str, "pieces": list}.items()}
+             for key, kind in {"what": (*ref, list), "with": str, "to": ref, "count": int, "asks_for": int, "spell": str, "like": str,
+                               "strength": str, "how": str, "finds": ref, "asks": str, "adds": str, "pieces": list}.items()}
     many = found["what"] if isinstance(found["what"], list) else [found["what"]]
     found["what"], found["others"] = next(iter(many), None), [who for who in many if type(who) is int]
     if not isinstance(found["what"], ref):
@@ -110,50 +111,13 @@ def _read(move: dict) -> dict:
             "does": [pair for pair in does if isinstance(pair, (list, tuple)) and len(pair) == 2]}
 
 
-class _Hand:
-    """An action while it is done: the dice, the list as it is by now, and how the turn ends."""
+class Sight:
+    """Who has what, and what somebody can get at. The questions and the moves go by the same rules."""
 
-    def __init__(self, db, scene: Scene, run: rules.Run):
-        self.db, self.scene, self.run, self.outcome = db, scene, run, run.outcome
-        self.now = world.look(db, scene.people)
-        self.ends = prompts.no_verdict("")
-        row = db.execute("SELECT seq FROM sqlite_sequence WHERE name='table_turns'").fetchone()
-        self.turn = (row[0] if row else 0) + 1
+    def __init__(self, scene: Scene, now: world.List):
+        self.scene, self.now = scene, now
         # What a thing is called by now, after some of it was split off or laid on a stack.
         self.became: dict[str, str] = {}
-        # Whether anything came of it, and whether a deed was among that.
-        self.did = self.did_deed = False
-
-    def do(self, person: Person, moves: list[dict]) -> None:
-        """Up to the first one that fails or can't be: what follows leans on it."""
-        self.actor = person
-        if self.run.tally.helpless(person):
-            raise Cannot(f"{person.name} cannot act.")
-        if all(move["move"] == "claim" for move in moves):
-            raise Cannot(rules.REFUSALS["declared result"].format(name=person.name))
-        blows = 0
-        for move in moves:
-            kind = move["move"]
-            if kind == "strike" and isinstance(move.get("what"), str):
-                kind = "break"
-            if kind not in FREE:
-                again = kind == "strike" and blows and blows < rules.blows_at_once(person)
-                if self.ends["move"] or self.did_deed and self.fights() and not again:
-                    raise Cannot(f"{person.name} has no time for more now.")
-            went = _DO[kind](self, person, move)
-            self.did |= kind != "claim"
-            self.did_deed |= kind not in FREE
-            blows += kind == "strike"
-            self._answers(person, move, went is not False)
-            if went is False and kind not in ("say", "search"):
-                break
-
-    def fights(self) -> bool:
-        """Whether there is a fight, or somebody has just begun one."""
-        return self.scene.fight is not None or any(
-            combat._hostile_act(self.run, entry) for entry in self.outcome["rolls"]) and bool(combat._foes(self.run))
-
-    # --- what is there ---
 
     def held(self, thing, person: Person | None = None) -> world.Held | None:
         """Where a thing is. An entry of the catalog may be in many bags; then this person's."""
@@ -185,6 +149,52 @@ class _Hand:
                 return False
             root, held = held.holder, self.now.find(held.holder)
         return who.visible if who else root == f"at {self.now.party}"
+
+
+class _Hand(Sight):
+    """An action while it is done: the dice, the list as it is by now, and how the turn ends."""
+
+    def __init__(self, db, scene: Scene, run: rules.Run):
+        super().__init__(scene, world.look(db, scene.people))
+        self.db, self.run, self.outcome = db, run, run.outcome
+        self.ends = prompts.no_verdict("")
+        row = db.execute("SELECT seq FROM sqlite_sequence WHERE name='table_turns'").fetchone()
+        self.turn = (row[0] if row else 0) + 1
+        # Whether anything came of it, and whether a deed was among that.
+        self.did = self.did_deed = False
+
+    def do(self, person: Person, moves: list[dict]) -> None:
+        """Up to the first one that fails or can't be: what follows leans on it."""
+        self.actor = person
+        if self.run.tally.helpless(person):
+            raise Cannot(f"{person.name} cannot act.")
+        if all(move["move"] == "claim" for move in moves):
+            raise Cannot(rules.REFUSALS["declared result"].format(name=person.name))
+        blows = 0
+        for move in moves:
+            kind = move["move"]
+            if kind == "strike" and isinstance(move.get("what"), str):
+                kind = "break"
+            if kind not in FREE:
+                again = kind == "strike" and blows and blows < rules.blows_at_once(person)
+                if self.ends["move"] or self.did_deed and self.fights() and combat._foes(self.run) and not again:
+                    raise Cannot(f"{person.name} has no time for more now.")
+            if move["adds"]:
+                self.add(person, move)
+            went = _DO[kind](self, person, move)
+            self.did |= kind != "claim"
+            self.did_deed |= kind not in FREE
+            blows += kind == "strike"
+            self._answers(person, move, went is not False)
+            if went is False and kind not in ("say", "search"):
+                break
+
+    def fights(self) -> bool:
+        """Whether there is a fight, or somebody has just begun one."""
+        return self.scene.fight is not None or any(
+            combat._hostile_act(self.run, entry) for entry in self.outcome["rolls"]) and bool(combat._foes(self.run))
+
+    # --- what is there ---
 
     def thing(self, person: Person, thing) -> world.Held:
         held = self.held(thing, person) if isinstance(thing, str) else None
@@ -278,16 +288,16 @@ class _Hand:
                 if (change := self.run._inflict(person, other, "surrender"))["do"] == "surrender":
                     self.run.add(other, "yield", target=other, changes=[change])
             elif does == "hands it over" and (held := self.held(move["asks"], other)) and self.holder(held) is other:
-                self.pass_on(other, held, move.get("count"), {"person": person.id}, [other.id, " gives ", person.id])
+                self.pass_on(other, held, move.get("asks_for"), {"person": person.id}, [other.id, " gives ", person.id])
 
-    def pass_on(self, person: Person, held: world.Held, count, to: dict, told: list, **more) -> str:
+    def pass_on(self, person: Person, held: world.Held, count, to: dict, told: list, after=(), **more) -> str:
         """So many of a thing go from whoever has it, or from where it lies."""
         many = min(max(count or 1, 1), held.amount)
         who = self.holder(held)
         source = {"do": "hand", "who": who.id, "to": to} if who else {
             "do": "pick up", "who": person.id, "place": self.now.place}
-        name = f"{many} × {held.name}" if many > 1 else f"the {held.name}"
-        return self.change(person, source.pop("do"), [*told, f" {name}."], **source, thing=held.thing, amount=many,
+        name = f"{many} × {held.name}" if held.amount > 1 else f"the {held.name}"
+        return self.change(person, source.pop("do"), [*told, f" {name}", *after, "."], **source, thing=held.thing, amount=many,
                            new=_new() if many < held.amount or held.shared else None, **more)
 
     # --- the moves ---
@@ -303,6 +313,16 @@ class _Hand:
         for fact in move["facts"] if went else ():
             if fact in self.scene.facts and fact not in self.outcome["facts"]:
                 self.outcome["facts"].append(fact)
+                held = self.held(self.scene.links.get(fact, {}).get("about"))
+                if held and held.hidden and self.now.root(held.holder) == f"at {self.now.party}":
+                    self.change(self.actor, "reveal", [f"The {held.name} is in view now."], thing=held.thing)
+
+    def add(self, person: Person, move: dict) -> None:
+        """It lies here before the move, so that this can take, break or use it."""
+        what = "with" if move["what"] is not None else "what"
+        move[what] = self.change(person, "add", [], thing=_new(), name=move["adds"][:60], place=self.now.place)
+        if what == "with" or move["move"] in ("use", "give", "make"):
+            self.pass_on(person, self.held(move[what]), 1, {"person": person.id}, [person.id, " picks up"])
 
     def look(self, _person: Person, _move: dict) -> None:
         pass
@@ -322,7 +342,7 @@ class _Hand:
         if found is None:
             found = next((held.thing for held in self.now.things if self.within(held, what)), None)
         before = (person.id, str(found)) in self.scene.searched
-        went = self.roll(person, move, "Perception", harder=what is None)
+        went = self.roll(person, move, "Perception" if what is None else "Investigation", harder=what is None and move.get("finds") is None)
         self.outcome["rolls"][-1]["search"] = {
             "by": person.id, "at": self.scene.location, "facts": [] if found is None else [str(found)]}
         if not went or found is None or before:
@@ -361,11 +381,13 @@ class _Hand:
                 return False
             won = True
         self.pass_on(person, held, move.get("count"), {"person": person.id},
-                     [person.id, " takes ", *([who.id, "'s "] if who else [])], won=won or bool(who and who.party))
+                     [person.id, " takes"], [" from ", who.id] if who else [], won=won or bool(who and who.party))
         return True
 
     def give(self, person: Person, move: dict) -> None:
         held, to = self.mine(person, move.get("what")), move.get("to")
+        if (move.get("count") or 1) > held.amount:
+            raise Cannot(f"{person.name} has only {held.amount} × {held.name}.")
         if isinstance(to, int):
             other = self.someone(person, to)
             if other is person:
@@ -507,8 +529,10 @@ class _Hand:
         finally:
             person.items = items
 
-    def wrestle(self, person: Person, move: dict) -> bool:
+    def wrestle(self, person: Person, move: dict) -> bool | None:
         other = self.someone(person, move.get("what"))
+        if move["move"] == "grab" and not other.party and self.run.tally.down(other):
+            return self.tie(person, move)
         if other is person or other.party and person.party or self.run.tally.down(other):
             raise Cannot(f"{person.name} cannot do that to {other.name}.")
         does = "grappled" if move["move"] == "grab" else "prone"
@@ -578,6 +602,8 @@ class _Hand:
 
     def attempt(self, person: Person, move: dict) -> bool | None:
         """Anything else that could fail. It changes nothing on the list."""
+        if move.get("with") is not None:
+            self.mine(person, move["with"])
         went = self.roll(person, move) if move["check"] else None
         self.tells(move, went is not False)
         return went
@@ -620,4 +646,4 @@ def told(scene: Scene, outcome: dict) -> list[str]:
     def name(part) -> str:
         person = scene.by_id(part) if isinstance(part, int) else None
         return person.name if person else "somebody" if isinstance(part, int) else part
-    return ["".join(map(name, deed["told"])) for deed in outcome.get("deeds", ())]
+    return ["".join(map(name, deed["told"])) for deed in outcome.get("deeds", ()) if deed["told"]]

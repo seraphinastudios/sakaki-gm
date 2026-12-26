@@ -372,7 +372,7 @@ def test_the_next_move_means_what_the_hero_has_now(inn):
     assert has(db, ids.bram)["rope"] == 1 and "rope" not in has(db, ids.tess)
     with db:
         pennies = world.add(db, {"person": ids.odile}, "pennies", count=20)
-    play(db, ids.tess, {"move": "say", "to": ids.odile, "asks": pennies, "count": 5, "does": [(ids.odile, "hands it over")]},
+    play(db, ids.tess, {"move": "say", "to": ids.odile, "asks": pennies, "asks_for": 5, "does": [(ids.odile, "hands it over")]},
          {"move": "give", "what": pennies, "to": ids.bram, "count": 5})
     assert has(db, ids.bram)["pennies"] == 5 and has(db, ids.odile)["pennies"] == 15
 

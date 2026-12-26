@@ -342,8 +342,10 @@ def _act(request: Request) -> Reply:
         "SELECT name FROM characters WHERE id=?", (character,)).fetchone())
     if row is None:
         raise Refused("That character is no longer in the campaign.", 409)
+    choice = request.data.get("choice")
     request.table.act(
-        request.seat, character, row["name"], text, str(request.data.get("request") or "")[:100])
+        request.seat, character, row["name"], text, str(request.data.get("request") or "")[:100],
+        choice if type(choice) is int else None)
     return Reply(202, b"{}", "application/json")
 
 

@@ -847,7 +847,7 @@ def read_facts(world: dict, raw) -> dict:
             alike = _alike(text, (fact["text"] for fact in facts.values()))
             # When in doubt, a secret is not simply given away.
             (copies if alike else facts).setdefault(text.casefold(), {
-                "text": text, "needs_roll": entry.get("needs_roll") is not False})
+                "text": text, "needs_roll": entry.get("needs_roll") is not False, **({"where": where} if where else {})})
     if len(facts) < FACTS[2]:
         facts = {**facts, **copies}
     if len(facts) < FACTS[2]:
@@ -902,8 +902,6 @@ def fill(db, world: dict) -> None:
     for quest in world["quests"]:
         gm_actions.save_a_quest(db, {
             "name": quest["name"], "text": quest["text"], "description": quest["notes"]})
-    for fact in world["facts"]:
-        gm_actions.save_fact(db, fact)
     with db:
         db.execute("INSERT OR REPLACE INTO metadata (key, value) VALUES ('table_maybe', '[]')")  # all is new
         if world.get("things"):
@@ -911,13 +909,23 @@ def fill(db, world: dict) -> None:
                 (_dump({"filled": True}), place) for place in places.values()])
         doors = {_door(door): world_list.add_door(
             db, *(places[name] for name in door["ways"]), door["name"], door["state"]) for door in world.get("doors", ())}
+        added = {}
         for thing in (*world.get("things", ()), *world.get("matters", ())):
             weapon = _weapon(thing["name"]) if thing["sort"] == "weapon" else ""
-            world_list.add(
+            added[thing["name"]] = world_list.add(
                 db, {"person": ids[thing["person"]]} if thing.get("person") else {"place": thing["place"]},
                 thing["name"], thing["text"], thing["sort"], hidden=thing.get("hidden", False), spot=thing.get("spot", ""),
                 owner=ids.get(thing.get("owner")), opens=doors.get(thing.get("opens")),
                 kind=gm_actions._gear_items(db, [weapon])[0][0] if weapon else None)
+    for fact in world["facts"]:
+        # Telling a secret about a hidden thing brings the thing into view, so it has to be one that it names.
+        about = next((added[thing["name"]] for thing in world.get("matters", ()) if thing.get("hidden")
+                      and thing["name"].casefold() in fact["text"].casefold()), None)
+        where = fact.get("where")
+        gm_actions.save_fact(db, {**fact, "links": {
+            **({"who": ids[where]} if where in ids else {"place": where} if where in places else {}),
+            **({"about": about} if about else {})}})
+    with db:
         search.refresh(db)
 
 

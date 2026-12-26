@@ -65,7 +65,8 @@ def ensure_tables(db) -> None:
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         text TEXT NOT NULL,
         needs_roll INTEGER NOT NULL DEFAULT 0,
-        revealed_turn INTEGER
+        revealed_turn INTEGER,
+        links TEXT NOT NULL DEFAULT '{}'
     );
     CREATE TABLE IF NOT EXISTS table_scene (
         character_id INTEGER PRIMARY KEY
@@ -132,6 +133,12 @@ def ensure_tables(db) -> None:
         data TEXT NOT NULL
     );
     """)
+    if "links" not in {row[1] for row in db.execute("PRAGMA table_info(table_facts)")}:
+        try:
+            db.execute("ALTER TABLE table_facts ADD COLUMN links TEXT NOT NULL DEFAULT '{}'")
+        except sqlite3.OperationalError:  # fine when somebody else was faster
+            if "links" not in {row[1] for row in db.execute("PRAGMA table_info(table_facts)")}:
+                raise
     world.carry_over(db)
     from sakaki_gm.table import search  # it needs this file
 
@@ -177,8 +184,10 @@ def public_text(db, kind: str, ref) -> str:
     return row["text"] if row else ""
 
 
-def add_fact(db, text: str, *, needs_roll: bool = False) -> int:
-    """A secret the referee may release. ``needs_roll``: never without a roll."""
+def add_fact(db, text: str, *, needs_roll: bool = False, links: dict | None = None) -> int:
+    """A secret the referee may release. ``needs_roll``: never without a roll. ``links`` may name
+    the person who can tell it (``who``, an id) or the ``place`` where it is found, and the thing it is
+    ``about``, by its id. A secret without links can come out anywhere."""
     text = text.strip()
     if not text:
         raise ValueError("A fact needs text.")
@@ -186,8 +195,8 @@ def add_fact(db, text: str, *, needs_roll: bool = False) -> int:
         raise ValueError(f"Keep a fact under {MAX_FACT} characters, or make it two.")
     with db:
         return db.execute(
-            "INSERT INTO table_facts (text, needs_roll) VALUES (?, ?)",
-            (text, int(needs_roll)),
+            "INSERT INTO table_facts (text, needs_roll, links) VALUES (?, ?, ?)",
+            (text, int(needs_roll), json.dumps(links or {})),
         ).lastrowid
 
 
@@ -511,6 +520,8 @@ class Scene:
     searched: set[tuple[int, str]] = field(default_factory=set)
     # Round, the ids in order, and the id of whose turn it is.
     fight: dict | None = None
+    # Who can tell a secret, where it is found and what it is about, see ``add_fact``.
+    links: dict[str, dict] = field(default_factory=dict)
     # What ``search.remember`` found for this action, for the players and for the GM.
     hits: dict[str, list[tuple[str, str]]] = field(default_factory=dict)
     looked_up: dict[str, dict] = field(default_factory=dict)
@@ -841,7 +852,7 @@ def load_scene(db, played=None) -> Scene:
     recap = db.execute("SELECT text FROM table_recap WHERE id=1").fetchone()
     prompt = world_value(db, "prompt", "")
     open_facts = db.execute(
-        "SELECT id, text, needs_roll FROM table_facts WHERE revealed_turn IS NULL ORDER BY id"
+        "SELECT id, text, needs_roll, links FROM table_facts WHERE revealed_turn IS NULL ORDER BY id"
     ).fetchall()
     return Scene(
         location=location,
@@ -850,6 +861,7 @@ def load_scene(db, played=None) -> Scene:
         people=people,
         facts={f"F{row['id']}": row["text"] for row in open_facts},
         needs_roll={f"F{row['id']}" for row in open_facts if row["needs_roll"]},
+        links={f"F{row['id']}": read_sheet(row["links"]) for row in open_facts},
         known=[
             row["text"] for row in db.execute(
                 "SELECT text FROM table_facts WHERE revealed_turn IS NOT NULL "

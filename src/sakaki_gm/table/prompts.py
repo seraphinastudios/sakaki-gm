@@ -2653,6 +2653,8 @@ def what_happened(outcome: dict, facts: list[str]) -> list[str]:
             lines.append(f"Nothing else changes hands: {item['who']} still has {', '.join(item['keeps'])}.")
     lines += [f"{name} is on their feet and nobody's captive, so {name} is not taken along"
               f"{' and stays behind' if outcome['move_to'] else ''}." for name in outcome.get("not_along", ())]
+    lines += outcome.get("told", ())
+    lines += [f"There is no {thing} in sight, so nothing comes of that." for thing in outcome.get("lost") or ()]
     if change := outcome.get("party_change"):
         lines.append(_PARTY_CHANGES[change["change"]].format(**change))
     # They arrive first when somebody meets them there; otherwise they leave last.
@@ -2695,9 +2697,9 @@ def how_it_ends(scene: Scene, actor: Person, outcome: dict) -> list[str]:
     if not outcome.get("fight"):
         lines.append("The party neither found nor was given money, a key, a weapon, a map or a treasure, "
                      "beyond what stands above. People may promise something.")
-    held = outcome.get("item") or {}
+    gone = {(outcome.get("item") or {}).get("id"), *(deed["thing"] for deed in outcome.get("deeds", ()))}
     lines += [f"{p.name} still has: {item['name']}. The party knows it." for p in scene.people if p.party for item in p.items
-              if (item.get("properties") or {}).get(store.FROM_STORY) and item["id"] != held.get("id")][:5]
+              if (item.get("properties") or {}).get(store.FROM_STORY) and item["id"] not in gone][:5]
     lines += [f"The party has {name} with it, carried or led." for name in along]
     lines += [f"The party lets go of {name}." for name in outcome.get("let_go", ())]
     return lines

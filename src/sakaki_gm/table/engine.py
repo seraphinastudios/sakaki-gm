@@ -18,7 +18,7 @@ from dataclasses import dataclass, replace
 
 from sakaki_gm.character_db import delete_character, update_character
 from sakaki_gm.gm import _write_events
-from sakaki_gm.table import combat, companions, judge, moves, plans, prompts, rules, search, spells, store, world
+from sakaki_gm.table import combat, companions, deciding, judge, moves, plans, prompts, rules, search, spells, store, world
 from sakaki_gm.table.rules import TurnRefused
 from sakaki_gm.table.teller import Answer, NoAnswer, Question, Teller, _clean
 
@@ -170,6 +170,10 @@ class TurnEngine:
         self.asks_twice = hasattr(teller, "aside")
         # ``later(work)`` runs work() on the engine's thread after the turn. Set by the table.
         self.later = None
+        # Whether the judges pick moves over the list, or the referee of before decides.
+        self.by_list = False
+        # The buttons that wait for a player: who, the action, what each of them does, and which hero does it.
+        self._choices: dict[int, tuple[str, list, int, str | None]] = {}
         self._check: Question | None = None
         self.emit = emit
         self.rng = rng or random.SystemRandom()
@@ -186,8 +190,9 @@ class TurnEngine:
         ).fetchone()
         return dict(row) if row else None
 
-    def take_turn(self, actor_id: int, controls, action: str) -> Turn:
-        """Play one action. ``controls`` holds the ids this player may act for."""
+    def take_turn(self, actor_id: int, controls, action: str, choice: int | None = None) -> Turn:
+        """Play one action. ``controls`` holds the ids this player may act for, and ``choice`` is the
+        button they took when the judges disagreed about this same action."""
         # Square brackets are for what code says about a story.
         action = " ".join(_clean(str(action or "")).split()).replace("[", "(").replace("]", ")")
         if not action:
@@ -220,6 +225,12 @@ class TurnEngine:
                     if scene.fight
                     else rules.lie_still(scene, actor, self.rng)
                 )
+            elif self.by_list:
+                actor, verdict = self._by_list(scene, actor, set(controls), action, choice)
+                actor_id = actor.id
+                outcome = moves.play(self.db, scene, actor, verdict["moves"], self.rng, combat.carry_on,
+                                     companions.plan(scene, self.teller))
+                outcome["does"], outcome["lost"] = verdict["does"], verdict["lost"]
             else:
                 verdict = prompts.uses_what_is_gone(scene, actor, mine, action, store.given_away(self.db, actor.id))
                 if not verdict:
@@ -235,6 +246,29 @@ class TurnEngine:
                            else rules.resolve(scene, actor, verdict, *rest))
             turn_id = self._store_pending(actor_id, action, verdict, outcome)
             return self._finish(turn_id)
+
+    def _by_list(self, scene, actor, controls: set[int], action: str, choice: int | None) -> tuple:
+        """Who acts and their moves, from two judges or from the button that the player took."""
+        search.remember(self.db, scene, action)
+        decider = deciding.Decider(self.db, scene, actor, action, self.teller, self.asks_twice, controls)
+        waiting = self._choices.pop(actor.id, None)
+        if choice is not None:
+            said, options, hero, does = waiting or ("", [], 0, None)
+            who = scene.by_id(hero)
+            if said != action or not 0 <= choice < len(options) or who is None or hero not in {actor.id, *controls}:
+                raise TurnRefused("Things have changed since. Please say it again.")
+            found = options[choice][1]
+            if who is not actor:
+                decider = deciding.Decider(self.db, scene, who, action, self.teller, self.asks_twice)
+            decider.does = does
+        else:
+            try:
+                found = decider.decide()
+            except deciding.Ask as ask:
+                self._choices[actor.id] = action, ask.options, decider.actor.id, decider.does
+                raise
+        done = decider.finish(found)
+        return decider.actor, {**prompts.no_verdict(""), "moves": done, "does": decider.does, "lost": decider.lost}
 
     def _as_if_here(self, actor, who, action: str) -> bool:
         """Whether the action talks to somebody who is at another place. A short question, asked
@@ -390,6 +424,7 @@ class TurnEngine:
                 raise TurnRefused("Finish or drop the waiting turn first.")
             with self.db:
                 store.no_fight(self.db)
+            self._choices.clear()
 
     def resume(self, *, plainly: bool = False) -> Turn:
         """Tell the story of a stored turn, with the dice it already has.
@@ -446,6 +481,7 @@ class TurnEngine:
         """``create`` makes the people of the turn after the copy and gives the actor's id."""
         story = story or prompts.only_words(action, outcome)
         self.drop_check()  # not before: a refused action leaves the last story as it is
+        self._choices.clear()  # the world is another one now
         self.db.commit()
         row = self.db.execute("SELECT seq FROM sqlite_sequence WHERE name='table_turns'").fetchone()
         turn_id = (row["seq"] if row else 0) + 1
@@ -514,6 +550,7 @@ class TurnEngine:
                 outcome["item"] = None
             if outcome.get("deeds"):
                 outcome["deeds"] = moves.still(self.db, outcome["deeds"])
+                outcome["told"] = moves.told(scene, outcome)
             outcome["changes"] = turn_changes(now, scene.people, outcome, tally)
         place = scene.place
         if outcome["move_to"]:
@@ -820,6 +857,7 @@ class TurnEngine:
                 raise ChangedSinceTurn(changed)
             self.drop_check()
             self.snapshots.restore(turn_id)
+            self._choices.clear()
             self.emit("undone", turn_id)
             return turn_id
 
