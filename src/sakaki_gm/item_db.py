@@ -150,6 +150,7 @@ def create_item_instance(
     *,
     overrides: dict | None = None,
     commit: bool = False,
+    instance_id: str | None = None,
 ) -> str:
     archetype = db.execute(
         "SELECT object_id, name, description, properties "
@@ -158,7 +159,7 @@ def create_item_instance(
     ).fetchone()
     if archetype is None:
         raise sqlite3.IntegrityError(f"Unknown catalog item object: {archetype_id}")
-    instance_id = f"{ITEM_INSTANCE_PREFIX}{uuid.uuid4().hex}"
+    instance_id = instance_id or f"{ITEM_INSTANCE_PREFIX}{uuid.uuid4().hex}"
     props = dict(overrides or {})
     db.execute(
         """
@@ -555,12 +556,13 @@ def create_unique_item_instance(
     *,
     properties: dict | None = None,
     commit: bool = True,
+    instance_id: str | None = None,
 ) -> str:
     """Create an owned unique item with no archetype."""
     name = name.strip()
     if not name:
         raise ValueError("Instance name cannot be empty.")
-    instance_id = f"{ITEM_INSTANCE_PREFIX}{uuid.uuid4().hex}"
+    instance_id = instance_id or f"{ITEM_INSTANCE_PREFIX}{uuid.uuid4().hex}"
     db.execute(
         """
         INSERT INTO objects (

@@ -14,8 +14,7 @@ import json
 import uuid
 from collections import Counter
 from collections.abc import Iterable
-from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from sakaki_gm.campaign_roles import ALLYISH_ROLE_TOKENS, PLAYERISH_ROLE_TOKENS, campaign_role_tokens
@@ -227,20 +226,13 @@ def _held(db, holder: str, thing: str):
     return None
 
 
-def _take(db, person_id: int, thing: str, amount: int) -> tuple[int, dict, bool]:
-    """So many fewer of a thing. Gives how many there were to take, what the link said of them,
-    and whether that was all."""
+def _take(db, person_id: int, thing: str, amount: int) -> tuple[int, bool]:
+    """So many fewer of a thing. Gives how many there were to take, and whether that was all."""
     link = _held(db, get_character_inventory_container(db, person_id), thing)
     if link is None:
-        return 0, {}, False
-    properties = _read(link["properties"])
-    had = _count(properties)
-    if amount < had:
-        db.execute("UPDATE object_links SET properties=? WHERE id=?",
-                   (_dump({**properties, "quantity": had - amount}), link["id"]))
-        return amount, properties, False
-    db.execute("DELETE FROM object_links WHERE id=?", (link["id"],))
-    return had, properties, True
+        return 0, False
+    taken = min(amount, _count(_read(link["properties"])))
+    return taken, _fewer(db, link, amount)
 
 
 def _gone(db, thing: str, how: str) -> None:
@@ -253,38 +245,101 @@ def _gone(db, thing: str, how: str) -> None:
 
 def spend(db, person_id: int, thing: str, amount: int = 1, how: str = "used up") -> int:
     """So many of a thing are used up. Gives how many there were."""
-    taken, _properties, all_of_it = _take(db, person_id, thing, amount)
+    taken, all_of_it = _take(db, person_id, thing, amount)
     if all_of_it:
         _gone(db, thing, how)
     return taken
 
 
-def hand(db, person_id: int, thing: str, to: dict, amount: int = 1) -> int:
-    """So many of a thing go from a person to another one, or are put down at a place."""
+def hand(db, person_id: int, thing: str, to: dict, amount: int = 1, new: str | None = None) -> str | None:
+    """So many of a thing go from a person to another one, or are put down at a place. Gives the
+    thing as it is there: ``new`` when the giver keeps some, or a stack that it was laid on."""
     holder = _holder(db, to)
-    taken, _properties, all_of_it = _take(db, person_id, thing, amount)
+    taken, all_of_it = _take(db, person_id, thing, amount)
     if not taken:
-        return 0
+        return None
     if not all_of_it:  # the giver keeps some, so these become a thing of their own
-        thing = _copy(db, thing)
-    _lay(db, holder, thing, taken)
-    return taken
+        thing = _copy(db, thing, new)
+    return _lay(db, holder, thing, taken)
 
 
-def pick_up(db, person_id: int, place: str, thing: str) -> int:
-    """One of a thing that lies at a place, by the place's name."""
+def pick_up(db, person_id: int, place: str, thing: str, amount: int = 1, new: str | None = None) -> str | None:
+    """So many of a thing that lies at a place, by the place's name. Gives it like ``hand``."""
     link = next(filter(None, (_held(db, at, thing) for at in _all_places(db, place))), None)
     if link is None:
-        return 0
+        return None
+    if some := (had := _count(_read(link["properties"]))) > amount:
+        thing = _copy(db, thing, new)
+    _fewer(db, link, amount)
+    return _lay(db, get_character_inventory_container(db, person_id), thing, amount if some else had)
+
+
+def _fewer(db, link, amount: int) -> bool:
+    """Takes so many off a link. Whether that was all."""
     properties = _read(link["properties"])
-    if (had := _count(properties)) > 1:
+    if (had := _count(properties)) > amount:
         db.execute("UPDATE object_links SET properties=? WHERE id=?",
-                   (_dump({**properties, "quantity": had - 1}), link["id"]))
-        thing = _copy(db, thing)
-    else:
-        db.execute("DELETE FROM object_links WHERE id=?", (link["id"],))
-    _lay(db, get_character_inventory_container(db, person_id), thing, 1)
-    return 1
+                   (_dump({**properties, "quantity": had - amount}), link["id"]))
+        return False
+    db.execute("DELETE FROM object_links WHERE id=?", (link["id"],))
+    return True
+
+
+def _link_of(db, thing: str):
+    return db.execute("SELECT * FROM object_links WHERE relation='contains' AND to_object_id=? ORDER BY id",
+                      (thing,)).fetchone()
+
+
+def break_up(db, thing: str, place: str, pieces: list[dict], how: str) -> str | None:
+    """One of a thing, or a door, is broken. Its pieces and what was in it lie at the place, and
+    the pieces belong to whoever owned it. They are plain, whatever they are called."""
+    door, link = _kind(db, thing) == DOOR, _link_of(db, thing)
+    if not door and link is None or "gone" in _read(_properties(db, thing)):
+        return None
+    floor = _holder(db, {"place": place})
+    if door or _fewer(db, link, 1):
+        for inside in db.execute("SELECT * FROM object_links WHERE relation='contains' AND from_object_id=?",
+                                 (thing,)).fetchall():
+            db.execute("DELETE FROM object_links WHERE id=?", (inside["id"],))
+            _link(db, floor, inside["to_object_id"], _count(_read(inside["properties"])))
+        _gone(db, thing, how)
+    for piece in pieces:
+        create_unique_item_instance(db, piece["name"], properties={"sort": PLAIN, "made_from": thing},
+                                    commit=False, instance_id=piece["id"])
+        _link(db, floor, piece["id"], piece["count"])
+        db.execute("INSERT INTO object_links (relation, from_object_id, to_object_id) SELECT relation, ?, to_object_id "
+                   "FROM object_links WHERE relation='owned_by' AND from_object_id=?", (piece["id"], thing))
+    return thing
+
+
+def make(db, thing: str, amount: int, powers: dict, new: str | None = None) -> str | None:
+    """Something that is held gets the numbers of a weapon. ``new``: only so many of it, as a
+    thing of their own."""
+    link = _link_of(db, thing)
+    if link is None:
+        return None
+    if new:
+        holder = link["from_object_id"]
+        made = _copy(db, thing, new)
+        _fewer(db, link, amount)
+        _link(db, holder, made, amount)
+        thing = made
+    db.execute("UPDATE objects SET properties=? WHERE object_id=?",
+               (_dump({**_read(_properties(db, thing)), **powers}), thing))
+    return thing
+
+
+def set_state(db, thing: str, state: str) -> str | None:
+    """A door or a chest is open, closed or locked from now on."""
+    if "state" not in (sheet := _read(_properties(db, thing))) or "gone" in sheet:
+        return None
+    db.execute("UPDATE objects SET properties=? WHERE object_id=?", (_dump({**sheet, "state": state}), thing))
+    return thing
+
+
+def _properties(db, thing: str):
+    row = db.execute("SELECT properties FROM objects WHERE object_id=?", (thing,)).fetchone()
+    return row and row["properties"]
 
 
 def get(db, person_id: int, name: str) -> None:
@@ -297,23 +352,23 @@ def get(db, person_id: int, name: str) -> None:
     _link(db, get_character_inventory_container(db, person_id), thing, 1)
 
 
-def _copy(db, thing: str) -> str:
-    copy = _twin(db, thing)
+def _copy(db, thing: str, new: str | None = None) -> str:
+    copy = _twin(db, thing, new)
     db.execute("INSERT INTO object_links (relation, from_object_id, to_object_id) SELECT relation, ?, to_object_id "
                "FROM object_links WHERE relation='owned_by' AND from_object_id=?", (copy, thing))
     return copy
 
 
-def _twin(db, thing: str) -> str:
+def _twin(db, thing: str, new: str | None = None) -> str:
     row = db.execute("SELECT * FROM objects WHERE object_id=?", (thing,)).fetchone()
     if row["object_type"] == "item":
-        return create_item_instance(db, thing)
+        return create_item_instance(db, thing, instance_id=new)
     if of := archetype_id_for_instance(db, thing):
-        copy = create_item_instance(db, of, overrides=_read(row["properties"]))
+        copy = create_item_instance(db, of, overrides=_read(row["properties"]), instance_id=new)
         # Its catalog entry may have another name by now.
         db.execute("UPDATE objects SET name=?, description=? WHERE object_id=?", (row["name"], row["description"], copy))
         return copy
-    copy = f"{ITEM_INSTANCE_PREFIX}{uuid.uuid4().hex}"
+    copy = new or f"{ITEM_INSTANCE_PREFIX}{uuid.uuid4().hex}"
     db.execute("INSERT INTO objects (object_id, name, object_type, geography_kind, description, properties) "
                "VALUES (?, ?, ?, ?, ?, ?)", (copy, row["name"], row["object_type"], row["geography_kind"],
                                                row["description"], row["properties"]))
@@ -326,19 +381,21 @@ def _link(db, holder: str, thing: str, amount: int) -> None:
                (holder, thing, _dump({"quantity": amount, "attuned": False, "equipment_location": "", "hidden": False})))
 
 
-def _lay(db, holder: str, thing: str, amount: int) -> None:
-    """Into a bag or down at a place, onto a stack of just such things if there is one."""
+def _lay(db, holder: str, thing: str, amount: int) -> str:
+    """Into a bag or down at a place, onto a stack of just such things if there is one. Gives
+    the thing or that stack."""
     if (same := _stack(db, holder, thing)) is None:
         _link(db, holder, thing, amount)
-        return
-    link, properties = same
+        return thing
+    link, properties, stack = same
     db.execute("UPDATE object_links SET properties=? WHERE id=?",
                (_dump({**properties, "quantity": _count(properties) + amount}), link))
     _gone(db, thing, "put with others of its kind")
+    return stack
 
 
-def _stack(db, holder: str, thing: str) -> tuple[int, dict] | None:
-    """The link to just such a thing there, with its properties. Nothing that is worn, no bag,
+def _stack(db, holder: str, thing: str) -> tuple[int, dict, str] | None:
+    """The link to just such a thing there, with its properties and the thing. Nothing that is worn, no bag,
     and nothing that somebody wrote by hand: two of those only look alike."""
     def alike(object_id: str):
         row = db.execute("SELECT name, description, properties, object_type FROM objects WHERE object_id=?",
@@ -357,7 +414,7 @@ def _stack(db, holder: str, thing: str) -> tuple[int, dict] | None:
         properties = _read(link["properties"])
         if (wanted and link["to_object_id"] != thing and alike(link["to_object_id"]) == wanted
                 and not _unseen(properties, place) and not (properties.get("attuned") or properties.get("equipment_location"))):
-            return link["id"], properties
+            return link["id"], properties, link["to_object_id"]
     return None
 
 
@@ -462,7 +519,7 @@ def doors_at(db, place: str) -> list[dict]:
             "SELECT o.object_id, o.name, o.properties, t.name AS other FROM object_links l "
             "JOIN objects o ON o.object_id = json_extract(l.properties, '$.door') "
             "JOIN objects t ON t.object_id = CASE l.from_object_id WHEN ? THEN l.to_object_id ELSE l.from_object_id END "
-            "WHERE l.relation='route' AND json_valid(l.properties) AND ? IN (l.from_object_id, l.to_object_id)", (place, place)):
+            "WHERE l.relation='route' AND json_extract(o.properties, '$.gone') IS NULL AND json_valid(l.properties) AND ? IN (l.from_object_id, l.to_object_id)", (place, place)):
         found.setdefault(row["object_id"], {
             "id": row["object_id"], "name": row["name"], "to": row["other"], "state": _read(row["properties"]).get("state", "closed")})
     return list(found.values())
@@ -490,6 +547,22 @@ class Held:
     name: str
     holder: str
     amount: int
+    hidden: bool = False
+    # Whose it is, when somebody wrote that down: "person 3".
+    owner: str = ""
+    # What its entry and its kind say of it.
+    sheet: dict = field(default_factory=dict)
+    # An entry of the catalog itself, which may be in many bags of an old campaign.
+    shared: bool = False
+
+    @property
+    def powers(self) -> dict:
+        """What it can do. Only code gives this, never a name and never a model."""
+        return {key: self.sheet[key] for key in ("weapon", "better", "opens") if self.sheet.get(key)}
+
+    @property
+    def sort(self) -> str:
+        return self.sheet.get("sort") or ("weapon" if self.sheet.get("weapon") or self.sheet.get("armor") else PLAIN)
 
 
 @dataclass
@@ -501,6 +574,15 @@ class List:
     things: list[Held] = field(default_factory=list)
     # What has two holders. A turn may not add to these.
     doubled: set[str] = field(default_factory=set)
+    # How doors and chests are, by their id.
+    states: dict[str, str] = field(default_factory=dict)
+
+    def copy(self) -> List:
+        return List(self.party, self.place, {key: replace(one) for key, one in self.people.items()},
+                    [replace(held) for held in self.things], set(self.doubled), dict(self.states))
+
+    def find(self, thing) -> Held | None:
+        return next((held for held in self.things if held.thing == thing), None)
 
     def above(self) -> dict[str, str]:
         """What each thing is in, for asking ``root`` about many of them."""
@@ -547,9 +629,13 @@ def look(db, people) -> List:
                        "WHERE relation='contains' ORDER BY id").fetchall()
     bags = {link["to_object_id"]: owners[link["from_object_id"]] for link in links
             if link["from_object_id"] in owners and _read(link["properties"]).get("role") == "inventory"}
+    owned = {row["from_object_id"]: owners[row["to_object_id"]] for row in db.execute(
+        "SELECT from_object_id, to_object_id FROM object_links WHERE relation='owned_by'")
+        if row["to_object_id"] in owners}
     holders = Counter()
     for link in links:
         thing, holder = objects.get(link["to_object_id"]), link["from_object_id"]
+        kind = objects.get(kinds.get(link["to_object_id"]), thing)
         if thing is None or thing["object_id"] in bags or thing["object_type"] not in _NO_HOLDERS:
             continue
         if thing["object_type"] != "item":  # a kind of thing may be in many bags of an old campaign
@@ -557,25 +643,45 @@ def look(db, people) -> List:
         above = objects.get(holder)
         named = above is not None and above["object_type"] not in _NO_HOLDERS
         # What the sheet shows: its own name, or else that of its kind.
-        name = _read(thing["properties"]).get("name") or objects.get(kinds.get(thing["object_id"]), thing)["name"]
+        sheet = _read(thing["properties"])
+        if kind is not thing:
+            sheet = {**_read(kind["properties"]), **sheet}
+        name, said = _read(thing["properties"]).get("name") or kind["name"], _read(link["properties"])
         at = "" if holder == NOWHERE else above["name"] if named else ""
         now.things.append(Held(
             thing["object_id"], str(name),
             bags.get(holder) or owners.get(holder) or (f"at {_same(at)}" if named else holder),
-            _count(_read(link["properties"]))))
+            _count(said), _unseen(said, named and holder not in owners), owned.get(thing["object_id"], ""), sheet,
+            thing["object_type"] == "item"))
+        if sheet.get("state"):
+            now.states[thing["object_id"]] = sheet["state"]
+    now.states |= {door["object_id"]: sheet.get("state", "closed") for door in objects.values()
+                   if door["object_type"] == DOOR and "gone" not in (sheet := _read(door["properties"]))}
     now.doubled = {thing for thing, many in holders.items() if many > 1}
     return now
 
 
-def change(db, what: dict) -> None:
-    """One of the fixed changes. Hit points and who belongs to the party are kept elsewhere."""
+def change(db, what: dict) -> str | None:
+    """One of the fixed changes. Hit points and who belongs to the party are kept elsewhere.
+    Gives the thing it is about as it is afterwards, or None when there is no such thing."""
     do = what["do"]
     if do == "spend":
-        spend(db, what["who"], what["thing"], what["amount"])
+        return what["thing"] if spend(db, what["who"], what["thing"], what["amount"]) else None
     elif do == "hand":
-        hand(db, what["who"], what["thing"], what["to"], what["amount"])
+        return hand(db, what["who"], what["thing"], what["to"], what["amount"], what.get("new"))
     elif do == "pick up":
-        pick_up(db, what["who"], what["place"], what["thing"])
+        return pick_up(db, what["who"], what["place"], what["thing"], what.get("amount", 1), what.get("new"))
+    elif do == "break":
+        return break_up(db, what["thing"], what["place"], what["pieces"], what["how"])
+    elif do == "make":
+        return make(db, what["thing"], what["amount"], what["powers"], what.get("new"))
+    elif do == "state":
+        return set_state(db, what["thing"], what["state"])
+    elif do == "reveal":
+        if _link_of(db, what["thing"]) is None:
+            return None
+        _hide(db, what["thing"], False)
+        return what["thing"]
     elif do == "get":
         get(db, what["who"], what["name"])
     elif do == "go":
@@ -584,11 +690,12 @@ def change(db, what: dict) -> None:
         put(db, what["who"], place_id(db, what["place"], make=True), hidden=what["hidden"], away=what["away"])
     else:
         raise ValueError(f"Unknown change: {do}")
+    return None
 
 
 def expected(before: List, changes: list[dict]) -> List:
     """What the list has to be after these changes, worked out without the campaign file."""
-    now = deepcopy(before)
+    now = before.copy()
 
     def lose(holder: str, thing: str, amount: int) -> tuple[Held, int] | None:
         held = next((h for h in now.things if h.thing == thing and now.root(h.holder) == holder), None)
@@ -598,11 +705,12 @@ def expected(before: List, changes: list[dict]) -> List:
         held.amount -= amount
         return held, amount
 
-    def give(held: Held, amount: int, holder: str) -> None:
+    def give(held: Held, amount: int, holder: str, new: str | None = None) -> Held:
         if held.amount:
-            now.things.append(Held(f"{held.thing} (some)", held.name, holder, amount))
-        else:  # all of it, with what is inside
-            held.holder, held.amount = holder, amount
+            now.things.append(held := replace(held, thing=new or f"{held.thing} (some)", shared=False))
+        # Otherwise all of it, with what is inside.
+        held.holder, held.amount, held.hidden = holder, amount, False
+        return held
 
     for what in changes:
         do, someone = what["do"], now.people.get(what.get("who"))
@@ -614,12 +722,35 @@ def expected(before: List, changes: list[dict]) -> List:
         elif do == "hand":
             if lost := lose(me, what["thing"], what["amount"]):
                 to = what["to"]
-                give(*lost, f"person {to['person']}" if "person" in to else f"at {_same(to['place'])}")
+                give(*lost, to["id"] if "id" in to else f"person {to['person']}" if "person" in to
+                     else f"at {_same(to['place'])}", what.get("new"))
         elif do == "pick up":
-            if lost := lose(f"at {_same(what['place'])}", what["thing"], 1):
-                give(*lost, me)
+            if lost := lose(f"at {_same(what['place'])}", what["thing"], what.get("amount", 1)):
+                give(*lost, me, what.get("new"))
         elif do == "get":
             now.things.append(Held("", what["name"], me, 1))
+        elif do == "break":
+            floor, held = f"at {_same(what['place'])}", now.find(what["thing"])
+            if held:
+                held.amount -= 1
+            if not held or not held.amount:
+                now.states.pop(what["thing"], None)
+                for inside in now.things:
+                    if inside.holder == what["thing"]:
+                        inside.holder, inside.hidden = floor, False
+            now.things += [Held(piece["id"], piece["name"], floor, piece["count"], owner=held.owner if held else "")
+                           for piece in what["pieces"]]
+        elif do == "make":
+            if held := now.find(what["thing"]):
+                if what.get("new"):
+                    held.amount -= what["amount"]
+                    now.things.append(held := replace(held, thing=what["new"], amount=what["amount"], hidden=False))
+                held.sheet = {**held.sheet, **what["powers"]}
+        elif do == "state":
+            now.states[what["thing"]] = what["state"]
+        elif do == "reveal":
+            for held in now.things:
+                held.hidden &= held.thing != what["thing"]
         elif do == "join":
             someone.party, someone.at, someone.hidden, someone.away = True, None, False, False
         elif do == "leave":
@@ -662,10 +793,31 @@ def check(before: List, after: List, changes: list[dict]) -> None:
                 someone = after.people.get(int(holder.removeprefix("person ")))
                 holder = someone.name if someone else holder
             wrong.append(f'"{key[1]}" with {holder}: {has[key]} and not {had[key]}.')
+    old, new = _single(want), _single(after)
+    for thing in old.keys() & new.keys():
+        if old[thing].hidden != new[thing].hidden:
+            wrong.append(f'"{new[thing].name}" {"is hidden" if new[thing].hidden else "came into view"} without a move.')
+        if old[thing].powers != new[thing].powers:
+            wrong.append(f'"{new[thing].name}" can do something else than before.')
+        if old[thing].owner != new[thing].owner:
+            wrong.append(f'"{new[thing].name}" belongs to somebody else.')
+    if want.states != after.states:
+        wrong.append("A door or a chest is not as the turn left it.")
+    for what in changes:  # who may do it
+        doer, holder = before.people.get(what.get("by")), before.people.get(what.get("who"))
+        if doer and doer.hp is not None and doer.hp <= 0:
+            wrong.append(f"{doer.name} lies there and does something.")
+        if doer and holder and holder.party and holder is not doer and not what.get("won"):
+            wrong.append(f"{doer.name} decides about what {holder.name} has.")
     wrong += [f"A thing has two holders: {next((h.name for h in after.things if h.thing == thing), thing)}."
               for thing in sorted(after.doubled - before.doubled)]
     if wrong:
         raise Broken(wrong)
+
+
+def _single(now: List) -> dict[str, Held]:
+    many = Counter(held.thing for held in now.things)
+    return {held.thing: held for held in now.things if held.thing and many[held.thing] == 1}
 
 
 # --- old campaigns ---------------------------------------------------------------
