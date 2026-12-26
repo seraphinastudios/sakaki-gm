@@ -166,7 +166,7 @@ It matters when somebody would be hit, held or hurt, something changes hands, br
   right, it is played.
 - **Otherwise the player is asked**, with buttons: "Tess chops the table" / "Tess strikes Odile" / "Something else: I'll write it again".
   One tap, and the turn goes on without asking a model again.
-- A blow or a harmful spell at somebody peaceful or helpless always needs both, or the player's word.
+- A blow or a harmful spell at somebody peaceful or helpless always needs both, or the player's word. If it stands beside talk, the player is asked anyway.
 - It costs no turn, and each action is asked about once at most. The buttons show only public things and moves that code would allow.
 - **The second judge is late:** the reading counts, except for such a blow. That is asked.
 - **The reading doesn't come:** as today, "Please try again", and nothing is lost.

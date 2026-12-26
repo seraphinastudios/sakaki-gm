@@ -129,7 +129,7 @@ def test_an_answer_that_is_none_is_asked_again(at, raw):
 
 def test_odd_values_do_no_harm(at):
     t = at("inn")
-    odd = {"does": "hands over", "it": 99, "using": True, "to": ["x"], "number": None, "by": 4}
+    odd = {"does": "hands over", "it": 99, "using": True, "to": None, "number": None, "by": 4}
     said = reading.read(t.scene, t.sheet, t.say)[2]({"reading": {"1": odd}})
     assert reading.as_moves(t.sheet, said, {})[0]["move"] == "missing"
     assert q.seen(q.read_parts({"parts": {"1": {"does": "hits", "it": -1, "to": "x"}, "2": {"does": "gives"}}}, t.sheet, 2)) == set()

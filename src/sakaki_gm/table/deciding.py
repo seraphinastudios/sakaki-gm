@@ -68,7 +68,6 @@ class Decider:
         """The reading without its small slips. Raises when it is about somebody who is elsewhere, and for what can't be."""
         if gone := next((move for move in found if move["move"] == "away"), None):
             raise not_here(self.scene.by_id(gone["what"]).known_as)
-        self.does = q.without_claims(found, self.action)
         if any(move["move"] == "missing" and move["for"] == "cast" for move in found):
             raise TurnRefused(_SENTENCES[UNKNOWN_SPELL].format(name=self.actor.name))
         found = self.tidy(q.settle_counts(self.on_the_list(found), self.now))
@@ -76,15 +75,16 @@ class Decider:
             other = self.scene.by_id(move["what"]) if move["move"] == "strike" and isinstance(move["what"], int) else None
             if other and not other.party and not move["finish"] and self.tally.down(other) and not self.tally.dead(other):
                 raise TurnRefused(f"{other.name} is already down.")
-            if move["move"] == "strike" and isinstance(move["what"], str) and not self.named(move["what"]):
-                raise TurnRefused(reading.NOBODY)  # never a thing in place of a goblin
         for move in found:
             if move.get("count") == "?":
                 if q.effects([move], self.actor, self.now):
-                    raise TurnRefused(f"How many of the {self.name(move['what'])}? Please say it with a number.")
+                    raise self.how_many(move)
                 move["count"] = 1
         self.together(found)
-        return found
+        return reading.at_most(found)
+
+    def how_many(self, move: dict) -> TurnRefused:
+        return TurnRefused(f"How many of the {self.name(move['what'])}? Please say it with a number.")
 
     def parts_kept(self, parts: dict[int, tuple]) -> dict[int, tuple]:
         """What the second judge saw. "I keep five and give Bram the rest": what somebody gives to themselves is not in the rest."""
@@ -110,9 +110,7 @@ class Decider:
 
     def other(self, seen: set[tuple], found: list[dict], parts: dict[int, tuple]) -> list[dict]:
         """What the second judge saw, as moves. How many it can't say is one, if the player says so."""
-        made = q.as_moves(seen, found, self.actor, self.now, parts)
-        if len(made) > moves.MOST:  # half of it is not what was meant
-            raise TurnRefused("That is a lot at once. One after the other, please.")
+        made = reading.at_most(q.as_moves(seen, found, self.actor, self.now, parts))
         return [{**move, "count": 1, "guessed": True} if move.get("count") == "?" else move for move in made]
 
     def tidy(self, found: list[dict]) -> list[dict]:
@@ -142,10 +140,14 @@ class Decider:
 
     def named(self, thing: str) -> bool:
         """Whether the action names this thing. For a goblin who isn't here a model may take the table."""
-        said, held = set(prompts._words(self.action)), self.now.find(thing)
-        return not (held and held.sort == "money") and any(
+        said = set(prompts._words(self.action))
+        return any(
             word in said or len(word) > 3 and any(len(one) > 3 and (one in word or word in one) for one in said)
             for word in prompts._words(self.name(thing)))
+
+    def is_money(self, thing: str) -> bool:
+        held = self.now.find(thing)
+        return bool(held) and held.sort == "money"
 
     def as_other(self, other: Person) -> list[dict]:
         """Another hero of this player acts, so the list and the questions are about them."""
@@ -194,7 +196,9 @@ class Decider:
         return [self.looked_up(move) if move["move"] == "missing" else move for move in found]
 
     def looked_up(self, move: dict) -> dict:
-        lines = [line for line in (*self.sheet.lines, *self.sheet.rest) if line.kind in ("mine", "theirs", "here", "door")]
+        # Who takes or buys a torch wants another one than their own.
+        kinds = ("theirs", "here", "door") if move["for"] == "take" else ("mine", "theirs", "here", "door")
+        lines = [line for line in (*self.sheet.lines, *self.sheet.rest) if line.kind in kinds]
         fits = prompts._meant_thing([{"name": line.name, "hidden": False, "line": line} for line in lines], move["words"])
         if move["for"] in ("take", "give", "use", "open", "break", "make") and fits:
             return {**move, "move": move["for"], "what": fits["line"].ref}

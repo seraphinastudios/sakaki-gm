@@ -150,15 +150,6 @@ def how_many(count: int | str | None, amount: int) -> int | str | None:
     return {"all": amount, "half": max(amount // 2, 1)}.get(count, count)
 
 
-def without_claims(found: list[dict], action: str) -> str | None:
-    """The player's text without the parts that only claim something, or None when there are none."""
-    claims = {move.get("part") for move in found if move["move"] == "claim"} - {
-        move.get("part") for move in found if move["move"] != "claim"}
-    parts = [action[a:b] for a, b in prompts.parts(action)]
-    kept = "".join(part for number, part in enumerate(parts, 1) if number not in claims).strip()
-    return kept if kept != action.strip() else None
-
-
 def settle_counts(found: list[dict], now: world.List) -> list[dict]:
     """"All" and "half" of what there is. A "?" stays only where there are several to take or give."""
     for move in found:
@@ -383,6 +374,8 @@ def label(found: list[dict], actor: Person, scene: Scene, now: world.List) -> st
         words = _LABELS[kind]
         if kind == "give" and not isinstance(move.get("to"), int):
             words = "puts {what} into {to}" if move.get("to") in now.states else "puts down {what}"
+        if kind == "use" and isinstance(move.get("to"), int) and move["to"] != actor.id:
+            words = "uses {what} for {to}"
         if kind == "rest" and move.get("how") == "night":
             words = "sleeps until morning"
         if kind == "say" and move.get("to") is None:
