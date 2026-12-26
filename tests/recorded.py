@@ -19,6 +19,8 @@ KINDS = {"moves": "moves", "parts": "changes", "how_hard": "hard", "secret": "se
 
 def kind(schema: dict) -> str:
     keys = schema["properties"]
+    if "moves" in keys and "say" not in keys["moves"]["items"]["properties"]["do"]["enum"]:
+        return "again"  # judge A once more, when it said "just talk"
     return next((KINDS[key] for key in keys if key in KINDS), "")
 
 
