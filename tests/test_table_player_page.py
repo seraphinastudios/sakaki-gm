@@ -115,6 +115,7 @@ class FakeTable:
                 "live": self.live and dict(self.live),
                 "location": "The Wick and Barrel inn", "exits": ["The old mill", "The river road"],
                 "place_text": "A low, smoky inn where the river road meets the forest.",
+                "things": ["Long table", "Clay mugs (6)"], "doors": [{"name": "Oak door", "to": "The river road", "state": "closed"}],
                 "mine": [tess, wren] if seat == 1 else [bram],
                 "party": [other(bram, "Avery")] if seat == 1 else [other(tess, "Zoey"), other(wren, "Zoey")],
                 "here": [

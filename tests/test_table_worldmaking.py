@@ -275,9 +275,9 @@ def test_the_demo_is_the_same_adventure_with_two_players(tmp_path):
 def test_everything_public_is_asked_before_everything_secret():
     world, teller = made_world(heroes=2)
     steps = [step for step, _text in teller.asked]
-    assert steps == ["language", "places", "people", "opening", "hero", "hero", "story", "story",
-                     "story", "best", "secrets", "finds", "facts"]
-    for step, text in teller.asked[:6]:
+    assert steps == ["language", "places", "people", "opening", *["things"] * 4, "hero", "hero", "story", "story",
+                     "story", "best", "matters", "secrets", "finds", "facts"]
+    for step, text in teller.asked[:10]:
         assert "ZZ" not in text and "secret" not in text.casefold().replace("no secret", "").replace(
             "secret knowledge", ""), step
     # The opening is only about what is in view there.
@@ -307,7 +307,7 @@ def test_trying_again_goes_on_at_the_failed_step(play, capsys):
     _app, gm = play(world)
     post(gm, "make", wish=WISH, level=1, heroes=0)
     failed = wait_for(lambda: (seen(gm)["making"] or {}).get("failed") and seen(gm)["making"])
-    assert failed == {"failed": True, "error": FAILED, "number": 11, "of": 12,
+    assert failed == {"failed": True, "error": FAILED, "number": 16, "of": 17,
                       "step": "What everybody hides and what can be found out"}
     world.answers["facts"] = FACTS
     assert post(gm, "again")[0] == 200
@@ -432,10 +432,10 @@ def test_three_stories_are_written_at_once_and_the_best_wins(play):
     app, gm = play(world)
     post(gm, "make", wish="", level=1, heroes=0)
     wait_for(lambda: world.now == 3)
-    assert seen(gm)["making"] == {"failed": False, "error": "", "number": 4, "of": 11,
+    assert seen(gm)["making"] == {"failed": False, "error": "", "number": 8, "of": 16,
                                   "step": "Thinking up what is behind it"}
     world.go.release()
-    wait_for(lambda: (seen(gm)["making"] or {}).get("number") == 5)
+    wait_for(lambda: (seen(gm)["making"] or {}).get("number") == 9)
     world.go.release(2)
     finished(gm)
     assert world.most == 3
@@ -449,7 +449,7 @@ def test_a_turn_stops_all_writers_and_what_they_finished_is_kept(play):
     world = Thinks(may_answer=1)
     app, gm = play(world)
     post(gm, "make", wish="", level=1, heroes=0)
-    wait_for(lambda: (seen(gm)["making"] or {}).get("number") == 5)
+    wait_for(lambda: (seen(gm)["making"] or {}).get("number") == 9)
     app.helper.turn_begins()
     wait_for(lambda: world.now == 0)
     assert world.begun == 3
@@ -567,7 +567,7 @@ def test_a_fact_says_who_or_where():
         {"where": "nowhere", "text": "He is lost."}]})
     assert [fact["text"] for fact in world["facts"]] == [
         "Sela puts the light out.", "A key hangs under the planks. (Long Pier)",
-        "Brin sells lamp oil.", "He is lost."]
+        "Brin sells lamp oil.", "He is lost. (Sela)"], "without a source it belongs to the clue in the same place"
 
 
 def test_the_opening_does_not_say_the_introduction_again():

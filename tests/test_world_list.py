@@ -209,6 +209,19 @@ def test_the_thing_that_is_taken_is_the_one_on_the_list(tmp_path):
         "taking a thing does not make it theirs")
 
 
+def test_what_the_game_master_prepared_on_the_desk_stays_out_of_sight(tmp_path):
+    db, _path, ids = campaign(tmp_path)
+    inn = create_object(db, "The inn", "The inn", "location")
+    chest = item_db.create_unique_item_instance(db, "Zanzibar chest")
+    create_object_link(db, "contains", inn, chest)
+    with db:
+        coin = world.add(db, {"person": ids.tess}, "Lucky coin")
+        world.hand(db, ids.tess, coin, {"place": "The inn"})
+    scene = store.load_scene(db)
+    assert prompts.around(scene.things) == ["Lucky coin"], "only what somebody put down before their eyes"
+    assert "Zanzibar chest (hidden" in str(prompts._things_for_gm(scene))
+
+
 def test_a_door_is_on_the_way_and_no_place(tmp_path):
     db, _path, _ids = campaign(tmp_path)
     inn = create_object(db, "The inn", "The inn", "location")
@@ -221,4 +234,4 @@ def test_a_door_is_on_the_way_and_no_place(tmp_path):
     assert scene.exits == ["The mill"] and scene.places == ["The inn", "The mill"]
     assert scene.doors == [{"name": "Oak door", "to": "The mill", "state": "locked"}]
     assert world.doors_at(db, mill)[0]["to"] == "The inn"
-    assert not search.find(db, "Oak door", whom="GM")
+    assert not search.find(db, "Oak door", whom=search.GM)

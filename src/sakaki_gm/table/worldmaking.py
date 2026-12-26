@@ -836,10 +836,10 @@ def read_facts(world: dict, raw) -> dict:
     for number, entry in enumerate(_entries(raw, "facts")[:FACTS[1]]):
         text = _field(entry, "text", 300)
         if text:
+            where = _meant(entry.get("where"), [*_names(world["places"]), *people])
             # They follow the clues, so nothing is left that nobody and no place could tell.
-            where = _meant(entry.get("where"), [*_names(world["places"]), *people]) or (
-                clues[min(number, len(clues) - 1)]["where"] if clues else "")
-            text = _with_source(text, where, people)
+            text = _with_source(text, where, people) if where else _with_source(
+                text, clues[min(number, len(clues) - 1)]["where"] if clues else "", [])
             alike = _alike(text, (fact["text"] for fact in facts.values()))
             # When in doubt, a secret is not simply given away.
             (copies if alike else facts).setdefault(text.casefold(), {
