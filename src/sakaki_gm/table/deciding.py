@@ -80,14 +80,14 @@ class Decider:
             return self.second_alone(parts)
         found = self.ready(first, parts or {})
         if parts is None:
-            if self.harsh(found) or any(self.unnamed(move) for move in found):
+            if self.harsh(found) or any(self.unnamed(move) or move["move"] == "cast" and self.other_spell(move) for move in found):
                 raise self.choose(found)
             self.together(found)
             return found
         if all(move["move"] == "claim" for move in found):
             return found
         try:
-            self.compare(found, parts)
+            agreed = self.compare(found, parts)
         except Ask as ask:
             return self.settle(ask)
         # What NAME tells somebody else to do is easily taken for what NAME does.
@@ -95,8 +95,10 @@ class Decider:
             talk = [move for move in found if move["move"] == "say"]
             ask = self.choose(talk, found)
             meant = self.meant(ask)
+            if meant is None and not agreed:
+                raise ask
             if meant is not None and ask.options[meant][1] is talk:
-                return talk  # else both judges saw it
+                return talk
         return found
 
     def who_acts(self, first: list[dict]) -> Person:
@@ -113,8 +115,11 @@ class Decider:
         if gone := next((move for move in first if move["move"] == "away"), None):
             raise not_here(self.scene.by_id(gone["what"]).known_as)
         self.does = q.without_claims(first, self.action)
-        if any(move["move"] == "missing" and move["for"] == "cast" for move in first):
-            raise TurnRefused(_SENTENCES[UNKNOWN_SPELL].format(name=self.actor.name))
+        for move in first:
+            if move["move"] == "missing" and move["for"] == "cast":
+                if parts.get(move["part"], ("",))[0] != "words":
+                    raise TurnRefused(_SENTENCES[UNKNOWN_SPELL].format(name=self.actor.name))
+                move |= {"move": "say", "to": move["to"] if isinstance(move["to"], int) else None}  # "Odile, cast it!"
         found = self.tidy(q.settle_counts(self.on_the_list(first), self.now), parts)
         for move in found:
             if move.get("count") == "?":
@@ -161,8 +166,9 @@ class Decider:
         """That a pipe is smoked or a match is burnt changes nothing on the list."""
         return {one for one in changed if one[0] != "used up" or (held := self.now.find(one[1])) and held.sort == "potion"}
 
-    def compare(self, found: list[dict], parts: dict[int, tuple]) -> None:
-        """Whether both judges saw the same change. If not, the player is asked."""
+    def compare(self, found: list[dict], parts: dict[int, tuple]) -> bool:
+        """Whether both judges saw the same change. If not, the player is asked, unless only what
+        judge A saw can be. Then this is False."""
         # The second judge can say nothing of what had no room on the list.
         shown = {line.ref for line in self.sheet.lines}
         seen = {one for one in self.matter(q.seen(parts)) if not self.is_unnamed(one[1] if one[1:] else None)}
@@ -185,11 +191,11 @@ class Decider:
         self.together(found)
         if any(move["move"] == "cast" and self.other_spell(move) for move in found):
             raise self.choose(found)
-        only_first, only_second = q.compare(mine, seen)
         ours, theirs = q.of_moves(found, self.actor, self.now), q.of_parts(parts, self.now)
+        only_first, only_second = q.compare(mine - q.passed_on(ours, self.actor), seen - q.passed_on(theirs, self.actor))
         counted = all(ours.get(one, "?") in (many, "?") or many == "?" for one, many in theirs.items())
         if not only_first and (lost or not only_second) and counted:
-            return
+            return True
         other = self.other(seen, found, parts)
         if not other:
             self.possible(found)  # if it cannot be, the reason says more than a button
@@ -198,6 +204,7 @@ class Decider:
         # Whoever sees something that cannot be is mistaken, so there is nothing to ask.
         if len(ask.options) > 1 or ask.options[0][1] is not found or self.harsh(found):
             raise ask
+        return False
 
     def other(self, seen: set[tuple], found: list[dict], parts: dict[int, tuple]) -> list[dict]:
         """What judge B saw, as moves. How many it can't say is one, if the player says so."""
@@ -219,8 +226,8 @@ class Decider:
             kind = parts.get(move["part"], ("",))[0]
             held = self.now.find(move["what"]) if isinstance(move.get("what"), str) else None
             tool = self.now.find(move["with"]) if move.get("with") else None
-            theirs = self.sight.holder(tool) if tool else None
-            if theirs and theirs is not self.actor and theirs.party:
+            theirs = self.sight.holder(tool) if tool and not self.now.has(self.actor.id, tool.thing) else None
+            if theirs and theirs.party and kind == "words":
                 # Whoever tells Bram to use his mace uses no mace.
                 move = {**move, "move": "say", "what": None, "with": None, "to": theirs.id}
             idle = (
@@ -291,6 +298,8 @@ class Decider:
     def choose(self, *ways: list[dict]) -> Ask:
         """What to ask the player, with what code would allow. Two buttons never say the same."""
         options, why = {}, None
+        if secret := next((line for line in self.sheet.lines if line.quiet and any(move.get("what") == line.ref for way in ways for move in way)), None):
+            raise self.not_there(secret.name)  # any button would tell that somebody has it
         for way in ways:
             try:
                 self.possible(way)

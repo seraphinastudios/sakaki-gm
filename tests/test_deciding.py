@@ -725,3 +725,69 @@ def test_a_key_that_the_player_knows_of_can_be_stolen(play):
 def test_nobody_sleeps_in_a_fight(play):
     t = play("fight")
     assert "rest" in str(t.refused(Judges([{"do": "sleep the night"}], [("sleeps", "")]), "I sleep until morning."))
+
+
+def test_only_what_both_judges_saw_is_done_when_nothing_settles_it(play):
+    t = play()
+    judges = Judges([{"do": "say", "to": "Odile"}, {**GIVE, "at": 2, "to": "Odile"}], [("words", ""), ("takes", "Mace")], meant={"meant": "neither"})
+    ask = t.refused(judges, "I greet Odile. I show her my silver bell and mace.")
+    assert len(ask.options) == 2
+
+
+def test_no_button_tells_who_has_a_purse_or_how_much_is_in_it(play):
+    t = play("Snikket stands there")
+    for say in ("I look around for gold coins.", "Does Snikket have gold coins?"):
+        said = str(t.refused(Judges([{"do": "take", "it": "Gold coins", "words": "gold coins"}], []), say))
+        assert "in sight" in said and "20" not in said
+    scene = store.load_scene(t.db)
+    text = deciding.Decider(t.db, scene, scene.by_id(t.ids["Tess"]), "I steal Snikket's gold coins.", Judges([])).sheet.text()
+    assert "Gold coins" in text and "20 of them)" not in text.split("Snikket holds")[1]
+
+
+def test_how_much_is_taken_counts_also_when_some_is_passed_on(play):
+    t = play("Snikket lies there")
+    say = "I take one of the gold coins from Snikket. I give it to Bram."
+    takes = [{"do": "take", "it": "Gold coins", "number": "all"}, {"do": "give", "at": 2, "it": "Gold coins", "to": "Bram"}]
+    sees = [("takes", "Gold coins", "", "1"), ("gives", "Gold coins", "Bram", "1")]
+    t.refused(Judges(takes, sees), say)
+    t.do(Judges(takes, [("takes", "Gold coins", "", "all"), sees[1]]), "I take all the gold coins. I give one to Bram.")
+    assert t.has("Tess", "Gold coins") == 19 and t.has("Bram", "Gold coins") == 1
+
+
+def test_the_other_judge_alone_does_all_of_it_or_nothing(play):
+    t = play()
+    t.do(Judges(None, [("takes", "Lantern", "Bram")]), "I take the lantern for Bram.")
+    assert t.has("Bram", "Lantern") == 1
+    with pytest.raises(NoAnswer):
+        t.do(Judges(None, [("takes", "Soup bowl", "Bram"), ("takes", "Counter", "Bram")]), "I take the soup bowl for Bram. I take the counter for Bram.")
+
+
+def test_a_tool_of_somebody_else_is_no_talk_unless_the_other_judge_heard_talk(play):
+    t = play()
+    said = t.refused(Judges([{"do": "make", "it": "Dagger", "using": "Mace"}], [("other", "")]), "I make my dagger better with Bram's mace.")
+    assert "Bram has the Mace" in str(said)
+
+
+def test_another_spell_is_asked_about_without_the_second_judge_too(play):
+    t = play("fight")
+    wrong = {"do": "cast", "it": "Sacred Flame", "to": "Snikket", "words": "Fireball"}
+    assert t.refused(Judges([wrong], None), "I cast Fireball at Snikket.", who="Bram")
+
+
+def test_odile_is_asked_for_a_spell(play):
+    t = play()
+    t.do(Judges([{"do": "cast", "to": "Odile", "words": "Bless"}], [("words", "")]), "Odile, cast Bless on us!", who="Bram")
+
+
+def test_to_draw_ones_own_dagger_is_no_second_move(play):
+    t = play("fight")
+    judges = Judges([{"do": "take", "it": "Dagger"}, {"do": "strike", "it": "Snikket", "using": "Dagger"}], [("hits", "Snikket")])
+    t.do(judges, "I draw my dagger and stab Snikket.")
+    assert "Tess attacks Snikket" in judges.story and "no time" not in judges.story
+
+
+def test_to_hold_somebody_is_not_to_tie_them_up(play):
+    t = play("Snikket stands there")
+    judges = Judges([{"do": "grab", "it": "Snikket"}, {"do": "tie", "at": 2, "it": "Snikket"}], [("holds", "Snikket"), ("holds", "Snikket")])
+    t.do(judges, "I grab the goblin and hold him tight.")
+    assert "no time" not in judges.story

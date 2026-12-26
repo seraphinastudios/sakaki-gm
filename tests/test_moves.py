@@ -191,6 +191,8 @@ def test_a_lock_is_picked_or_the_door_is_broken(inn):
     assert not play(db, ids.tess, {"move": "open", "what": ids.door, "with": ids.dagger, "check": {"difficulty": "hard"}}, dice=(4,))["deeds"]
     play(db, ids.tess, {"move": "open", "what": ids.door, "with": ids.dagger, "check": {"difficulty": "hard"}}, dice=(18,))
     assert store.load_scene(db).doors[0]["state"] == "open"
+    play(db, ids.tess, {"move": "break", "what": ids.door, "with": ids.dagger, "strength": "fragile"}, dice=(2,))
+    assert store.load_scene(db).doors
     play(db, ids.tess, {"move": "break", "what": ids.door, "with": ids.dagger}, dice=(18,))  # a door is no table
     assert store.load_scene(db).doors == [] and lying(db)["pieces of the cellar door"] == 1
 

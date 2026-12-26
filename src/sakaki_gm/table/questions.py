@@ -35,6 +35,7 @@ class Line:
     kind: str  # person, mine, theirs, here, door, way, spell
     more: str = ""
     group: str = ""
+    quiet: bool = False  # only listed because the player names it and who may have it; no button tells of it
 
 
 @dataclass
@@ -99,9 +100,9 @@ def sheet(scene: Scene, now: world.List, actor: Person, action: str) -> Sheet:
             loose.append(Line(held.thing, held.name, "mine", ", ".join(more), f"{actor.name} holds"))
         elif who:
             helpless = tally.helpless(who) or tally.surrendered(who)
-            known = set(prompts._words(held.name)) <= words  # whoever names it knows of it
-            if who.party or helpless or known or held.sort not in _KEPT_QUIET:
-                loose.append(Line(held.thing, held.name, "theirs", ", ".join(more), f"{who.name} holds"))
+            quiet = not (who.party or helpless or held.sort not in _KEPT_QUIET)
+            if not quiet or {*prompts._words(held.name), *prompts._words(who.name)} <= words:
+                loose.append(Line(held.thing, held.name, "theirs", "" if quiet else ", ".join(more), f"{who.name} holds", quiet))
         else:
             loose.append(Line(held.thing, held.name, "here", ", ".join(more), "here"))
     loose += [Line(d["id"], d["name"], "door", now.states.get(d["id"], ""), "here")
@@ -374,7 +375,6 @@ def read_parts(raw, listed: Sheet, many: int) -> dict[int, tuple]:
         elif kind == "takes" and thing and thing.kind not in ("mine", "door") and person:
             effect = (does, thing.ref, person.ref)
         elif kind == "gives" and thing and (thing.kind == "mine" or any(one[1] == (does, thing.ref, listed.actor.id) for one in found.values())):
-            found = {n: (k, () if e == (does, thing.ref, listed.actor.id) else e, m) for n, (k, e, m) in found.items()}
             holder = next((line.ref for line in (to, it) if line and line is not thing and line.kind in ("person", *_THINGS)), None)
             effect = (does, thing.ref, holder)
         elif kind == "hits" and (person or thing):
@@ -405,6 +405,16 @@ def amounts(said: list[tuple], now: world.List) -> dict[tuple, int | str]:
     return {effect: "?" if "?" in counts else sum(counts) for effect, counts in many.items()}
 
 
+def passed_on(many: dict[tuple, int | str], actor: Person) -> set[tuple]:
+    """What the actor only takes to give all of it away, in the same action."""
+    gone = set()
+    for effect, count in many.items():
+        given = [n for (_does, thing, to), n in many.items() if thing == effect[1] and to != actor.id]
+        if effect[2] == actor.id and given and ("?" in (count, *given) or sum(given) == count):
+            gone.add(effect)
+    return gone
+
+
 def of_moves(found: list[dict], actor: Person, now: world.List) -> dict[tuple, int | str]:
     return amounts([(effect, move.get("count")) for move in found for effect in effects([move], actor, now)], now)
 
@@ -422,8 +432,6 @@ def effects(found: list[dict], actor: Person, now: world.List) -> set[tuple]:
     changed = set()
     for move in found:
         kind, what = move["move"], move.get("what")
-        if kind == "give":
-            changed.discard(("goes to", what, actor.id))  # what NAME takes and passes on goes to somebody else
         if kind == "take":
             if not now.has(actor.id, what):  # to draw one's own dagger changes nothing
                 changed.add(("goes to", what, actor.id))
@@ -463,7 +471,7 @@ def as_moves(changed: set[tuple], found: list[dict], actor: Person, now: world.L
     tool = next((move["with"] for move in found if move.get("with")), None)
     order = ("goes to", "used up", "broken", "held", "free", "hurt", "leaves this place", "sleeps the night")
     made = []
-    for change in sorted(changed, key=lambda one: (order.index(one[0]), str(one[1:]))):
+    for change in sorted(changed, key=lambda one: (order.index(one[0]), str(one[1:2]), one[2:] != (actor.id,))):
         does, what, *to = (*change, None)
         held = now.find(what) if isinstance(what, str) else None
         mine = held and now.root(held.holder) == f"person {actor.id}"
@@ -471,14 +479,15 @@ def as_moves(changed: set[tuple], found: list[dict], actor: Person, now: world.L
                 "broken": {"move": "break", "with": tool}, "used up": {"move": "use"}, "held": {"move": "grab"},
                 "free": {"move": "let go"}, "hurt": {"move": "strike", "with": tool or _weapon(actor)}}.get(does)
         if does == "goes to" and not mine and to and to[0] not in (None, actor.id):
-            made.append({"move": "take", "what": what, "how": "", "words": "", "count": many.get(change, "?")})
+            if ("goes to", what, actor.id) not in changed:
+                made.append({"move": "take", "what": what, "how": "", "words": "", "count": many.get(change, "?")})
             move = {"move": "give", "to": to[0]}
         if move:
             made.append({**move, "what": what, "how": "", "words": "", **({"count": many.get(change, "?")} if does == "goes to" else {})})
         elif does == "sleeps the night":
             made.append({"move": "rest", "how": "night"})
         # Where they go only A can say, so there is no button for just "leaves".
-    return settle_counts(made[:moves.MOST], now)
+    return settle_counts(made, now) if len(made) <= moves.MOST else []  # half of it is not what was meant
 
 
 def _weapon(actor: Person) -> str | None:

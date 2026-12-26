@@ -1022,6 +1022,15 @@ def test_the_new_way_is_a_trial_that_somebody_asks_for(tmp_path):
         table = Table(path, Script([]), **more)
         try:
             assert table.call(lambda engine: engine.by_list) is wanted
+            other = tmp_path / f"other{wanted}"
+            other.mkdir()
+            db, path_, _ids = campaign(other)
+            db.close()
+            again = table.open_other(path_, 2)
+            try:
+                assert again.call(lambda engine: engine.by_list) is wanted
+            finally:
+                again.stop()
         finally:
             table.stop()
     assert not _arguments([str(path), "--model", "x"])[1].by_list and _arguments([str(path), "--model", "x", "--by-list"])[1].by_list

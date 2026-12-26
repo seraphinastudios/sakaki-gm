@@ -468,7 +468,7 @@ class _Hand(Sight):
         strength = next((s for s in (strength, move.get("strength")) if s in STRENGTHS),
                         "wood" if door or held.sort == world.PLAIN else "iron")
         guarded = bool(who and who is not person and self.awake(who)) or bool(held and self.in_the_way(held))
-        easy = strength == "fragile" or strength == "wood" and not door and tool and tool.powers.get("weapon")
+        easy = not door and (strength == "fragile" or strength == "wood" and tool and tool.powers.get("weapon"))
         if guarded or not easy or self.scene.fight or self.now.states.get(what) == "locked":
             if not self.roll(person, {"check": {}}, "Athletics", STRENGTHS[strength]):
                 return False
