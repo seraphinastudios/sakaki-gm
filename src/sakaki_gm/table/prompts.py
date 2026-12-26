@@ -1637,8 +1637,9 @@ def takes_what_is_there(scene: Scene, actor: Person, action: str) -> bool:
     if _taken(scene, actor, action):
         return True
     for _before, what in _deeds(_TAKING, [actor], action):
-        words = set(_words(_ASIDE.split(what)[0]))
-        if words and (_listed(scene, words) or not _is_wealth(words)) and _lies_here(scene, words, secret=False):
+        name = _ASIDE.split(what)[0]
+        words = _thing_words(name)
+        if words and (_listed(scene, name) or not _is_wealth(words)) and _lies_here(scene, name, secret=False):
             return True
     return False
 
@@ -1668,26 +1669,40 @@ def _things_for_gm(scene: Scene) -> list[str]:
     return found[:MOST_AROUND]
 
 
-def _meant_thing(things: list[dict], words: set[str]) -> dict | None:
-    """The one of these things that the words name: "lantern" and "old brass lantern" are the brass
-    lantern. What everybody sees goes before what is hidden."""
-    named = [(thing, set(_words(thing["name"]))) for thing in things] if words else []
-    for fits in (lambda name: words == name, lambda name: words < name, lambda name: name < words):
-        found = [thing for thing, name in named if name and fits(name)]
-        found = [thing for thing in found if not thing.get("hidden")] or found
-        if found:
-            return found[0] if len({thing["name"].casefold() for thing in found}) == 1 else None
+def _thing_words(name: str) -> set[str]:
+    return set(_words(name)) - {"none", "of", "with", "in", "from"}
+
+
+def _head(name: str) -> str:
+    """What a thing is: "bell" for "old silver bell" and "bell on the counter", "rope" for "bell rope"."""
+    return (_words(re.split(r"\b(?:of|from|in|on|at|with|under)\b", name, flags=re.IGNORECASE)[0]) or [""])[-1]
+
+
+def _meant_thing(things: list[dict], name: str) -> dict | None:
+    """The one of these things that is meant: "lantern" and "old brass lantern" are the brass
+    lantern, "lantern oil" is not. What everybody sees goes before what is hidden."""
+    words, head = _thing_words(name), _head(name)
+    if not words:
+        return None
+    for hidden in (False, True):
+        named = [(thing, _thing_words(thing["name"])) for thing in things if bool(thing.get("hidden")) is hidden]
+        near = [(thing, its) for thing, its in named if head and _head(thing["name"]) == head]
+        for found in ([thing for thing, its in named if its == words],
+                      [thing for thing, its in near if words < its], [thing for thing, its in near if its < words]):
+            if found:
+                return found[0] if len({thing["name"].casefold() for thing in found}) == 1 else None
     return None
 
 
-def _listed(scene: Scene, words: set[str]) -> dict | None:
-    return _meant_thing(scene.things, words)
+def _listed(scene: Scene, name: str) -> dict | None:
+    return _meant_thing(scene.things, name)
 
 
-def _lies_here(scene: Scene, words: set[str], secret: bool = True) -> str:
+def _lies_here(scene: Scene, name: str, secret: bool = True) -> str:
     """Whether a thing is really at this place: "free" to take, "held" by somebody or something,
     or "". What people say, seek or miss is not there. ``secret``: the place's notes count, too."""
-    if (thing := _listed(scene, words)) and (secret or not thing["hidden"]):
+    words = _thing_words(name)
+    if (thing := _listed(scene, name)) and (secret or not thing["hidden"]):
         watched = any(p.visible and not p.party and p.sheet_name == thing["owner"] for p in scene.people)
         return "held" if thing["hidden"] or watched and thing["sort"] != "plain" else "free"
     party = {w for p in scene.people if p.party for w in _words(p.name)}
@@ -1714,7 +1729,7 @@ def _read_item(raw: dict, scene: Scene, actor: Person, controls: set[str], actio
     wish, checks = _texts(raw.get("item")), verdict["checks"]
     counts = action if verdict["does"] is None else verdict["does"]
     thing = " ".join(wish.get("thing", "").split())
-    words = set(_words(thing)) - {"none", "of", "with", "in", "from"}
+    words = _thing_words(thing)
     if verdict["dropped"] or verdict["potion"] or view and view["only_asks"]:
         return None
     if handed := _handed(scene, actor, controls, counts, words, {c.get("target") for c in checks if c["kind"] == "attack"}):
@@ -1747,12 +1762,12 @@ def _read_item(raw: dict, scene: Scene, actor: Person, controls: set[str], actio
             return None  # it may be meant for another hero, so better they keep it
         return {**found, "name": has[1]["name"], "who": has[0].name, "id": has[1]["id"],
                 "to": meant[0].name if len(meant) == 1 else None}  # else it is left lying here
-    listed = _listed(scene, words)
+    listed = _listed(scene, thing)
     if carried(party) or _is_wealth(words) and not listed:
         return None
     if view and view["does"] is not None and not words & set(_words(view["does"])):
         return None  # only the player says so
-    lies = _lies_here(scene, words)
+    lies = _lies_here(scene, thing)
     if lies != "free" and not (lies == "held" and wish["when"] == "success"):
         shown = next((r for r in verdict["reveals"] if words <= set(_words(text := scene.facts[r["fact"]]))
                       and _speaks_of(scene.location, text) and not re.search(rf"\b{_TELLS}\b", text)), None)
@@ -1761,7 +1776,11 @@ def _read_item(raw: dict, scene: Scene, actor: Person, controls: set[str], actio
         if shown["when"] != "always":
             found |= {"when": shown["when"], "check": shown["check"]}
     # Somebody here may have just this thing. Then it is theirs that changes hands, and not a second one.
-    if listed := listed or _meant_thing([item for p in scene.visible if not p.party for item in p.items], words):
+    # "A dagger lies under the bench" is not the dagger in Snikket's hand, but "Odile rings the bell" is hers.
+    told = [set(_words(clause)) for text in scene.told_here for clause in re.split(r"[.!?…;:,]+", text)]
+    held = [item for p in scene.visible if not p.party for item in p.items
+            if lies != "free" or any(words <= said and _called(p, said) for said in told)]
+    if listed := listed or _meant_thing(held, thing):
         return {**found, "name": listed["name"], "who": actor.name, "id": listed["id"]}
     # The referee knows all secrets, so its name for the thing keeps only words that players know now.
     stories = [line["message"] for line in scene.lines if line["speaker"] == "GM"]
