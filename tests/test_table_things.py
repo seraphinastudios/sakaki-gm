@@ -1,6 +1,5 @@
 """What stands at places the party reaches, and the Game Master's list of all things."""
 import json
-import threading
 from collections import Counter
 
 import pytest
@@ -311,40 +310,38 @@ def test_nothing_is_removed_that_changed_hands_meanwhile(page):
         app.post("/api/gm/things/remove", id=ref, was=was)
 
 
-class Slow(Asked):
-    """Has no answer for a place until it is told to, or is still thinking when the next turn begins."""
+@pytest.mark.parametrize("trouble, then", [(Cancelled, "The inn"), (NoAnswer, "The mill")])
+def test_only_a_place_without_an_answer_waits_behind_the_others(tmp_path, trouble, then):
+    game, _db, ids = played(tmp_path, verdict())
+    begin, stop, jobs = [], [], []
 
-    def __init__(self, waits):
-        super().__init__()
-        self.waits, self.stuck, self.begun, self.stopped = waits, True, [], threading.Event()
+    class Hand:
+        """A helper whose work is done when the test says so."""
 
-    def cancel(self):
-        super().cancel()
-        self.stopped.set()
+        def find(self, *_args):
+            return None
 
-    def ask_json(self, messages, schema, read, **options):
-        if self.stuck and "doors" in schema["properties"]:
-            self.begun.append("place")
-            if not self.waits:
-                raise NoAnswer("nobody there")
-            self.stopped.wait(10)
-            self.stuck = False
-            raise Cancelled("a turn began")
-        return super().ask_json(messages, schema, read, **options)
+        def start(self, _kind, _owner, ask, _keep, yields):
+            jobs.append(ask)
 
+    class Quiet:
+        number, helper, when_ready, after_change = 1, Hand(), begin.append, stop.append
 
-@pytest.mark.parametrize("waits, first", [(True, "THE PLACE"), (False, "STORIES")])
-def test_only_a_question_without_an_answer_waits_behind_the_others(play, waits, first):  # noqa: F811
-    asked = Slow(waits)
-    game, ids, _gm, player = play(Script([verdict(), verdict()], ["Odile nods.", "Rain falls."]), helper=Helper(asked))
-    zoey, _token = player("Zoey", ids.tess)
-    act(zoey, ids.tess)
-    ready(game)
-    wait_for(lambda: asked.begun)
-    act(zoey, ids.tess)
-    ready(game)
-    wait_for(lambda: asked.asked)
-    assert first in asked.asked[0][0]
+    class Troubled(Asked):
+        def ask_json(self, messages, *_args, **_options):
+            self.asked.append(json.loads(messages[1]["content"])["THE PLACE"]["name"])
+            raise trouble("not now")
+
+    things.watch(Quiet())
+    asked = Troubled()
+    for turn in range(2):
+        if turn:
+            game.take_turn(ids.tess, {ids.tess}, "I wait.")
+            stop[0](game)
+        begin[0](game)
+        with pytest.raises(trouble):
+            jobs.pop()(asked, None)
+    assert asked.asked == ["The inn", then]
 
 
 def test_after_a_story_is_told_anew_the_place_is_asked_for_anew(play):  # noqa: F811
