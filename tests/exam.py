@@ -75,6 +75,7 @@ WEAPONS = {
     "Mace": {"category": "simple melee", "damage": "1d6 bludgeoning", "properties": []},
     "Greatclub": {"category": "simple melee", "damage": "1d8 bludgeoning", "properties": []},
 }
+SORTS = {"Cellar key": "key", "Gold pieces": "money", "Gold coins": "money"}
 FOE = {"Snikket": {"fights": True}}
 SCENES = {
     "inn": Setting(here=FURNITURE),
@@ -127,7 +128,7 @@ def build(path: Path, setting: Setting, secrets=()):
     def put(holder: str, name: str, count: int, **more) -> None:
         if name not in kinds:
             kinds[name] = item_db.create_item(
-                db, name, properties={"weapon": WEAPONS[name]} if name in WEAPONS else None)
+                db, name, properties={"weapon": WEAPONS[name]} if name in WEAPONS else {"sort": SORTS[name]} if name in SORTS else None)
         copy = item_db.create_item_instance(db, kinds[name], overrides={store.FROM_STORY: True} if name == "Silver bell" else None)
         create_object_link(db, "contains", holder, copy, {"quantity": count, **more})
 
@@ -138,7 +139,7 @@ def build(path: Path, setting: Setting, secrets=()):
             else:
                 put(item_db.get_character_inventory_container(db, ids[name]), thing, count)
     for thing, count in setting.here.items():
-        put(setting.place, thing, count)
+        put(setting.place, thing, count, hidden=False)
     with db:
         db.execute("INSERT OR REPLACE INTO world (key, value) VALUES ('location', ?)", (setting.place,))
     for name in ("Odile", "Snikket"):

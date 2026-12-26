@@ -110,17 +110,55 @@ def _read(move: dict) -> dict:
             "does": [pair for pair in does if isinstance(pair, (list, tuple)) and len(pair) == 2]}
 
 
-class _Hand:
+class Sight:
+    """Who has what, and what somebody can get at. The questions and the moves go by the same rules."""
+
+    def __init__(self, scene: Scene, now: world.List):
+        self.scene, self.now = scene, now
+        # What a thing is called by now, after some of it was split off or laid on a stack.
+        self.became: dict[str, str] = {}
+
+    def held(self, thing, person: Person | None = None) -> world.Held | None:
+        """Where a thing is. An entry of the catalog may be in many bags; then this person's."""
+        return self.now.find(self.became.get(thing, thing), f"person {person.id}" if person else "") if thing else None
+
+    def holder(self, held: world.Held) -> Person | None:
+        """Who has it, or None when it lies at a place."""
+        root = self.now.root(held.holder)
+        return self.scene.by_id(int(root.removeprefix("person "))) if root.startswith("person ") else None
+
+    def shut_in(self, held: world.Held) -> bool:
+        """Whether it is in something that is shut, whoever has that."""
+        while above := self.now.find(held.holder):
+            if self.now.states.get(above.thing, "open") != "open":
+                return True
+            held = above
+        return False
+
+    def sees(self, person: Person, held: world.Held) -> bool:
+        """Whether this person can get at it: it is in nothing that is shut, and here in plain view,
+        or in their own hands."""
+        if self.shut_in(held):
+            return False
+        who = self.holder(held)
+        if who is person:
+            return True
+        while held:
+            if held.hidden:
+                return False
+            root, held = held.holder, self.now.find(held.holder)
+        return who.visible if who else root == f"at {self.now.party}"
+
+
+class _Hand(Sight):
     """An action while it is done: the dice, the list as it is by now, and how the turn ends."""
 
     def __init__(self, db, scene: Scene, run: rules.Run):
-        self.db, self.scene, self.run, self.outcome = db, scene, run, run.outcome
-        self.now = world.look(db, scene.people)
+        super().__init__(scene, world.look(db, scene.people))
+        self.db, self.run, self.outcome = db, run, run.outcome
         self.ends = prompts.no_verdict("")
         row = db.execute("SELECT seq FROM sqlite_sequence WHERE name='table_turns'").fetchone()
         self.turn = (row[0] if row else 0) + 1
-        # What a thing is called by now, after some of it was split off or laid on a stack.
-        self.became: dict[str, str] = {}
         # Whether anything came of it, and whether a deed was among that.
         self.did = self.did_deed = False
 
@@ -154,37 +192,6 @@ class _Hand:
             combat._hostile_act(self.run, entry) for entry in self.outcome["rolls"]) and bool(combat._foes(self.run))
 
     # --- what is there ---
-
-    def held(self, thing, person: Person | None = None) -> world.Held | None:
-        """Where a thing is. An entry of the catalog may be in many bags; then this person's."""
-        return self.now.find(self.became.get(thing, thing), f"person {person.id}" if person else "") if thing else None
-
-    def holder(self, held: world.Held) -> Person | None:
-        """Who has it, or None when it lies at a place."""
-        root = self.now.root(held.holder)
-        return self.scene.by_id(int(root.removeprefix("person "))) if root.startswith("person ") else None
-
-    def shut_in(self, held: world.Held) -> bool:
-        """Whether it is in something that is shut, whoever has that."""
-        while above := self.now.find(held.holder):
-            if self.now.states.get(above.thing, "open") != "open":
-                return True
-            held = above
-        return False
-
-    def sees(self, person: Person, held: world.Held) -> bool:
-        """Whether this person can get at it: it is in nothing that is shut, and here in plain view,
-        or in their own hands."""
-        if self.shut_in(held):
-            return False
-        who = self.holder(held)
-        if who is person:
-            return True
-        while held:
-            if held.hidden:
-                return False
-            root, held = held.holder, self.now.find(held.holder)
-        return who.visible if who else root == f"at {self.now.party}"
 
     def thing(self, person: Person, thing) -> world.Held:
         held = self.held(thing, person) if isinstance(thing, str) else None
