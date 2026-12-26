@@ -21,6 +21,7 @@ from sakaki_gm.quest_db import delete_quest, get_quest_characters, save_quest
 from sakaki_gm.rules_5e_equipment import DEFAULT_5E_EQUIPMENT
 from sakaki_gm.skill_db import get_skills, set_character_skills
 from sakaki_gm.table import rules, store, world
+from sakaki_gm.table.prompts import around
 from sakaki_gm.table.seats import misleading, plain_name
 from sakaki_gm.table.server import Refused
 from sakaki_gm.table.state import _sheet, part
@@ -305,6 +306,8 @@ def _public_state(db, scene: store.Scene) -> dict:
         "place_text": (scene.place or {}).get("public", ""),
         # Whether that text belongs to this very place and may be edited as such.
         "place_recorded": _is_here(scene),
+        "around": around(scene.things),
+        "doors": scene.doors,
         "world_text": scene.world_public,
         "party": [person(p) for p in scene.people if p.party],
         "here": [person(p) for p in scene.visible if not p.party],
@@ -363,6 +366,7 @@ def _secret_state(db, scene: store.Scene) -> dict:
                 "ORDER BY name COLLATE NOCASE", store.NOT_PLACES)
         ],
         "recap": scene.recap,
+        "things": things.for_gm(db, scene) if (things := part("things")) else None,
         "plans": planning.for_gm(db, scene) if (planning := part("plans")) else None,
         "whispers": [
             dict(row) for row in db.execute(
@@ -877,6 +881,26 @@ def _seen_by_players(db) -> str:
     return json.dumps([shown, sheets], sort_keys=True, default=str)
 
 
+def changing(work):
+    """An address of the Game Master's that changes the campaign with ``work(db, data)``."""
+    def handler(request):
+        def run(engine):
+            before = _seen_by_players(engine.db)
+            try:
+                result = work(engine.db, request.data)
+            except Refused:
+                raise
+            except ValueError as exc:
+                raise Refused(str(exc)) from exc
+            # Players are not even told that something changed behind the screen.
+            return result, "all" if _seen_by_players(engine.db) != before else "gm"
+
+        result, to = request.table.call(run)
+        request.table.publish("changed", {}, to=to)
+        return result or {}
+    return handler
+
+
 def register(app) -> None:
     def state(request):
         return {**read_state(request.table, request.query.get("secrets") == "1"),
@@ -895,24 +919,6 @@ def register(app) -> None:
             "weapons": WEAPONS,
             "skills": skills,
         }
-
-    def change(work):
-        def handler(request):
-            def run(engine):
-                before = _seen_by_players(engine.db)
-                try:
-                    result = work(engine.db, request.data)
-                except Refused:
-                    raise
-                except ValueError as exc:
-                    raise Refused(str(exc)) from exc
-                # Players are not even told that something changed behind the screen.
-                return result, "all" if _seen_by_players(engine.db) != before else "gm"
-
-            result, to = request.table.call(run)
-            request.table.publish("changed", {}, to=to)
-            return result or {}
-        return handler
 
     def whisper(request):
         seat = _id(request.data, "seat")
@@ -947,4 +953,4 @@ def register(app) -> None:
         "people/edit": edit_person,
         "people/remove": remove_person,
     }.items():
-        app.route("POST", f"/api/gm/{path}", change(work), who="gm")
+        app.route("POST", f"/api/gm/{path}", changing(work), who="gm")

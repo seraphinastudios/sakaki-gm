@@ -1012,6 +1012,13 @@ class Snapshots:
                 json.dumps({"edited": edited, "after": after}), encoding="utf-8"
             )
 
+    def quietly(self, turn_id: int, write) -> None:
+        """Let the table itself write something after a turn, which then is nobody's edit."""
+        edited = self.changed_since(turn_id)
+        write()
+        if edited is not None:
+            self.mark_done(turn_id, edited, self.fingerprint())
+
     def changed_since(self, turn_id: int) -> list[str] | None:
         """Tables edited since the copy, not by the turn; None when that is unknown."""
         marks = self._marks(turn_id)

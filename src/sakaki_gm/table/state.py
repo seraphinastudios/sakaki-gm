@@ -111,7 +111,7 @@ def player_state(table, seat, oldest: int | None = None) -> dict:
             "location": scene.location, "exits": scene.exits,
             "place_text": (scene.place or {}).get("public", ""),
             "things": around(scene.things),
-            "doors": scene.doors,
+            "doors": [{key: door[key] for key in ("name", "to", "state")} for door in scene.doors],
             "mine": [{**shown(p), **_sheet(p), "companion": p.companion} for p in mine],
             "party": [
                 {**shown(p), "companion": p.companion, "player": next((s.name for s in seats if p.id in s.characters), "")}

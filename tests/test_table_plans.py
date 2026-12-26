@@ -39,6 +39,8 @@ class Planner:
     def ask_json(self, messages, schema, read, **options):
         if self.held:
             raise Cancelled("held")
+        if "things" in schema["properties"]:
+            raise NoAnswer("only plans here")
         assert options["think"] and options["deadline"]
         self.cut.clear()
         self.asked.append(messages[1]["content"])

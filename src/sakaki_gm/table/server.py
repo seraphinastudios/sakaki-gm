@@ -131,7 +131,7 @@ class App:
         self.route("POST", "/api/gm/retell", lambda r: r.table.retell(_loses(r)), who="gm")
         for name in (
             "gm_actions", "pictures", "combat", "worldmaking", "companion_seats", "joining",
-            "plans",
+            "plans", "things",
         ):
             found = part(name)
             if hasattr(found, "register"):
