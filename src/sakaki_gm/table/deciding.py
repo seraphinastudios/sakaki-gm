@@ -88,6 +88,7 @@ class Decider:
         if any(move["move"] == "strike" and move.get("guessed") for move in found):
             raise self.choose(found, [{"move": "look"}])
         unsure = self.aimed(found)
+        found = self.rested(found, parts)
         if parts is None:
             if self.harsh(found) or any(self.unnamed(move) or move["move"] == "cast" and self.other_spell(move) for move in found):
                 raise self.choose(found)
@@ -110,6 +111,18 @@ class Decider:
                 self.settled = True
                 return talk
         return found
+
+    def rested(self, found: list[dict], parts: dict | None) -> list[dict]:
+        """An hour's rest heals, and a real model made one of a potion that nobody has. So a rest that
+        only judge A sees is asked about. After a journey there is no time for one anyway."""
+        sees = [(kind, effect) for kind, effect, _many in (parts or {}).values()]
+        if not self.aside or any(kind in ("rests", "sleeps") for kind, _effect in sees) or not any(
+                move["move"] == "rest" and move["how"] == "hour" for move in found) or any(move["move"] == "go" for move in found):
+            return found
+        ask = self.choose(found, [move for move in found if move["move"] != "rest"] or [{"move": "look", "part": 1}])
+        if parts is None or ("drinks", ()) in sees:  # it is drunk, and it isn't on the list
+            raise ask
+        return self.settle(ask)
 
     def aimed(self, found: list[dict]) -> bool:
         """A blow at somebody peaceful whom the action does not name: perhaps it is meant for a goblin who
@@ -145,6 +158,8 @@ class Decider:
             self.does = before
             return talk  # to lift a mace while talking
         self.possible(found)
+        if any(move["move"] == "rest" for move in found):
+            raise self.choose(found, talk)
         found = self.settle(self.choose(found, talk))
         if found is talk:
             self.does = before
@@ -167,9 +182,6 @@ class Decider:
         if any(move["move"] == "missing" and move["for"] == "cast" for move in first):
             raise TurnRefused(_SENTENCES[UNKNOWN_SPELL].format(name=self.actor.name))
         touched = {effect[1] for _kind, effect, _many in parts.values() if effect[1:]}
-        # Who drinks a potion that is on no list does not rest instead.
-        first = [{**move, "move": "missing", "for": "use", "what": None, "to": None}
-                 if move["move"] == "rest" and parts.get(move["part"], ("",))[0] == "drinks" else move for move in first]
         found = self.tidy(self.kept(q.settle_counts(self.on_the_list([self.misnamed(move, touched) if parts else move for move in first]), self.now)), parts)
         for move in found:
             other = self.scene.by_id(move["what"]) if move["move"] == "strike" and isinstance(move["what"], int) else None

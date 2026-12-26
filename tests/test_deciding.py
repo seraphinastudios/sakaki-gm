@@ -1102,26 +1102,50 @@ def test_nobody_gets_two_daggers_from_nowhere(play):
         assert "in sight" in str(t.refused(Judges([{"do": "take", "words": thing}], [("takes", "")], here={"kind": "plain", "surely": True}), f"I take {thing}."))
 
 
-def test_a_potion_that_nobody_has_is_no_rest(play):
-    """A real model made an hour's rest of it, and a rest can heal."""
-    t = play("inn, heroes hurt")
-    rests = [{"do": "rest an hour"}]
-    assert "nothing like that here" in str(t.refused(Judges(rests, [("drinks", "")]), "I drink my healing potion."))
-    named = [{"do": "rest an hour", "words": "healing potion"}]
-    judges = Judges(named, [("drinks", "")], here={"kind": "plain", "surely": True})
-    assert "no healing potion" in str(t.refused(judges, "I drink my healing potion."))
-    # Also when the second judge sees no potion: one judge alone gives nobody a rest.
-    ask = t.refused(Judges(rests, [("looks", "")], meant={"meant": "neither"}), "I drink my healing potion.")
+REST, POTION = {"do": "rest an hour"}, "I drink my healing potion."
+
+
+@pytest.mark.parametrize("judges", [
+    Judges([REST], [("drinks", "")], meant={"meant": "Tess rests for an hour"}),
+    Judges([REST], [("looks", "")], meant={"meant": "neither"}),
+    Judges([REST], None),
+    Judges([{"do": "look"}], [("drinks", "")], deed={"deed": "does something"}, again={"moves": [
+        {"at": 1, "it": "", "using": "", "to": "", "number": "", "words": "", **REST}]}, meant={"meant": "Tess rests for an hour"}),
+], ids=["drunk", "nothing done", "one judge", "asked again"])
+def test_a_potion_that_nobody_has_gives_no_rest(play, judges):
+    """A real model made an hour's rest of it, and a rest heals."""
+    ask = play("inn, heroes hurt").refused(judges, POTION)
     assert [label for label, _moves in ask.options] == ["Tess rests for an hour", "Tess looks"]
 
 
-def test_a_rest_that_both_judges_see(play):
-    t = play("inn, heroes hurt")
-    done = t.do(Judges([{"do": "rest an hour"}], [("rests", "")]), "We rest for an hour.")
+@pytest.mark.parametrize(("moves", "sees", "say"), [
+    ([REST], [("rests", "")], "We rest for an hour."),
+    ([REST], [("drinks", ""), ("rests", "")], "I drink an ale and rest for an hour."),
+    ([REST], [("looks", "")], "We sit by the fire for an hour."),
+], ids=["both", "after an ale", "the third question says so"])
+def test_a_rest_that_is_meant(play, moves, sees, say):
+    done = play("inn, heroes hurt").do(Judges(moves, sees, meant={"meant": "Tess rests for an hour"}), say)
     assert "short rest" in str(done.outcome["rolls"])
 
 
+def test_a_potion_and_a_rest_drink_one_potion(play):
+    t = play("inn, heroes hurt")
+    with t.db:
+        world.add(t.db, {"person": t.ids["Tess"]}, "Healing potion", "", "potion", count=3)
+    drinks = {"do": "use", "it": "Healing potion"}
+    t.do(Judges([drinks, {**REST, "words": "healing potion"}], [("drinks", "Healing potion")],
+                meant={"meant": "Tess uses the Healing potion and rests for an hour"}), "I drink a healing potion and rest for an hour.")
+    assert t.has("Tess", "Healing potion") == 2
+
+
+def test_a_rest_that_only_the_second_judge_sees_changes_nothing(play):
+    t = play("fight")
+    done = t.do(Judges([{"do": "strike", "it": "Snikket", "using": "Dagger", "at": 2}], [("rests", ""), ("hits", "Snikket")]),
+                "I catch my breath and stab the goblin.")
+    assert "attack" in str(done.outcome["rolls"])
+
+
 def test_the_button_for_what_is_laid_on_a_table(play):
-    t = play("inn")
     judges = Judges([{"do": "give", "it": "Dagger", "to": "Oak table"}], [("hits", "Odile")], meant={"meant": "neither"})
-    assert "Tess puts down the Dagger" in [label for label, _moves in t.refused(judges, "I leave my dagger on the table.").options]
+    ask = play("inn").refused(judges, "I leave my dagger on the table.")
+    assert "Tess puts down the Dagger" in [label for label, _moves in ask.options]

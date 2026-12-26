@@ -341,7 +341,7 @@ def settle_counts(found: list[dict], now: world.List) -> list[dict]:
 _KINDS = {
     "words": "", "looks": "", "plan": "", "claim": "", "other": "", "gives": "goes to", "takes": "goes to", "breaks": "broken",
     "drinks": "used up", "hits": "hurt", "holds": "held", "frees": "free", "leaves": "leaves this place",
-    "sleeps": "sleeps the night", "rests": "rests an hour", "casts": ""}
+    "sleeps": "sleeps the night", "rests": "", "casts": ""}
 _DIFFERENT = """A player of a D&D game writes what NAME does; "I" is NAME. Code cut it into numbered parts. What does NAME really DO in each part?
 Answer for every part. "does", one of these:
 "words": talks, asks, thanks, promises, threatens, tells somebody else to do something, up to the last word of it. Also a gesture, a smile or a hug.
@@ -391,7 +391,7 @@ def read_parts(raw, listed: Sheet, many: int) -> dict[int, tuple]:
         does, effect = _KINDS[kind], ()
         person = next((line for line in (it, to) if line and line.kind == "person" and line.ref != listed.actor.id), None)
         thing = next((line for line in (it, to) if line and line.kind in _THINGS), None)
-        if kind in ("leaves", "sleeps", "rests"):
+        if kind in ("leaves", "sleeps"):
             effect = (does,)
         elif kind == "takes" and thing and thing.kind not in ("mine", "door") and not (
                 person and person.more.startswith("hero") and thing.group != f"{person.name} holds"):  # "I take it and give it to Bram"
@@ -452,7 +452,7 @@ def of_parts(parts: dict[int, tuple], now: world.List) -> dict[tuple, int | str]
 
 def effects(found: list[dict], actor: Person, now: world.List) -> set[tuple]:
     """What these moves change, of all that matters: somebody is hit, held or freed, something changes
-    hands, breaks or is used up, or the party leaves, sleeps or rests."""
+    hands, breaks or is used up, or the party leaves or sleeps."""
     changed = set()
     for move in found:
         kind, what = move["move"], move.get("what")
@@ -474,8 +474,8 @@ def effects(found: list[dict], actor: Person, now: world.List) -> set[tuple]:
             changed.add(("used up", what))
         elif kind == "go":
             changed.add(("leaves this place",))
-        elif kind == "rest":  # both can heal
-            changed.add(("sleeps the night",) if move["how"] == "night" else ("rests an hour",))
+        elif kind == "rest" and move["how"] == "night":
+            changed.add(("sleeps the night",))
     return changed
 
 
@@ -493,7 +493,7 @@ def as_moves(changed: set[tuple], found: list[dict], actor: Person, now: world.L
     """The moves that B's answer stands for, for a button. The tool is that of A, and a number too when B has none."""
     many = of_moves(found, actor, now) | {effect: count for effect, count in of_parts(parts, now).items() if count != "?"}
     tool = next((move["with"] for move in found if move.get("with")), None)
-    order = ("goes to", "used up", "broken", "held", "free", "hurt", "leaves this place", "sleeps the night", "rests an hour")
+    order = ("goes to", "used up", "broken", "held", "free", "hurt", "leaves this place", "sleeps the night")
     made = []
     for change in sorted(changed, key=lambda one: (order.index(one[0]), str(one[1:2]), one[2:] != (actor.id,))):
         does, what, *to = (*change, None)
@@ -508,8 +508,8 @@ def as_moves(changed: set[tuple], found: list[dict], actor: Person, now: world.L
             move = {"move": "give", "to": to[0]}
         if move:
             made.append({**move, "what": what, "how": "", "words": "", **({"count": many.get(change, "?")} if does == "goes to" else {})})
-        elif does in ("sleeps the night", "rests an hour"):
-            made.append({"move": "rest", "how": "night" if does == "sleeps the night" else "hour"})
+        elif does == "sleeps the night":
+            made.append({"move": "rest", "how": "night"})
         # Where they go only A can say, so there is no button for just "leaves".
     return settle_counts(made, now)
 
