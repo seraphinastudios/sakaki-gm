@@ -109,7 +109,8 @@ def secrets(tmp_path):
         for holder in (item_db.get_character_inventory_container(db, ids.tess), create_object(db, "cave", f"{HIDDEN} cave", "location", "x")):
             world._link(db, holder, item_db.create_item_instance(db, kind), 1)
         chest = item_db.create_item(db, f"{HIDDEN} chest", commit=False)
-        world._link(db, world.party_place(db, make=True), item_db.create_item_instance(db, chest), 1)
+        db.execute("INSERT INTO object_links (relation, from_object_id, to_object_id) VALUES ('contains', ?, ?)",
+                   (world.party_place(db, make=True), item_db.create_item_instance(db, chest)))  # as the desk does
         db.execute("UPDATE objects SET description=? WHERE object_id=?", (HIDDEN, world.party_place(db)))
         db.execute("INSERT INTO log (timestamp, speaker, message, visibility) VALUES ('', 'GM', ?, 'gm')", (HIDDEN,))
     store.set_public_text(db, "character", ids.snikket, f"{HIDDEN}, written before anybody met him")
