@@ -532,7 +532,8 @@ def _elsewhere(told: list[str], scene: Scene, outcome: dict) -> dict[int, tuple]
     speak of them is fine, so the editor decides."""
     found = {}
     for n, one in enumerate(told, 1):
-        if any(_open_quotes("".join(told[:n - 1]))):  # somebody is still speaking
+        # Somebody may still be speaking. Each paragraph opens its own quotes.
+        if max(_open_quotes("".join(told[:n - 1]).rpartition("\n")[2])) > 0:
             one = re.split("[”\"]", one, maxsplit=1)[1] if re.search("[”\"]", one) else ""
         if (away := prompts.absent(scene, outcome, _outside(one))) and len(found) < MAX_SLIPS:
             found[n] = (f"{away[0].name} is not there but at another place, that is certain. Nobody sees, hears, touches or "

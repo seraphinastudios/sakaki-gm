@@ -398,12 +398,16 @@ def test_a_story_that_shows_somebody_who_is_elsewhere_goes_to_the_editor(tmp_pat
     assert "not_here" not in prompts._public_scene(scene, tess, comes, None, "I whistle for Odile."), "she comes in"
     speech = ["“I saw Odile. ", "She went. ", "Odile is at the mill now,” says Bram. ", "Odile nods."]
     assert list(judge._elsewhere(speech, scene, outcome)) == [4], "speech goes on over several sentences"
+    assert list(judge._elsewhere(["“I am cold.\n\n", "Odile nods."], scene, outcome)) == [2], "a mark was forgotten"
     assert len(judge._elsewhere(["Odile nods. "] * 9, scene, outcome)) == judge.MAX_SLIPS
 
 
 @pytest.mark.parametrize("known_as, text, named", [
     ("Man with the scar", "Rain falls with a hiss, and a man laughs.", False),
     ("Man with the scar", "The man with the scar nods.", True),
+    ("Man with the scar", "The man nods. Rain falls with a hiss on a scar in the rock.", False),
+    ("Odile the innkeeper", "Tess gives it to Odile's hand.", True), ("Brother Will", "She will nod.", False),
+    ("Captain Odile", "Odile nods.", True), ("Bo", "Bo nods.", True),
     ("Odile Marsh", "Odile nods.", True), ("Goblin", "The goblin grins.", False)])
 def test_who_a_text_means(tmp_path, known_as, text, named):
     _game, db, ids, _rng = table(tmp_path, 1)

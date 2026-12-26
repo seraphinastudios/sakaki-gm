@@ -1941,18 +1941,23 @@ def elsewhere(scene: Scene, place: str) -> list[Person]:
 
 
 def absent(scene: Scene, outcome: dict, text: str) -> list[Person]:
-    """Whom a text names and who is not there in this part of the story. "Odile" is Odile Marsh, but only
-    all of "Man with the scar" is him. Whoever is called like somebody here is not meant."""
-    said, found = set(_words(text)), []
+    """Whom a text names and who is not there in this part of the story: by the whole name, or by a
+    part of it with a capital letter, as "Odile" for "Odile the innkeeper". Never "a man" for "Man with
+    the scar", and never by what somebody here is called too."""
+    said = f" {' '.join(_words(text))} "
+    capital = {word for token in _WORD.findall(text) if token[:1].isupper() for word in _words(token)}
     new = {person["id"] for person in outcome.get("arrivals", ())}
     here = [p for p in scene.people if p.party or p.visible or p.id in new
             or p.name in outcome["appears"] or p.name in outcome.get("along", ())]
-    taken = {word for p in here for word in _words(p.name)}
+    called = [set(_words(p.name)) for p in here]
+    found = []
     for person in elsewhere(scene, outcome["move_to"] or scene.location):
-        names = person.name.split()
-        known = {word for name in names if name[:1].isupper() and len(name) > 2 for word in _words(name)} - _TITLES
-        named = known & said if all(name[:1].isupper() for name in names) else set(_words(person.name)) <= said
-        if named and not taken & set(_words(person.name)) and person.id not in {p.id for p in here}:
+        words = _words(person.name)
+        if not words or person.id in {p.id for p in here}:
+            continue
+        whole = f" {' '.join(words)} " in said and not any(set(words) <= names for names in called)
+        own = {word for token in _WORD.findall(person.name) if token[:1].isupper() for word in _words(token)}
+        if whole or own & capital - _TITLES - set().union(*called):
             found.append(person)
     return found
 
