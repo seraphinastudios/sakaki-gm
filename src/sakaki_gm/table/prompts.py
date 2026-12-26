@@ -2011,13 +2011,26 @@ def elsewhere(scene: Scene, place: str) -> list[Person]:
     return found
 
 
+# What people are called who may stand anywhere, until the moves pick people by number.
+_TRADES = frozenset("""
+    innkeeper barkeep barkeeper bartender barmaid landlord landlady host hostess baker butcher brewer miller smith blacksmith
+    merchant trader peddler pedlar shopkeeper vendor priest priestess monk nun cleric acolyte elder mayor healer herbalist
+    ferryman boatman fisherman sailor farmer shepherd hunter ranger cook servant maid stablehand groom beggar bard minstrel
+    messenger scout knight squire sergeant watchman gatekeeper jailer mage wizard witch sorcerer warlock druid alchemist
+    scholar scribe clerk nurse doctor carpenter mason tailor weaver cobbler tanner potter miner woodcutter lumberjack gravedigger
+    noble lord lady king queen prince princess apprentice villager peasant commoner traveler traveller pilgrim bandit pirate
+    smuggler cultist assassin mercenary goblin hobgoblin kobold orc ogre troll giant gnoll bugbear skeleton zombie ghoul ghost
+    wolf bear dog cat horse rat spider dragon elf dwarf halfling gnome human village town city temple road river forest gate
+    """.split())
+
+
 def _own_names(person: Person, text: str) -> set[str]:
     """What only this person is called: "odile" for "Odile the innkeeper". Never a trade or a
     description, since any place may have a guard or a man with a scar of its own."""
     common = {word for token in _WORD.findall(person.public) if token[:1].islower() for word in _words(token)}
     names = {word for token in _WORD.findall(person.name) if token[:1].isupper() for word in _words(token)}
-    return {name for name in names - common - _TITLES - _FOLK
-            if not re.search(rf"\b(?:the|this|that|an?|my|our)\s+{re.escape(name)}\b", text, re.IGNORECASE)}
+    return {name for name in names - common - _TITLES - _FOLK - _TRADES
+            if not re.search(rf"\b(?:the|this|an?|my|our)\s+{re.escape(name)}\b", text, re.IGNORECASE)}
 
 
 def absent(scene: Scene, outcome: dict, text: str) -> list[Person]:

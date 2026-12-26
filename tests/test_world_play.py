@@ -344,7 +344,9 @@ def test_only_who_is_addressed_and_elsewhere_is_asked_about(tmp_path, action, as
     ("Odile the innkeeper", "Odile, wait for me!", True), ("Odile the innkeeper", "Innkeeper, two beers!", False),
     ("the guard", "Guard, let us in!", False), ("Guard", "Guard, let us in!", False),
     ("Innkeeper", "Innkeeper, two beers!", False), ("Old smith", "I ask the smith for nails.", False),
-    ("Miller", "I ask the miller for flour.", False), ("Miller", "I ask Miller for flour.", True),
+    ("Miller", "I ask the miller for flour.", False), ("Baker", "Baker, two loaves!", False),
+    ("Village Elder", "Elder, help us!", False), ("Goblin 2", "Goblin, stop!", False),
+    ("Odile", "I think that Odile lies. Odile, come here!", True),
     ("Captain Rook", "I ask Rook for help.", True), ("Captain Rook", "I ask the captain for help.", False)])
 def test_a_trade_is_no_name(tmp_path, known_as, action, asks):
     """Any place may have a guard of its own, and to refuse wrongly is worse than to miss one."""
@@ -353,7 +355,7 @@ def test_a_trade_is_no_name(tmp_path, known_as, action, asks):
     scene.location = "The inn"
     odile = scene.by_id(ids.odile)
     odile.visible, odile.here, odile.place, odile.known_as = False, False, "The far mill", known_as
-    odile.public = "The innkeeper."
+    odile.public = ""
     assert bool(prompts.addressed_from_afar(scene, action)) is asks
 
 
