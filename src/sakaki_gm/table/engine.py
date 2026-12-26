@@ -583,6 +583,8 @@ class TurnEngine:
                 prompts.notes_schema(names),
                 lambda raw: prompts.read_notes(raw, names), max_tokens=200,
             ).value
+            # Small models let people go who only speak, so the story has to say it plainly.
+            notes["left"] = [name for name in notes["left"] if prompts.goes_away(story, scene.by_name(name), scene)]
         except NoAnswer:
             notes = {"event": "", "left": []}
         if known is not None:
@@ -655,9 +657,10 @@ class TurnEngine:
                         (ids[roll["target"]],),
                     )
             for name in notes["left"]:
-                person_id = ids.get(name) or scene.by_name(name).id
-                store.go_away(db, person_id)
-                store.put_home(db, person_id, "")
+                person = scene.by_id(ids.get(name)) or scene.by_name(name)
+                store.go_away(db, person.id)
+                if not person.place:  # else they are at home again
+                    store.put_home(db, person.id, scene.location)
             for fact in outcome["facts"]:
                 db.execute(
                     "UPDATE table_facts SET revealed_turn=? WHERE id=?",

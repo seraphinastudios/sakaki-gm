@@ -636,6 +636,39 @@ def test_whoever_greets_the_party_on_arrival_stays(tmp_path):
     assert done.outcome["appears"] == ["Odile"] and person(db, ids.odile).visible
 
 
+def after(tmp_path, story, ready=None):
+    """Odile after a story of which the notes say that she left."""
+    script = Pair([verdict()], [story], {"event": "", "left": ["Odile"]}, views=[sees("I look around.")], checks=[fine()])
+    game, db, ids, _seen = play(tmp_path, script)
+    if ready:
+        ready(db, ids)
+    turn(game, ids, "I look around.")
+    return game, person(db, ids.odile), db, ids
+
+
+@pytest.mark.parametrize("story", [
+    "Odile sets down her spoon, her eyes meeting his. “No one stays here long,” she says softly.",
+    "Odile nods. “My brother left the inn and walks away,” says Odile.", "Odile watches as Snikket runs off.",
+    "Snikket runs away while Odile stays.", "Odile smiles, but the smile vanishes.", "Odile steps out of the shadows.",
+    "Odile steps away from the table.", "Odile leaves her mug on the table.", "Odile turns left and stares.",
+    "Odile's cat slips out.", "Odile never leaves the room.", "Odile sweeps up the dry leaves.", "Odile left the door open."])
+def test_whoever_only_speaks_stays(tmp_path, story):
+    _game, odile, *_ = after(tmp_path, story)
+    assert odile.visible
+
+
+@pytest.mark.parametrize("story", [
+    "Odile hurries out.", "“Good night,” says Odile and walks out into the rain.", "Odile sets down the spoon, turns and leaves.",
+    "Tess looks up. Odile leaves the inn without a word.", "Odile vanishes into the crowd.", "Odile fled.",
+    "Odile turns to the door and walks away.", "Odile steps out of the inn."])
+@pytest.mark.parametrize("home", ["", "The mill"])
+def test_whoever_plainly_leaves_goes_and_can_be_met_again(tmp_path, story, home):
+    game, odile, db, ids = after(tmp_path, story, home and (lambda db, ids: store.set_home(db, ids.odile, home)))
+    assert not odile.here and odile.place == (home or INN)
+    game.undo()
+    assert person(db, ids.odile).visible and person(db, ids.odile).place == home
+
+
 def searched(tmp_path, texts, *dice, skill="Perception", place="Docks"):
     """What a good roll at a recorded place brings to light when the referee names all secrets."""
     action = "I search the boats for anything useful."

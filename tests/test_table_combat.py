@@ -810,6 +810,7 @@ def test_a_waiting_fight_is_told_with_the_same_dice(tmp_path):
 
 def test_nobody_leaves_a_fight_because_the_notes_say_so(tmp_path):
     game, db, ids, _seen = brawl(tmp_path, [verdict(checks=[attack()])], 2, 15, 5,
+                                 stories=["Snikket slips away. Odile runs off."],
                                  notes={"event": "", "left": ["Snikket", "Odile"]})
     game.take_turn(ids.tess, {ids.tess}, "I stab Snikket.")
     assert person(db, ids.snikket).here and not person(db, ids.odile).here

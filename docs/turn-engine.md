@@ -193,9 +193,11 @@ in the order the players meet them, and keep that name until the party moves on.
 
 `store.set_home` says where somebody waits, openly or hidden. Whoever waits openly at
 a place comes into view when the party arrives, whatever the referee says. Whoever is
-left behind waits where they were, unless the story says that they went away. Whoever meets the party on its arrival stays,
+left behind waits where they were. The note-taker names who went away in a story, and code believes it only when a sentence outside of
+quotation marks says so by name ("Odile hurries out.", `prompts.goes_away`, in English only). They then wait at the place they had, or else where
+they were last seen, so the party can meet them again. Whoever meets the party on its arrival stays,
 whatever the notes say. Whoever
-went away, or was sent away by the GM, waits nowhere, even if the desk recorded a place
+was sent away by the GM waits nowhere, even if the desk recorded a place
 for them. They stay away until the GM or the story brings them back. Whoever waits
 elsewhere doesn't turn up by themselves: the players have to name them.
 

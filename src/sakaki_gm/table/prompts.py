@@ -2803,6 +2803,36 @@ left: characters who clearly went away or were left behind in this part. Usually
 """
 
 
+# Said of somebody who goes, in the present or the past.
+_ROOM = r"(?:the|this) (?:\w+ ){0,2}(?:inn|tavern|taproom|room|hall|house|hut|shop|place|building|village|town|camp|party|door)\b"
+_GOES = re.compile(
+    r"(?:vanish|disappear)(?:es|ed)\b|flees\b|fled\b|escapes\b|escaped\b|(?:is|was) gone\b|(?:has|had) left\b(?! \w)|"
+    r"(?<!the )(?<!his )(?<!her )leaves(?=\s*(?:[.;!?…]|$|(?:and|through|by|for|with|without)\b))|"
+    rf"(?:leaves|left) {_ROOM}(?! (?:open|ajar|unlocked|to)\b)|"
+    r"(?:runs|ran|slips|slipped|slinks|slunk|bolts|bolted|dashes|dashed|limps|limped|walks|walked|retreats|retreated|"
+    r"hurries|hurried|storms|stormed|strides|strode|steps|stepped|rushes|rushed|goes|went|heads|headed|sneaks|sneaked) (?:"
+    rf"out(?! (?:from|of|a|an|his|her|their)\b)|out of {_ROOM}|away(?! from\b)|off(?! (?:the|a|his|her|their)\b)|"
+    r"(?:outside|upstairs|downstairs|home)\b|into the (?:night|dark|darkness|crowd|fog|rain|street|woods)\b)", re.IGNORECASE)
+# Between the name and the going these speak of something else: "as Snikket", "the smile vanishes".
+_NOT_GONE = re.compile(
+    r"\b(?:as|while|when|until|before|if|that|who|whose|where|like|not|never|almost|nearly)\b|n['’]t\b|"
+    r"\b(?:the|a|an|his|her|their|its)\s+(?:(?!(?:and|then|but)\b)\w+\s+){1,3}$", re.IGNORECASE)
+
+
+def goes_away(story: str, person: Person, scene: Scene) -> bool:
+    """Whether a sentence of the story, outside of what is said aloud, plainly lets this person go:
+    their name, and then the going, with nobody else and no "if" between the two."""
+    names = _name_pattern(person)
+    for sentence in re.split(r"(?<=[.!?…])\s+", _ALOUD.sub(" ", story)) if names else ():
+        for named in re.finditer(rf"\b(?:{names})\b(?!['’])", sentence, re.IGNORECASE):
+            for goes in _GOES.finditer(sentence, named.end()):
+                between = sentence[named.end():goes.start()]
+                if re.search(r"\W$", between) and not _NOT_GONE.search(between) and not any(
+                        _called(other, set(_words(between))) for other in scene.people if other is not person):
+                    return True
+    return False
+
+
 def notes_messages(story: str, true: list[str]) -> list[dict]:
     lines = "\n".join(f"- {line}" for line in true)
     return [

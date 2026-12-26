@@ -30,7 +30,7 @@ def log(db):
 
 def test_a_turn_rolls_first_then_tells_then_saves(tmp_path):
     script = Script(
-        [verdict(checks=[attack()])], ["Snikket falls."],
+        [verdict(checks=[attack()])], ["Snikket falls. Odile runs off."],
         {"event": "Tess killed Snikket.", "left": ["Odile"]},
     )
     game, db, ids, seen = table(tmp_path, script, 15, 4)
@@ -38,9 +38,10 @@ def test_a_turn_rolls_first_then_tells_then_saves(tmp_path):
     turn = game.take_turn(ids.tess, {ids.tess}, "I stab Snikket.")
     assert [kind for kind, _ in seen] == ["dice", "gm", "story", "told"]
     assert "Snikket falls." in script.told[0]
+    story = "Snikket falls. Odile runs off."
     assert data(db, ids.snikket)["hp_current"] == 0
     assert log(db) == [
-        ("Tess", "I stab Snikket."), ("Dice", turn.dice[0]), ("GM", "Snikket falls."),
+        ("Tess", "I stab Snikket."), ("Dice", turn.dice[0]), ("GM", story),
     ]
     assert store.load_scene(db).by_name("Odile").visible is False
     events = db.execute("SELECT value FROM world WHERE key='events'").fetchone()["value"]
@@ -625,10 +626,11 @@ def test_only_the_last_hit_fells_after_an_edit(tmp_path, hp, falls):
 
 def test_someone_who_appears_and_leaves_is_gone(tmp_path):
     appears = [{"character": "Snikket", "when": "always", "check": "none"}]
-    script = Script([verdict(appears=appears)], notes={"event": "", "left": ["Snikket"]})
+    script = Script([verdict(appears=appears)], ["Snikket laughs and slips away."], {"event": "", "left": ["Snikket"]})
     game, db, ids, _seen = table(tmp_path, script)
     game.take_turn(ids.tess, {ids.tess}, "I look.")
-    assert not store.load_scene(db).by_name("Snikket").here
+    snikket = store.load_scene(db).by_name("Snikket")
+    assert not snikket.here and snikket.place == "The inn"
 
 
 def test_other_scripts_cost_more():
@@ -797,7 +799,7 @@ def test_whoever_is_hidden_stays_hidden_on_a_short_walk(tmp_path):
     assert "Snikket" not in turn.outcome["appears"] and person.here and not person.visible
 
 
-def test_whoever_went_away_is_not_met_again(tmp_path):
+def test_whoever_went_away_is_met_again_at_home(tmp_path):
     script = Script([verdict(), go("The mill"), go("The inn")], ["Odile hurries out."],
                     {"event": "", "left": ["Odile"]})
     game, db, ids, _seen = table(tmp_path, script)
@@ -805,20 +807,21 @@ def test_whoever_went_away_is_not_met_again(tmp_path):
     for action in ("I wait.", "We go to the mill.", "We go to the inn."):
         script.notes = {"event": "", "left": ["Odile"] if action == "I wait." else []}
         game.take_turn(ids.tess, {ids.tess}, action)
-    assert not store.load_scene(db).by_id(ids.odile).here
+        assert store.load_scene(db).by_id(ids.odile).here is (action == "We go to the inn.")
 
 
-def test_whoever_went_away_is_not_met_where_the_desk_recorded_them(tmp_path):
+def test_whoever_was_sent_away_is_not_met_where_the_desk_recorded_them(tmp_path):
     from sakaki_gm.object_graph_db import create_object, create_object_link
 
     back = [{"character": "Odile", "when": "always", "check": "none"}]
-    script = Script([verdict(), go("The mill"), go("The inn"), verdict(appears=back)])
+    script = Script([go("The mill"), go("The inn"), verdict(appears=back)])
     game, db, ids, _seen = table(tmp_path, script)
     odile = db.execute("SELECT object_id FROM characters WHERE id=?", (ids.odile,)).fetchone()
     create_object_link(
         db, "located_at", odile["object_id"], create_object(db, "inn", "The inn", "location"))
-    for action in ("I wait.", "We go to the mill.", "We go to the inn."):
-        script.notes = {"event": "", "left": ["Odile"] if action == "I wait." else []}
+    store.set_absent(db, ids.odile)
+    store.set_home(db, ids.odile, "")
+    for action in ("We go to the mill.", "We go to the inn."):
         game.take_turn(ids.tess, {ids.tess}, action)
     assert not store.load_scene(db).by_id(ids.odile).here
     # The story may bring her back, and undo takes that back.
@@ -826,10 +829,6 @@ def test_whoever_went_away_is_not_met_where_the_desk_recorded_them(tmp_path):
     assert store.load_scene(db).by_id(ids.odile).visible
     game.undo()
     assert not store.load_scene(db).by_id(ids.odile).here
-    for _ in range(3):
-        game.undo()
-    odile = store.load_scene(db).by_id(ids.odile)
-    assert odile.visible and odile.place == "The inn"
 
 
 @pytest.mark.parametrize("place, home, met", [
