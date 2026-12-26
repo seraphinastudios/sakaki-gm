@@ -1687,6 +1687,8 @@ def _meant_thing(things: list[dict], name: str) -> dict | None:
     words, main = _thing_itself(name)
     if not words or not main:
         return None
+    if words != _thing_words(name) and (whole := [thing for thing in things if _words(thing["name"]) == _words(name)]):
+        return min(whole, key=lambda thing: bool(thing.get("hidden")))  # a letter from Marta is not Odile's
     named = [(thing, *_thing_itself(thing["name"])) for thing in things]
     for fits, hidden in (
             (lambda its: its == words, False), (lambda its: words < its, False),

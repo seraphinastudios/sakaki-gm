@@ -309,6 +309,8 @@ def test_what_everybody_sees_goes_before_what_is_hidden():
     assert prompts._meant_thing(things[:1], "letter")["hidden"]
     things = [{"name": "Bell", "hidden": False}, {"name": "Silver bell", "hidden": True}]
     assert prompts._meant_thing(things, "silver bell")["hidden"], "but not when just that one was named"
+    things = [{"name": "Letter from Odile", "hidden": False}, {"name": "Letter from Marta", "hidden": True}]
+    assert prompts._meant_thing(things, "letter from Marta")["hidden"]
 
 
 @pytest.mark.parametrize("called", ["sickle", "rusty sickle"])
