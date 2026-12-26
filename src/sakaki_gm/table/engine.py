@@ -27,6 +27,7 @@ RECAP_AFTER_LINES = 30
 # How long the judge may take when the referee has answered, one more quick question, and the
 # referee to think it over: with 15 seconds, most of the thinking was in vain.
 JUDGE_SECONDS = 8
+AFAR_SECONDS = 4  # for the short question before all others
 AGAIN_SECONDS = 15
 THINK_SECONDS = 20
 # How long a told story waits for its check before it is saved, and the check in all.
@@ -230,9 +231,22 @@ class TurnEngine:
             turn_id = self._store_pending(actor_id, action, verdict, outcome)
             return self._finish(turn_id)
 
+    def _as_if_here(self, actor, who, action: str) -> bool:
+        """Whether the action talks to somebody who is at another place. A short question, asked
+        first: the answer spares the referee the turn. Without one, the action is played."""
+        messages, schema, read = judge.afar_question(actor, who, action)
+        question = Question(self.teller, lambda line: line.ask_json(
+            messages, schema, read, max_tokens=100, attempts=1, deadline=AFAR_SECONDS).value)
+        try:
+            return bool(question.wait(AFAR_SECONDS))
+        finally:
+            question.drop()
+
     def _verdict(self, scene, actor, mine: set[str], action: str) -> dict:
         """What the referee makes of an action. A judge reads it at the same time, and when
         the two disagree, the referee thinks it over. Without the judge its answer stands."""
+        if self.asks_twice and (who := prompts.addressed_from_afar(scene, action)) and self._as_if_here(actor, who, action):
+            return {**prompts.no_verdict(""), "possible": False, "reason": rules.NOT_HERE, "who": who.known_as}
         asked = judge.judge_messages(scene, actor, action), judge.judge_schema(scene, action)
         beside = self.asks_twice and Question(self.teller, lambda line: line.ask_json(
             *asked, lambda raw: judge.read_view(raw, scene, actor, mine, action),
@@ -248,14 +262,8 @@ class TurnEngine:
             return prompts.read_verdict(raw, scene, actor, mine, action, again=again,
                                         view=beside.wait(0) if beside and again else None)
 
-        def face_to_face(verdict, view):
-            """Nobody talks to somebody who is at another place."""
-            if not view["afar"] or verdict["move"]:
-                return verdict
-            return {**prompts.no_verdict(""), "possible": False, "reason": rules.NOT_HERE, "who": view["afar"]}
-
         def judged(raw, view):
-            return face_to_face(prompts.read_verdict(raw, scene, actor, mine, action, again=True, view=view), view)
+            return prompts.read_verdict(raw, scene, actor, mine, action, again=True, view=view)
 
         try:
             verdict = self.teller.ask_json(messages, schema, read).value
@@ -275,8 +283,6 @@ class TurnEngine:
                 beside.drop()
         if view is None:
             return verdict
-        if view["afar"] and not verdict["move"]:
-            return face_to_face(verdict, view)
         if view["does"] and verdict["reason"] in rules.REFUSALS:
             # The judge took out what the referee refuses. What is left may be fine.
             rest = view["does"]

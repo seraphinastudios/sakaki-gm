@@ -118,8 +118,8 @@
  "stab with a dagger given away": {"referee": {"involves": ["skill"], "checks": [{"id": "c1", "character": "Tess", "kind": "skill", "skill": "Athletics", "ability": "none", "difficulty": "easy", "weapon": "none", "target": "none"}]}, "judge": {}},
  "dagger asked back": {"referee": {"involves": ["talk"]}, "judge": {}},
  "dagger still there": {"referee": {"involves": ["skill"], "checks": [{"id": "c1", "character": "Tess", "kind": "skill", "skill": "Athletics", "ability": "none", "difficulty": "easy", "weapon": "none", "target": "none"}]}, "judge": {}},
- "Odile asked from the mill": {"referee": {"involves": ["talk"]}, "judge": {"face_to_face": true}},
- "Odile asked, and a move nobody made": {"referee": {"involves": ["travel"], "move": {"place": "The docks", "when": "success", "check": "none"}}, "judge": {"face_to_face": true}},
+ "Odile asked from the mill": {"referee": {"involves": ["talk"]}, "judge": {}, "afar": "now"},
+ "Odile asked, and a move nobody made": {"referee": {"involves": ["travel"], "move": {"place": "The docks", "when": "success", "check": "none"}}, "judge": {}, "afar": "now"},
  "Bram asked about Odile": {"referee": {"involves": ["talk"]}, "judge": {"only_asks": true}},
  "to Odile and asked": {"referee": {"involves": ["travel"], "move": {"place": "The inn", "when": "always", "check": "none"}}, "judge": {"leaves": true}},
  "alone to the mill": {"referee": {"involves": ["travel"], "move": {"place": "The mill", "when": "always", "check": "none"}}, "judge": {"leaves": true}}

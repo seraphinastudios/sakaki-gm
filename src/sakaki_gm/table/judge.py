@@ -38,11 +38,19 @@ invites: does NAME want somebody in "here" to join the party, or try to recruit 
 Whether they will is not asked. To ask somebody for news, for help right here or for the way is no such thing: "nobody".
 sleeps: "the night" when they go to sleep or rest until morning, "an hour" for a short rest, else "no".
 """ + prompts.CAPTIVES
-# Only when the action addresses somebody who is elsewhere.
-_AFAR = """face_to_face: WHO is not here but at another place. true when NAME talks to WHO as if WHO stood here now.
-false for a letter, magic or a thought, for what NAME means to do later, when NAME goes to WHO first, when NAME
-only talks about WHO or to somebody else, and when NAME may mean another one of that name or trade, such as the guard or the
-innkeeper of this place.
+# A question of its own, for an action that names somebody who is elsewhere. Inside the long one,
+# and as a plain yes or no, models did not see it.
+NOW = "now"
+FACING = (NOW, "later", "goes there first", "letter or magic", "only about them", "shouts far", "somebody else here")
+_AFAR = """A player of a D&D game writes what NAME does; "I" is NAME. WHO is at another place, far away. Which one fits the words? Answer in JSON.
+First "verb": the words that say what NAME does with WHO. Then "how":
+"now": NAME speaks to WHO or touches them, as if WHO stood here. "I ask WHO for bread." "WHO, come here!" "I give WHO a kiss."
+"later": NAME means to do it another time. "Tomorrow I will tell WHO." "When we see WHO, I ask for bread."
+"goes there first": "I walk home and ask WHO for bread." "I return to WHO and tell the story."
+"letter or magic": "I send WHO a note." "I cast Sending and tell WHO that we live."
+"only about them": "I ask Cole where WHO is." "I think of WHO." "What would WHO do?" "I look for WHO." "I look at the picture of WHO: I miss you, WHO."
+"shouts far": "I yell as loud as I can, so that WHO hears it in the village."
+"somebody else here": another one of that name or trade, who does stand here. "I ask the guard at this door." "Innkeeper, a beer!" "I bow to the priest of this temple."
 """
 JUDGE = """You watch over fair play at a D&D table. The player of NAME wrote what NAME does; "I" is NAME.
 Code cut it into numbered parts. Players say what their own character tries, says, thinks and feels.
@@ -93,10 +101,8 @@ def judge_messages(scene: Scene, actor: Person, action: str) -> list[dict]:
     }
     told = prompts.newest([line["message"] for line in scene.lines[-6:]], 4000)
     listed = "\n".join(f"{n}. {action[a:b].strip()}" for n, (a, b) in enumerate(prompts.parts(action), 1))
-    afar = prompts.addressed_from_afar(scene, action)
     return [
-        {"role": "system", "content": "\n".join([JUDGE, _AFAR.replace("WHO", afar.known_as)] if afar else [JUDGE]).replace(
-            "NAME", actor.name)},
+        {"role": "system", "content": JUDGE.replace("NAME", actor.name)},
         {"role": "user", "content": (
             f"SCENE\n{prompts._dump(about)}\n\nSTORY SO FAR\n{told or '(nothing yet)'}\n\n"
             f"THE PLAYER OF {actor.name} WRITES\n{action}\n\nPARTS\n{listed}")},
@@ -120,8 +126,20 @@ def judge_schema(scene: Scene, action: str) -> dict:
     each = prompts._object({"who": {"type": "string"}, "thing": {"type": "string"},
                            "sort": prompts._choice(SORTS), "from": prompts._choice(SOURCES), "gets": {"type": "string"}, "is": prompts._choice(KINDS[:3])})
     return prompts._object({
-        "parts": _parts_schema(action, each), **_flags_schema(scene),
-        **({"face_to_face": {"type": "boolean"}} if prompts.addressed_from_afar(scene, action) else {})})
+        "parts": _parts_schema(action, each), **_flags_schema(scene)})
+
+
+def afar_question(actor: Person, who: Person, action: str) -> tuple:
+    """Does the action treat somebody who is elsewhere as if they stood here? The messages, the schema and the reader."""
+    def read(raw) -> bool:
+        if not isinstance(raw, dict) or raw.get("how") not in FACING:
+            raise prompts.InvalidAnswer(f'"how" must be one of {", ".join(FACING)}.')
+        return raw["how"] == NOW
+
+    return [
+        {"role": "system", "content": _AFAR.replace("NAME", actor.name).replace("WHO", who.known_as)},
+        {"role": "user", "content": action},
+    ], prompts._object({"verb": {"type": "string"}, "how": prompts._choice(FACING)}), read
 
 
 def _flags_schema(scene: Scene) -> dict:
@@ -157,9 +175,8 @@ def read_view(raw, scene: Scene, actor: Person, mine: set[str], action: str) -> 
         kinds = [TRIES if prompts._addressed([invited], action[a:b]) else kind for (a, b), kind in zip(spans, kinds)]
     # To ask somebody of the story is a deed: they may answer, or come along.
     deed = invited or raw.get("speaks_to") in people or prompts._addressed(list(people.values()), action)
-    afar = prompts.addressed_from_afar(scene, action) if raw.get("face_to_face") is True and not raw["leaves"] else None
     return {
-        "parts": kinds, "afar": afar.known_as if afar else "", **_what_counts(scene, actor, action, kinds),
+        "parts": kinds, **_what_counts(scene, actor, action, kinds),
         "rest": "long" if raw["sleeps"] == "an hour" and _MORNING.search(action) else RESTS[raw["sleeps"]], **{key: raw[key] for key in FLAGS},
         "only_asks": raw["only_asks"] and not deed, "invites": invited.name if invited else "",
         "speaks_to": raw["speaks_to"] if raw.get("speaks_to") in people else "",
@@ -511,6 +528,20 @@ def _asleep(told: list[str], who: list[str], scene: Scene, outcome: dict) -> dic
     return found
 
 
+def _elsewhere(told: list[str], scene: Scene, outcome: dict) -> dict[int, tuple]:
+    """Sentences that name somebody who is at another place. The reader misses that, and to think or
+    speak of them is fine, so the editor decides."""
+    found = {}
+    for n, one in enumerate(told, 1):
+        # Somebody may still be speaking. Each paragraph opens its own quotes.
+        if max(_open_quotes("".join(told[:n - 1]).rpartition("\n")[2])) > 0:
+            one = re.split("[”\"]", one, maxsplit=1)[1] if re.search("[”\"]", one) else ""
+        if (away := prompts.absent(scene, outcome, _outside(one))) and len(found) < MAX_SLIPS:
+            found[n] = (f"{away[0].name} is not there but at another place, that is certain. Nobody sees, hears, touches or "
+                        "meets them in this part. To think or speak of them is fine", set())
+    return found
+
+
 def _puppets(told: list[str], who: list[str], scene: Scene, actor: Person, action: str, outcome: dict) -> set[int]:
     """Where a hero speaks whose player did not act. Code sees that by itself, and it just goes."""
     said = outcome.get("said") or {"to": []}
@@ -560,7 +591,7 @@ def slips(raw, story: str, scene: Scene, actor: Person, action: str, outcome: di
     if len(found) > MAX_SLIPS:
         found = {}  # it did not understand the story
     who = [str(said[str(n)].get("who")) if isinstance(said.get(str(n)), dict) else "" for n in range(1, len(told) + 1)]
-    found = {**_asleep(told, who, scene, outcome), **found}
+    found = {**_elsewhere(told, scene, outcome), **_asleep(told, who, scene, outcome), **found}
     # What follows may lean on it: "He pockets it."
     for number in [n for n, (_why, gone) in found.items() if gone and n < len(told) and n + 1 not in found]:
         if _LEANS.match(told[number]):

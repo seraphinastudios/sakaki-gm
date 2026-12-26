@@ -34,7 +34,7 @@ def test_the_exam_is_in_order():
         assert KEYS >= set(line) >= {"name", "scene", "who", "say", "after"} and line["scene"] in SCENES
         assert line.get("luck", "good") in ("good", "bad") and line.get("refused", True) in (True, "maybe")
         assert line.get("known", "-").strip() and ("known" in line) == ("today" in line)
-        assert set(ANSWERS[line["name"]]) <= {"referee", "judge", "notes", "story"}
+        assert set(ANSWERS[line["name"]]) <= {"referee", "judge", "afar", "notes", "story"}
 
 
 def test_every_test_file_runs_in_one_job():

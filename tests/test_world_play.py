@@ -323,25 +323,120 @@ def test_what_a_hero_gave_away_is_gone(tmp_path, action, refused):
     ("I look for Odile.", False),
     ("Where is Odile?", False),
 ])
-def test_the_judge_says_whether_somebody_elsewhere_is_spoken_to(tmp_path, action, asks):
+def test_only_who_is_addressed_and_elsewhere_is_asked_about(tmp_path, action, asks):
     _game, db, ids, _rng = table(tmp_path, 1)
 
-    def view(face=True, leaves=False, **changes):
+    def asked(**changes):
         scene = store.load_scene(db)
         scene.location = "The inn"
         for key, value in {"visible": False, "here": False, "place": "The far mill", **changes}.items():
             setattr(scene.by_id(ids.odile), key, value)
-        tess = scene.by_id(ids.tess)
-        asked = "face_to_face" in judge.judge_schema(scene, action)["properties"]
-        assert asked == ("Odile stood here" in judge.judge_messages(scene, tess, action)[0]["content"])
-        said = judge.read_view(sees(action, face_to_face=face, leaves=leaves), scene, tess, {"Tess"}, action)
-        return asked, said["afar"]
+        found = prompts.addressed_from_afar(scene, action)
+        return found.known_as if found else ""
 
-    assert view() == (asks, "Odile" if asks else "")
-    assert view(face=False)[1] == view(leaves=True)[1] == ""
+    assert asked() == ("Odile" if asks else "")
     for change in ({"place": "The inn, common room"}, {"place": "The inn entrance"}, {"place": ""},
                    {"here": True}, {"lurks": True}, {"known_as": ""}):  # the last three are not for the players to learn
-        assert view(**change) == (False, "")
+        assert asked(**change) == ""
+
+
+@pytest.mark.parametrize("known_as, action, asks", [
+    ("Odile the innkeeper", "Odile, wait for me!", True), ("Odile the innkeeper", "Innkeeper, two beers!", False),
+    ("the guard", "Guard, let us in!", False), ("Guard", "Guard, let us in!", False),
+    ("Innkeeper", "Innkeeper, two beers!", False), ("Old smith", "I ask the smith for nails.", False),
+    ("Miller", "I ask the miller for flour.", False), ("Baker", "Baker, two loaves!", False),
+    ("Village Elder", "Elder, help us!", False), ("Goblin 2", "Goblin, stop!", False),
+    ("Odile", "I think that Odile lies. Odile, come here!", True),
+    ("Captain Rook", "I ask Rook for help.", True), ("Captain Rook", "I ask the captain for help.", False)])
+def test_a_trade_is_no_name(tmp_path, known_as, action, asks):
+    """Any place may have a guard of its own, and to refuse wrongly is worse than to miss one."""
+    _game, db, ids, _rng = table(tmp_path, 1)
+    scene = store.load_scene(db)
+    scene.location = "The inn"
+    odile = scene.by_id(ids.odile)
+    odile.visible, odile.here, odile.place, odile.known_as = False, False, "The far mill", known_as
+    odile.public = ""
+    assert bool(prompts.addressed_from_afar(scene, action)) is asks
+
+
+@pytest.mark.parametrize("how, refused", [
+    ({"verb": "ask", "how": "now"}, True), ({"verb": "ask", "how": "later"}, False),
+    ({"verb": "ask", "how": "somebody else here"}, False), ({"how": "perhaps"}, False), ("now", False), (None, False)])
+def test_whoever_is_elsewhere_is_not_spoken_to(tmp_path, how, refused):
+    game, db, ids, _rng = table(tmp_path, 1)
+    asked = []
+
+    class Short:
+        def aside(self, *_args):
+            return self
+
+        def cancel(self):
+            pass
+
+        def ask_json(self, messages, schema, read, **_options):
+            asked.append((messages, schema))
+            if how is None:
+                raise NoAnswer("nobody there")
+            try:
+                return Answer(read(how), "fake", "here")
+            except prompts.InvalidAnswer as exc:
+                raise NoAnswer(str(exc)) from exc
+
+    game.teller = Short()
+    scene = store.load_scene(db)
+    odile, tess = scene.by_id(ids.odile), scene.by_id(ids.tess)
+    odile.known_as = "Odile the innkeeper"
+    assert game._as_if_here(tess, odile, "Odile, wait for me!") is refused
+    messages, schema = asked[0]
+    assert "Odile the innkeeper is at another place" in messages[0]["content"] and "WHO" not in messages[0]["content"]
+    assert messages[1]["content"] == "Odile, wait for me!", "nothing but the player's words"
+    assert list(schema["properties"]) == ["verb", "how"], "it looks at the words before it decides"
+
+
+def test_a_story_that_shows_somebody_who_is_elsewhere_goes_to_the_editor(tmp_path):
+    _game, db, ids, _rng = table(tmp_path, 1)
+    scene = store.load_scene(db)
+    scene.location = "The inn"
+    odile = scene.by_id(ids.odile)
+    odile.visible, odile.here, odile.place, odile.known_as = False, False, "The far mill", "Odile"
+    outcome = {"move_to": "", "appears": [], "rolls": [], "facts": []}
+    told = ["Rain falls. ", "Tess tucks the letter into Odile's hand. ", "“Odile will wait,” says Bram."]
+    found = judge._elsewhere(told, scene, outcome)
+    assert list(found) == [2] and "not there but at another place" in found[2][0], "what is said aloud is fine"
+    assert not judge._elsewhere(told, scene, {**outcome, "appears": ["Odile"]})
+    assert not judge._elsewhere(told, scene, {**outcome, "move_to": "The far mill"}), "the party goes to her"
+    odile.lurks = True
+    assert not judge._elsewhere(told, scene, outcome), "where she hides is not for the players to learn"
+    odile.lurks = False
+    tess = scene.by_id(ids.tess)
+    full = {**outcome, "ids": {}, "along": []}
+    named = prompts._public_scene(scene, tess, full, None, "I think of Odile.")
+    assert named["not_here"] == ["Odile"]
+    assert "not_here" not in prompts._public_scene(scene, tess, full, None, "I sit down.")
+    comes = {**full, "appears": ["Odile"], "ids": {"Odile": odile.id}}
+    assert "not_here" not in prompts._public_scene(scene, tess, comes, None, "I whistle for Odile."), "she comes in"
+    speech = ["“I saw Odile. ", "She went. ", "Odile is at the mill now,” says Bram. ", "Odile nods."]
+    assert list(judge._elsewhere(speech, scene, outcome)) == [4], "speech goes on over several sentences"
+    assert list(judge._elsewhere(["“I am cold.\n\n", "Odile nods."], scene, outcome)) == [2], "a mark was forgotten"
+    assert len(judge._elsewhere(["Odile nods. "] * 9, scene, outcome)) == judge.MAX_SLIPS
+
+
+@pytest.mark.parametrize("known_as, text, named", [
+    ("Man with the scar", "Rain falls with a hiss, and a man laughs.", False),
+    ("Man with the scar", "The man with the scar nods.", False),
+    ("Man with the scar", "The man nods. Rain falls with a hiss on a scar in the rock.", False),
+    ("Odile the innkeeper", "Tess gives it to Odile's hand.", True), ("Brother Will", "She will nod.", False),
+    ("Captain Odile", "Odile nods.", True), ("Bo", "Bo nods.", True),
+    ("Odile Marsh", "Odile nods.", True), ("Goblin", "The goblin grins.", False)])
+def test_who_a_text_means(tmp_path, known_as, text, named):
+    _game, db, ids, _rng = table(tmp_path, 1)
+    scene = store.load_scene(db)
+    scene.location = "The inn"
+    odile, snikket = scene.by_id(ids.odile), scene.by_id(ids.snikket)
+    odile.visible, odile.here, odile.place, odile.known_as = False, False, "The far mill", known_as
+    snikket.visible, snikket.here, snikket.name = True, True, "Goblin"
+    found = prompts.absent(scene, {"move_to": "", "appears": []}, text)
+    assert bool(found) == named, "a goblin who stands here is meant, and not the one from the mill"
 
 
 def test_a_refused_turn_leaves_nothing_behind(tmp_path):

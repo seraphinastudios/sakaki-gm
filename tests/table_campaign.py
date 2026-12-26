@@ -165,6 +165,8 @@ class Pair(Script):
             asked, answers = self.judged, self.views
         elif "sentences" in schema["properties"]:
             asked, answers = self.checked, self.checks
+        elif "how" in schema["properties"]:
+            return Answer(read({"verb": "", "how": "only about them"}), "fake", "there")
         elif "wrong" in str(schema):
             self.fixed.append(messages[1]["content"])
             return Answer(read(self.fixes), "fake", "there")
