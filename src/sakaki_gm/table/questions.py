@@ -35,7 +35,6 @@ class Line:
     kind: str  # person, mine, theirs, here, door, way, spell
     more: str = ""
     group: str = ""
-    quiet: bool = False  # only listed because the player names it and who may have it; no button tells of it
 
 
 @dataclass
@@ -100,9 +99,8 @@ def sheet(scene: Scene, now: world.List, actor: Person, action: str) -> Sheet:
             loose.append(Line(held.thing, held.name, "mine", ", ".join(more), f"{actor.name} holds"))
         elif who:
             helpless = tally.helpless(who) or tally.surrendered(who)
-            quiet = not (who.party or helpless or held.sort not in _KEPT_QUIET)
-            if not quiet or {*prompts._words(held.name), *prompts._words(who.name)} <= words:
-                loose.append(Line(held.thing, held.name, "theirs", "" if quiet else ", ".join(more), f"{who.name} holds", quiet))
+            if who.party or helpless or held.sort not in _KEPT_QUIET:
+                loose.append(Line(held.thing, held.name, "theirs", ", ".join(more), f"{who.name} holds"))
         else:
             loose.append(Line(held.thing, held.name, "here", ", ".join(more), "here"))
     loose += [Line(d["id"], d["name"], "door", now.states.get(d["id"], ""), "here")
@@ -487,7 +485,7 @@ def as_moves(changed: set[tuple], found: list[dict], actor: Person, now: world.L
         elif does == "sleeps the night":
             made.append({"move": "rest", "how": "night"})
         # Where they go only A can say, so there is no button for just "leaves".
-    return settle_counts(made, now) if len(made) <= moves.MOST else []  # half of it is not what was meant
+    return settle_counts(made, now)
 
 
 def _weapon(actor: Person) -> str | None:

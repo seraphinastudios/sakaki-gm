@@ -713,15 +713,6 @@ def test_a_thing_is_laid_on_the_table(play):
     assert t.has("The inn", "Silver bell") == 1
 
 
-def test_a_key_that_the_player_knows_of_can_be_stolen(play):
-    t = play()
-    scene = store.load_scene(t.db)
-    assert "key" not in deciding.Decider(t.db, scene, scene.by_id(t.ids["Bram"]), "I look for a key.", Judges([])).sheet.text()
-    judges = Judges([{"do": "take", "it": "Cellar key"}], [("takes", "Cellar key")])
-    t.do(judges, "I lift the cellar key from Odile's belt.")
-    assert t.has("Tess", "Cellar key") == 1
-
-
 def test_nobody_sleeps_in_a_fight(play):
     t = play("fight")
     assert "rest" in str(t.refused(Judges([{"do": "sleep the night"}], [("sleeps", "")]), "I sleep until morning."))
@@ -731,17 +722,7 @@ def test_only_what_both_judges_saw_is_done_when_nothing_settles_it(play):
     t = play()
     judges = Judges([{"do": "say", "to": "Odile"}, {**GIVE, "at": 2, "to": "Odile"}], [("words", ""), ("takes", "Mace")], meant={"meant": "neither"})
     ask = t.refused(judges, "I greet Odile. I show her my silver bell and mace.")
-    assert len(ask.options) == 2
-
-
-def test_no_button_tells_who_has_a_purse_or_how_much_is_in_it(play):
-    t = play("Snikket stands there")
-    for say in ("I look around for gold coins.", "Does Snikket have gold coins?"):
-        said = str(t.refused(Judges([{"do": "take", "it": "Gold coins", "words": "gold coins"}], []), say))
-        assert "in sight" in said and "20" not in said
-    scene = store.load_scene(t.db)
-    text = deciding.Decider(t.db, scene, scene.by_id(t.ids["Tess"]), "I steal Snikket's gold coins.", Judges([])).sheet.text()
-    assert "Gold coins" in text and "20 of them)" not in text.split("Snikket holds")[1]
+    assert [label for label, _ in ask.options] == ["Tess talks to Odile and gives the Silver bell to Odile"]
 
 
 def test_how_much_is_taken_counts_also_when_some_is_passed_on(play):
@@ -758,8 +739,9 @@ def test_the_other_judge_alone_does_all_of_it_or_nothing(play):
     t = play()
     t.do(Judges(None, [("takes", "Lantern", "Bram")]), "I take the lantern for Bram.")
     assert t.has("Bram", "Lantern") == 1
-    with pytest.raises(NoAnswer):
-        t.do(Judges(None, [("takes", "Soup bowl", "Bram"), ("takes", "Counter", "Bram")]), "I take the soup bowl for Bram. I take the counter for Bram.")
+    for first in (None, [{"do": "look"}]):
+        assert "a lot at once" in str(t.refused(Judges(first, [("takes", "Soup bowl", "Bram"), ("takes", "Counter", "Bram")]),
+                                                "I take the soup bowl for Bram. I take the counter for Bram."))
 
 
 def test_a_tool_of_somebody_else_is_no_talk_unless_the_other_judge_heard_talk(play):
@@ -791,3 +773,18 @@ def test_to_hold_somebody_is_not_to_tie_them_up(play):
     judges = Judges([{"do": "grab", "it": "Snikket"}, {"do": "tie", "at": 2, "it": "Snikket"}], [("holds", "Snikket"), ("holds", "Snikket")])
     t.do(judges, "I grab the goblin and hold him tight.")
     assert "no time" not in judges.story
+
+
+def test_what_the_other_judge_saw_wrongly_is_no_word_for_a_gift(play):
+    t = play()
+    judges = Judges([{**GIVE, "to": "Odile"}], [("takes", "Mace")], meant={"meant": "neither"})
+    assert t.refused(judges, "I show Odile my silver bell and mace.").options
+    t.do(Judges([{**GIVE, "to": "Odile"}], [("takes", "Mace")], meant={"meant": "Tess gives the Silver bell to Odile"}), "Odile, the bell is yours.")
+    assert t.has("Odile", "Silver bell") == 1
+
+
+def test_a_purse_that_nobody_showed_is_on_no_list(play):
+    t = play("Snikket stands there")
+    scene = store.load_scene(t.db)
+    text = deciding.Decider(t.db, scene, scene.by_id(t.ids["Tess"]), "I steal Snikket's gold coins.", Judges([])).sheet.text()
+    assert "Gold coins" not in text
