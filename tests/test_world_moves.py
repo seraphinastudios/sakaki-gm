@@ -365,6 +365,54 @@ def test_some_for_bram_and_some_for_odile(inn):
     assert [has(db, who)["rope"] for who in (ids.tess, ids.bram, ids.odile)] == [1, 1, 1]
 
 
+def test_the_next_move_means_what_the_hero_has_now(inn):
+    db, _path, ids = inn
+    give = {"move": "give", "what": ids.rope, "count": 1}
+    play(db, ids.tess, give, {**give, "to": ids.chest}, {**give, "to": ids.bram})
+    assert has(db, ids.bram)["rope"] == 1 and "rope" not in has(db, ids.tess)
+    with db:
+        pennies = world.add(db, {"person": ids.odile}, "pennies", count=20)
+    play(db, ids.tess, {"move": "say", "to": ids.odile, "asks": pennies, "count": 5, "does": [(ids.odile, "hands it over")]},
+         {"move": "give", "what": pennies, "to": ids.bram, "count": 5})
+    assert has(db, ids.bram)["pennies"] == 5 and has(db, ids.odile)["pennies"] == 15
+
+
+def test_whoever_is_struck_does_not_walk_away(inn):
+    db, _path, ids = inn
+    leaves = {"move": "say", "to": ids.odile, "does": [(ids.odile, "leaves")]}
+    assert play(db, ids.tess, leaves, dice=(), save=False)["leaves"] == [ids.odile]
+    for die in (2, 20):  # missed, and struck down
+        assert play(db, ids.tess, leaves, {"move": "strike", "what": ids.odile, "with": ids.dagger}, dice=(die, *[4] * 9),
+                    save=False)["leaves"] == []
+
+
+@pytest.mark.parametrize("check", ["hard", ["x"], {"difficulty": 3}, 7])
+def test_a_check_that_cannot_be_read_is_still_a_roll(inn, check):
+    db, _path, ids = inn
+    for move in ({"move": "say", "to": ids.odile}, {"move": "try"}):
+        assert len(play(db, ids.tess, {**move, "check": check}, dice=(3,))["rolls"]) == 1
+
+
+def test_two_shut_boxes_are_two_boxes(inn):
+    db, _path, ids = inn
+    with db:
+        box = item_db.create_item(db, "Small box", properties={"state": "closed"}, commit=False)
+        first, second = (item_db.create_item_instance(db, box) for _ in range(2))
+        world._link(db, item_db.get_character_inventory_container(db, ids.tess), first, 1)
+        world._link(db, "The inn", second, 1)
+    play(db, ids.tess, {"move": "take", "what": second}, {"move": "open", "what": second})
+    now = world.look(db, [])
+    assert (now.states[first], now.states[second]) == ("closed", "open")
+
+
+def test_a_club_is_not_made_of_what_somebody_else_has_by_now(inn):
+    db, _path, ids = inn
+    outcome = play(db, ids.tess, {"move": "make", "what": ids.rope, "like": "club"}, save=False)
+    with db:
+        world.place_thing(db, ids.rope, {"person": ids.bram}, 3, False)
+    assert moves.still(db, outcome["deeds"]) == []
+
+
 def test_what_two_heroes_have_of_one_kind_is_each_ones_own(inn):
     db, _path, ids = inn
     for who in (ids.bram, ids.tess):

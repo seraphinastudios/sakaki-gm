@@ -336,10 +336,16 @@ def make(db, who: int, thing: str, amount: int, powers: dict, new: str | None = 
 def set_state(db, thing: str, state: str) -> str | None:
     """A door or a chest is open, closed or locked from now on."""
     sheet = _read(_properties(db, thing))
-    if "state" not in sheet and _kind(db, thing) != DOOR or "gone" in sheet:
+    if not _has_state(db, thing) and _kind(db, thing) != DOOR or "gone" in sheet:
         return None
     db.execute("UPDATE objects SET properties=? WHERE object_id=?", (_dump({**sheet, "state": state}), thing))
     return thing
+
+
+def _has_state(db, thing: str) -> bool:
+    """Whether it, or its kind, is something that can be open or shut."""
+    of = archetype_id_for_instance(db, thing)
+    return any("state" in _read(_properties(db, one)) for one in (thing, of) if one)
 
 
 def _properties(db, thing: str):
@@ -410,7 +416,7 @@ def _stack(db, holder: str, thing: str) -> tuple[int, dict, str] | None:
         sheet = _read(row["properties"])
         of = object_id if row["object_type"] == "item" else archetype_id_for_instance(db, object_id) or (
             FROM_STORY if sheet.get(FROM_STORY) else None)
-        single = full or of is None or row["object_type"] == "container"
+        single = full or of is None or _has_state(db, object_id) or row["object_type"] == "container"
         owners = db.execute("SELECT to_object_id FROM object_links WHERE relation='owned_by' AND from_object_id=?",
                             (object_id,)).fetchall()
         return None if single else (of, row["name"], row["description"], sheet, row["object_type"], [o[0] for o in owners])
@@ -676,7 +682,8 @@ def change(db, what: dict) -> str | None:
     Gives the thing it is about as it is afterwards, or None when there is no such thing."""
     do = what["do"]
     if "by" in what and "amount" in what:  # a move means just so many
-        link = _link_of(db, what["thing"], what["who"])
+        link = _link_of(db, what["thing"]) if do == "pick up" else _held(
+            db, get_character_inventory_container(db, what["who"]), what["thing"])
         if link is None or _count(_read(link["properties"])) < what["amount"]:
             return None
     if do == "spend":
@@ -724,6 +731,8 @@ def expected(before: List, changes: list[dict]) -> List:
         if stack and stack is not held:  # it was laid on just such things
             stack.amount += amount
             return stack
+        if new and held.thing in now.states:
+            now.states[new] = now.states[held.thing]
         if held.amount or new:
             now.things.append(held := replace(held, thing=new or f"{held.thing} (some)", shared=False))
         # Otherwise all of it, with what is inside.
@@ -762,6 +771,8 @@ def expected(before: List, changes: list[dict]) -> List:
             if held := now.find(what["thing"], me):
                 if what.get("new"):
                     held.amount -= what["amount"]
+                    if held.thing in now.states:
+                        now.states[what["new"]] = now.states[held.thing]
                     now.things.append(held := replace(held, thing=what["new"], amount=what["amount"], hidden=False))
                 held.sheet = {**held.sheet, **what["powers"]}
         elif do == "state":

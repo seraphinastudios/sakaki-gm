@@ -80,8 +80,10 @@ def play(db, scene: Scene, actor: Person, moves: list[dict], rng, then=None, pla
             if not hand.did:
                 raise TurnRefused(str(why)) from why
             hand.run.add(actor, "no target", name=str(why))
+    foes = []
     if hand.fights():
-        hand.ends["reaction"] = None  # enemies have turns of their own in a fight
+        hand.ends["reaction"], foes = None, combat._foes(hand.run)  # they have turns of their own in a fight
+    hand.outcome["leaves"] = [one for one in hand.outcome["leaves"] if (who := scene.by_id(one)) not in foes and hand.awake(who)]
     outcome = rules.conclude(hand.run, actor, hand.ends, then=then)
     if outcome["move_to"]:
         outcome["leaves"] = []  # the party left them
@@ -98,7 +100,8 @@ def _read(move: dict) -> dict:
     found["what"], found["others"] = next(iter(many), None), [who for who in many if type(who) is int]
     if not isinstance(found["what"], ref):
         found["what"] = None
-    check = move.get("check") if isinstance(move.get("check"), dict) else {}
+    check = move.get("check") or {}  # one that can't be read still means a roll
+    check = check if isinstance(check, dict) and any(isinstance(v, str) for v in check.values()) else check and {"difficulty": ""}
     does = move.get("does") if isinstance(move.get("does"), (list, tuple)) else ()
     facts = move.get("facts") if isinstance(move.get("facts"), list) else ()
     return {**found, "move": kind if isinstance(kind := move.get("move"), str) and kind in _DO else "unclear",
@@ -123,6 +126,7 @@ class _Hand:
 
     def do(self, person: Person, moves: list[dict]) -> None:
         """Up to the first one that fails or can't be: what follows leans on it."""
+        self.actor = person
         if self.run.tally.helpless(person):
             raise Cannot(f"{person.name} cannot act.")
         if all(move["move"] == "claim" for move in moves):
@@ -225,12 +229,12 @@ class _Hand:
         after = world.change(self.db, deed)
         if after is None:
             raise _not_seen(person.name)
-        self.did, deed["is"] = True, after
+        self.did, deed["is"], thing = True, after, more["thing"]
         self.outcome["deeds"].append(deed)
-        # A part that went to somebody else is not what the next move means.
-        if (thing := more.get("thing")) and not (more.get("new") and more.get("to", {}).get("person", person.id) != person.id):
-            self.became[next((old for old, new in self.became.items() if new == thing), thing)] = after
         self.now = world.look(self.db, self.scene.people)
+        # When only a part went away, the next move means the part that the acting hero has.
+        if not more.get("new") or self.holder(self.now.find(after)) is self.actor:
+            self.became[next((old for old, new in self.became.items() if new == thing), thing)] = after
         for one in self.scene.people:  # a fight goes on with what everybody holds by now
             if one.id in (person.id, more.get("who"), more.get("to", {}).get("person")):
                 one.items = get_character_items(self.db, one.id)
