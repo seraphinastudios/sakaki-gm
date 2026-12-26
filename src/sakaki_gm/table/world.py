@@ -314,7 +314,7 @@ def _copy(db, thing: str) -> str:
 def _link(db, holder: str, thing: str, amount: int) -> None:
     db.execute("INSERT INTO object_links (relation, from_object_id, to_object_id, properties) "
                "VALUES ('contains', ?, ?, ?)",
-               (holder, thing, _dump({"quantity": amount, "attuned": False, "equipment_location": ""})))
+               (holder, thing, _dump({"quantity": amount, "attuned": False, "equipment_location": "", "hidden": False})))
 
 
 def _lay(db, holder: str, thing: str, amount: int) -> None:
@@ -342,12 +342,12 @@ def _stack(db, holder: str, thing: str) -> tuple[int, dict] | None:
         single = full or of is None or row["object_type"] == "container"
         return None if single else (of, row["name"], row["description"], sheet, row["object_type"])
 
-    wanted = alike(thing)
+    wanted, place = alike(thing), _kind(db, holder) not in _NO_HOLDERS
     for link in db.execute("SELECT id, to_object_id, properties FROM object_links "
                            "WHERE relation='contains' AND from_object_id=? ORDER BY id", (holder,)).fetchall():
         properties = _read(link["properties"])
         if (wanted and link["to_object_id"] != thing and alike(link["to_object_id"]) == wanted
-                and not (properties.get("attuned") or properties.get("equipment_location"))):
+                and not _unseen(properties, place) and not (properties.get("attuned") or properties.get("equipment_location"))):
             return link["id"], properties
     return None
 
@@ -388,13 +388,19 @@ def add_door(db, here: str, there: str, name: str, state: str = "closed") -> str
     return door
 
 
+def _unseen(link: dict, place: bool = True) -> bool:
+    """Whether players do not see what lies there. The desk writes a link without this, and what the
+    Game Master prepared there comes into view only when they say so."""
+    return bool(link.get("hidden", place))
+
+
 def things_at(db, place: str) -> list[dict]:
     """What lies at a place, by its id: name, public text, how many, whose it is, and for the
     Game Master whether it is hidden and where."""
     owners = {row["from_object_id"]: row["name"] for row in db.execute(
         "SELECT l.from_object_id, o.name FROM object_links l JOIN objects o ON o.object_id = l.to_object_id "
         "WHERE l.relation='owned_by'")}
-    found = []
+    found, is_place = [], _kind(db, place) not in _NO_HOLDERS
     for row in db.execute(
             "SELECT o.object_id, o.name, o.description, o.properties, l.properties AS link, k.name AS kind, "
             "k.description AS kind_text FROM object_links l JOIN objects o ON o.object_id = l.to_object_id "
@@ -409,7 +415,7 @@ def things_at(db, place: str) -> list[dict]:
             "id": row["object_id"], "name": str(sheet.get("name") or row["kind"] or row["name"]),
             "text": str(sheet.get("description") or row["description"] or row["kind_text"] or ""),
             "sort": sheet.get("sort") if sheet.get("sort") in WEIGHTY else PLAIN, "count": _count(link),
-            "hidden": bool(link.get("hidden")), "spot": str(sheet.get("spot") or ""),
+            "hidden": _unseen(link, is_place), "spot": str(sheet.get("spot") or ""),
             "owner": owners.get(row["object_id"], "")})
     return found
 
