@@ -989,8 +989,12 @@ def read_verdict(
         # Small models see an attack in a shout, a gift and in carrying a captive.
         checks = [c for c in checks if c.get("kind") != "attack"]
         involves = [i for i in involves if i != "attack"]
-    if scene.fight and not (checks or spell or verdict["potion"] or verdict["yields"] or "travel" in involves) and (
+    # Referees see a journey in a shout, too.
+    going = "travel" in involves and not (view and not view["leaves"] and not _names_the_way(
+        _texts(raw.get("move")).get("place", ""), scene, actor, action))
+    if scene.fight and not (checks or spell or verdict["potion"] or verdict["yields"] or going) and (
             foe := _told_to_give_up(scene, view, action)):
+        involves = [i for i in involves if i != "travel"]
         checks = [{**_check_of(actor, "Intimidation", foe.name, "c1"), "inflicts": "surrender"}]
     if not (spell or checks or "travel" in involves) and (
         held := _would_hold(scene, verdict["along"])
@@ -1959,7 +1963,7 @@ _FOLK = frozenset("""
 """.split())
 _HITTING = re.compile(
     rf"{_BLOW.pattern}|\b(?:chop|hack|break|split|shatter|splinter|destroy|slice|thrust|jab|ram|pierce|throw|hurl|"
-    r"fling|fire|loose|drive|bring|slam|hammer|batter)\b", re.IGNORECASE)
+    r"fling|fire|loose|drive|bring|slam|hammer|batter|lunge|plunge)\b", re.IGNORECASE)
 _ONTO = frozenset("on over at against across in into onto around".split())
 
 
@@ -2034,7 +2038,15 @@ def _meant(scene: Scene, actor: Person, targets: set, action: str) -> bool:
     """Plain words for a blow at an enemy who stands there. Then the referee's word is enough."""
     foe = any((p := scene.by_name(name)) and p.hostile and p.visible and not p.down for name in targets)
     return _aimed(_BLOW, scene, action) or foe and bool(_BLOW.search(_silent(action))) and (
-        _struck(scene, actor, action) in ("somebody", "something" if scene.fight else "somebody"))
+        _struck(scene, actor, action) in ("somebody", "something" if scene.fight else "somebody")) or bool(
+        foe and scene.fight and any(_wields(scene, actor, _silent(action)[a:b]) for a, b in parts(action)))
+
+
+def _wields(scene: Scene, actor: Person, part: str) -> bool:
+    """ "I bring my sword down on Grub", but not "I bring my sword to Grub"."""
+    said = {word for word in _words(part) if len(word) > 2}
+    armed = any(word.endswith(tuple(said)) for name in actor.weapons for word in _words(name))
+    return armed and not re.search(r"\bto\b|\bfeet\b|\?", part, re.IGNORECASE) and _struck(scene, actor, part) == "somebody"
 
 
 # With what stands before it when it is not asked of anybody: "I won't give up", "I drop that rope".

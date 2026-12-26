@@ -841,6 +841,73 @@ def test_a_thing_in_hand_is_no_stack(tmp_path):
     assert [i["quantity"] for i in person(db, ids.bram).items if i["name"] == "Dagger"] == [1, 1]
 
 
+BLOW = "I hit Snikket"
+
+
+@pytest.mark.parametrize("strikes", [True, False])
+@pytest.mark.parametrize("action, along", [
+    (f"{BLOW} and take him prisoner.", True), (f"{BLOW} and capture him.", True), (f"{BLOW} and pull him behind me.", True),
+    (f"{BLOW} and throw him over my shoulder.", True), (f"{BLOW} and bring him to Odile.", True),
+    (f"{BLOW} and take Snikket to Odile.", True), (f"{BLOW} and drag him along.", True),
+    (f"{BLOW} and take him down.", False), (f"{BLOW} and take Snikket's sword.", False), (f"{BLOW} and take her sword.", False),
+    (f"{BLOW} and bring him to his knees.", False), ("I step around the barrels and stab Snikket with my dagger.", False)])
+def test_only_plain_words_beside_a_blow_take_somebody_along(tmp_path, no_fight, action, along, strikes):
+    script = Pair([verdict(checks=[attack()])], ["Snikket falls."],
+                  views=[sees(action, strikes=strikes, captives={"Snikket": "taken"})], checks=[fine()])
+    game, _db, ids, _seen = play(tmp_path, script, 15, 4)
+    assert turn(game, ids, action).outcome["along"] == (["Snikket"] if along else [])
+
+
+def test_a_shout_in_a_fight_takes_nobody_along(tmp_path):
+    _game, db, ids, _seen = play(tmp_path, Pair([]))
+    captive(db, ids.snikket)
+    scene = store.load_scene(db)
+    for action, fight, along in (("Drop the club!", True, []), ("I tie Snikket up.", True, [ids.snikket]),
+                                 ("Snikket comes with us.", False, [ids.snikket])):
+        scene.fight = {"order": [ids.tess, ids.snikket]} if fight else None
+        assert judge._led(sees(action, captives={"Snikket": "taken"}), scene, action)["takes"] == along
+
+
+@pytest.mark.parametrize("action", [
+    "Odile can you help me?", "Odile help me.", "Odile where is the key?", "Odile tell me about the mill.", "Odile gets a hug from me.",
+    "Odile seems nice.", "Odile has a cold."])
+def test_a_question_or_a_remark_is_no_deed_of_somebody_else(tmp_path, action):
+    assert judged(tmp_path, action, part(action)) == "tries"
+
+
+@pytest.mark.parametrize("action", [
+    "Odile gives me her purse.", "Suddenly Odile drops dead.", "Poor Odile dies.", "Odile quietly hands me the deed."])
+def test_a_result_for_somebody_else_is_still_theirs(tmp_path, action):
+    assert judged(tmp_path, action, part(action)) == "others"
+
+
+def reads(tmp_path, action, raw, **flags):
+    """The verdict on an action of Bram's in a fight with Snikket."""
+    _game, db, ids, _seen = play(tmp_path, Pair([]))
+    scene = store.load_scene(db)
+    scene.fight = {"order": [ids.bram, ids.snikket]}
+    bram = scene.by_id(ids.bram)
+    view = judge.read_view(sees(action, **flags), scene, bram, {"Bram"}, action)
+    return prompts.read_verdict(raw, scene, bram, {"Bram"}, action, view=view)
+
+
+@pytest.mark.parametrize("action, blow", [
+    ("I shove the broken cart out of my way and bring my longsword down on Snikket.", True),
+    ("I drive my longsword into Snikket.", True), ("I thrust my sword at Snikket.", True), ("I lunge at Snikket with my longsword.", True),
+    ("I bring my longsword to Snikket.", False), ("I throw my longsword at Snikket's feet.", False),
+    ("I show Snikket my longsword.", False), ("I bring Snikket down with a stare.", False)])
+def test_a_weapon_brought_down_on_an_enemy_in_a_fight_is_a_blow(tmp_path, action, blow):
+    read = reads(tmp_path, action, verdict(checks=[attack("Bram", "Longsword")]))
+    assert [c["kind"] for c in read["checks"]] == (["attack"] if blow else [])
+
+
+@pytest.mark.parametrize("leaves, rolls", [(False, 1), (True, 0)])
+def test_a_journey_that_only_the_referee_sees_stops_no_call_to_give_up(tmp_path, leaves, rolls):
+    raw = {**go("The mill"), "involves": ["short rest", "travel", "attack", "long rest"]}
+    read = reads(tmp_path, "“Snikket, drop the club!” I shout from beside the barrels.", raw, speaks_to="Snikket", leaves=leaves)
+    assert [c["inflicts"] for c in read["checks"]] == ["surrender"] * rolls
+
+
 @pytest.mark.parametrize("action, line", [
     ("I grab Snikket's greatclub and five of his gold pieces, then I look out of the window.", "Snikket still has Gold pieces."),
     ("I grab Snikket's greatclub and take his gold pieces.", "Snikket still has Gold pieces."),

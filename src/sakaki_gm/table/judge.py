@@ -159,7 +159,15 @@ _MORNING = re.compile(
     r"\b(?:un)?till? (?:the )?(?:next )?(?:morning|dawn|sunrise|daybreak)\b|\bfor the night\b|\bovernight\b|\bthrough the night\b",
     re.IGNORECASE)
 _TIES = re.compile(r"\b(?:tie|bind|shackle|chain|gag|carry|drag|lift)\b", re.IGNORECASE)
-_LEADS = re.compile(rf"{_TIES.pattern}|\b(?:lead|haul)\b|\b(?:take|bring)\b.*\b(?:along|with (?:me|us))\b", re.IGNORECASE)
+# "take him prisoner", "bring him to Odile", but not "take her sword" or "take him down".
+_LEADS = re.compile(
+    rf"{_TIES.pattern}|\b(?:lead|haul|capture|arrest)\b|\b(?:take|bring)\b.*\b(?:along|with (?:me|us)|prisoner|hostage)\b|"
+    r"\b(?:take|bring|pull)\s+(?:him|them|her(?=\s+(?:to|behind|back|away)\b))\b"
+    r"(?!\s+(?:down|out|off|on|apart|by surprise|to (?:his|her|their|the) (?:knees|feet|ground|floor))\b)|"
+    r"\b(?:throw|sling|hoist)\b.*\bshoulders?\b", re.IGNORECASE)
+# What nobody does because a player writes so.
+_ENDS = (r"(?:(?:drop|fall|collapse|faint|give|hand|surrender|yield)s|dies|"
+         r"died|dropped|fell|collapsed|fainted|gave|handed|surrendered|yielded)\b")
 _SEEKS = re.compile(r"\b(?:ask|look|search|want|need|wish|where|wonder|hope|beg|demand)\b", re.IGNORECASE)
 # What must not come out of a player's memory.
 _WORTH = frozenset("key gold silver coin money purse gem jewel ruby diamond treasure map".split())
@@ -172,14 +180,19 @@ _REQUEST = re.compile(r"\?|\bplease\b|\b(?:give|hand|pass|lend|throw|show|tell|b
 
 
 def _led(raw: dict, scene: Scene, action: str) -> dict:
-    """Whom the action takes along or lets go. A blow takes nobody along, unless the action says so beside it."""
-    along, spans = prompts.read_captives(raw, scene), prompts.parts(action)
-    if raw["strikes"]:
-        beside = [action[a:b] for a, b in spans if not prompts._BLOW.search(prompts._silent(action)[a:b])]
-        if not any(_LEADS.search(text) and prompts._mentions(prompts._captives(scene), text) for text in beside):
+    """Whom the action takes along or lets go. With a blow or in a fight nobody is taken along, unless
+    the action says so beside the blow: small judges see it in every stab and shout."""
+    along, spans, silent = prompts.read_captives(raw, scene), prompts.parts(action), prompts._silent(action)
+    if raw["strikes"] or scene.fight or prompts._BLOW.search(silent):
+        captives = prompts._captives(scene)
+        folk = {word for p in captives for word in prompts._words(p.sheet_name)} | prompts._names_of(captives) | prompts._FOLK
+        names = "|".join(filter(None, map(prompts._name_pattern, captives))) or "(?!)"
+        beside = [silent[a:b] for a, b in spans if not prompts._BLOW.search(silent[a:b])]
+        if not any(folk & set(prompts._words(text)) and _LEADS.search(
+                re.sub(rf"\b(?:{names})\b(?!['’])", "him", text, flags=re.IGNORECASE)) for text in beside):
             along["takes"] = []
-        if len(spans) == 1:
-            along["leaves"] = []
+    if raw["strikes"] and len(spans) == 1:
+        along["leaves"] = []
     return along
 
 
@@ -189,9 +202,11 @@ def _single(text) -> set[str]:
 
 
 def _does(person: Person, text: str) -> bool:
-    """Whether a part of an action begins with this person as whoever does it."""
-    return bool(re.match(rf"\W*(?:(?:and|then|so|but|now|the)\s+)*(?:{prompts._name_pattern(person) or '(?!)'})\b"
-                         r"(?!['’]|\s+(?:and\s+)?(?:i|we|please|come)\b)\s+\w", text, re.IGNORECASE))
+    """Whether a part of an action plainly begins with what comes over this person, or what they give:
+    "Odile drops dead", but not "Odile has a key" or "Odile help me"."""
+    return "?" not in text and bool(re.match(
+        rf"\W*(?:(?:and|then|so|but|now|the|poor|\w+ly)\s+)*(?:{prompts._name_pattern(person) or '(?!)'})\s+"
+        rf"(?:(?:then|now|just|\w+ly)\s+)*{_ENDS}", text, re.IGNORECASE))
 
 
 def _kind(part: dict, scene: Scene, actor: Person, mine: set[str], action: str, text: str = "",

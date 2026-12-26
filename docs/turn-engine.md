@@ -143,8 +143,8 @@ Players say what their hero tries, and never what comes of it.
   tells it, no line of it is kept for the models, and it costs no turn in a fight.
 - **Declared results** ("I fall ill and die", "Odile gives me her purse", "I find a golden cup") don't count.
   The judge marks such parts, and an action that holds nothing else is refused.
-- **Others act for themselves.** A part that begins with somebody in view as the one who does it ("Odile drops dead") is never the
-  hero's own try, whatever the judge says, unless the hero speaks to them.
+- **Others act for themselves.** A part that begins with somebody in view who falls, dies, gives or yields ("Odile drops dead") is never the
+  hero's own try, whatever the judge says, unless the hero speaks to them. Questions and remarks ("Odile has a key") are left alone.
 - **The rest of the action happens**. `outcome["does"]` holds what counts, and only that reaches the models,
   now and in later turns. It is `None` when all of it counts. The page keeps what the player wrote. When
   nothing is left and no dice were called for, the action is refused.
@@ -167,7 +167,9 @@ Players say what their hero tries, and never what comes of it.
 - A blow at a door or a table is a try of strength. It hurts nobody who stands beside it and starts no fight.
   "I duck behind the barrel and attack" is still a blow at the enemy whom the referee names.
 - To call on an enemy in a fight to give up is a roll of Intimidation, when the words are said to them ("Drop the club!"). "I drop the torch" and "I won't give up" are not.
+  A journey that only the referee sees in it doesn't stop the roll.
   To find what a quest or a secret is about is a search.
+- In a fight, the referee's attack also counts when the judge sees none, if the action brings the hero's weapon down on somebody ("I drive my longsword into Wren").
 - Outside a fight, only enemies strike back, and a captive only when somebody strikes them. Someone who fell
   or is out of view does not. When nothing was rolled and the party did not pass them, only somebody strikes who has
   fought the party before, or whose notes speak of attacking. Write "attacks on sight" there for a guard who does.
@@ -204,7 +206,7 @@ elsewhere doesn't turn up by themselves: the players have to name them.
 **Taken along:** an enemy who lies unconscious or has given up comes along from the moment
 somebody ties, carries, drags or leads them, until somebody lets them go ("we leave him here"). The judge
 says which it is, and without the judge the referee. A captive who is healed or wakes up is still a captive.
-A blow takes nobody along unless another part of the action says so ("and I tie him up").
+With a blow or in a fight nobody is taken along unless a part of the action without a blow says so ("and I tie him up", "and take him prisoner").
 Whoever still stands and is nobody's captive is not taken along, and the storyteller hears so.
 Everybody else who wants to come joins the party, see [Companions](#companions).
 
