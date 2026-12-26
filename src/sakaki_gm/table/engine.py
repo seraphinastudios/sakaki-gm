@@ -259,10 +259,8 @@ class TurnEngine:
             if who not in (None, actor):
                 decider = deciding.Decider(self.db, scene, who, action, self.teller, self.asks_twice)
         else:
-            who = prompts.addressed_from_afar(scene, action) if self.asks_twice else None
-            afar = decider.ask(judge.afar_question(actor, who, action)) if who else None
             try:
-                found = decider.decide(afar, who.known_as if who else "")
+                found = decider.decide()
             except deciding.Ask as ask:
                 self._choices = actor.id, action, ask.options, decider.actor.id
                 raise

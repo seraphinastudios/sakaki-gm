@@ -177,7 +177,7 @@ class _Hand(Sight):
                 kind = "break"
             if kind not in FREE:
                 again = kind == "strike" and blows and blows < rules.blows_at_once(person)
-                if self.ends["move"] or self.did_deed and self.fights() and not again:
+                if self.ends["move"] or self.did_deed and self.fights() and combat._foes(self.run) and not again:
                     raise Cannot(f"{person.name} has no time for more now.")
             if move["adds"]:
                 self.add(person, move)
@@ -527,8 +527,10 @@ class _Hand(Sight):
         finally:
             person.items = items
 
-    def wrestle(self, person: Person, move: dict) -> bool:
+    def wrestle(self, person: Person, move: dict) -> bool | None:
         other = self.someone(person, move.get("what"))
+        if move["move"] == "grab" and not other.party and self.run.tally.down(other):
+            return self.tie(person, move)
         if other is person or other.party and person.party or self.run.tally.down(other):
             raise Cannot(f"{person.name} cannot do that to {other.name}.")
         does = "grappled" if move["move"] == "grab" else "prone"

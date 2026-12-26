@@ -36,10 +36,11 @@ class At:
                for one in picked]
         return q.settle_counts(q.which(self.scene, self.sheet, self.say)[2]({"moves": raw}), self.now)
 
-    def sees(self, *changes, party="still here"):
-        """Judge B sees these changes."""
-        return q.read_effects({"deed": "", "party": party, "different": [
-            {"it": self.n(what), "now": does, "to": self.n(to[0]) if to else 0} for what, does, *to in changes]}, self.sheet)
+    def sees(self, *parts):
+        """Judge B sees this, one entry for each part."""
+        return q.seen(q.read_parts({"parts": {str(number): {
+            "does": does, **{key: self.n(name) for key, name in zip(("it", "to"), names)}}
+            for number, (does, *names) in enumerate(parts, 1)}}, self.sheet, len(parts)))
 
     def differ(self, picked, seen):
         return q.compare(q.effects(picked, self.actor, self.now), seen)
@@ -88,7 +89,7 @@ def test_what_the_action_names_comes_first_when_there_is_no_room(at, monkeypatch
 
 def test_the_prompts_are_short(at):
     t = at("fight", "Bram", "I smash the soup bowl.")
-    for ask, most in ((q.which, 1100), (q.different, 800)):
+    for ask, most in ((q.which, 1100), (q.different, 900)):
         messages, schema, _ = ask(t.scene, t.sheet, t.say)
         assert sum(prompts.estimate_tokens(m["content"]) for m in messages) < most and json.dumps(schema)
 
@@ -103,7 +104,7 @@ def test_a_move_is_read_into_what_the_code_does(at):
     t = at("inn", "Tess", "I hand Bram the bell.")
     found = t.picks({"do": "give", "it": "Silver bell", "to": "Bram"})
     outcome = moves.play(t.db, t.scene, t.actor, found, random.Random(1))
-    assert outcome["deeds"] and t.differ(found, t.sees(("Silver bell", "with somebody else", "Bram"))) == (set(), set())
+    assert outcome["deeds"] and t.differ(found, t.sees(("gives", "Silver bell", "Bram"))) == (set(), set())
 
 
 @pytest.mark.parametrize("count, many", [("half", 10), ("all", 20), ("5", 5), ("many", 1), ("-3", 1), ("²", 1)])
@@ -125,14 +126,14 @@ def test_an_answer_that_is_none_is_asked_again(at, raw):
     with pytest.raises(prompts.InvalidAnswer):
         q.read_moves(raw, t.sheet)
     with pytest.raises(prompts.InvalidAnswer):
-        q.read_effects(raw, t.sheet)
+        q.read_parts(raw, t.sheet, 1)
 
 
 def test_odd_values_do_no_harm(at):
     t = at("inn")
     odd = {"do": "give", "at": "x", "it": 99, "using": True, "to": "x", "number": None, "words": "a hat"}
     assert q.read_moves({"moves": [odd] * 9}, t.sheet)[0]["move"] == "missing"
-    assert q.read_effects({"party": "still here", "different": [3, {"it": -1, "now": "hurt"}, {"it": 1, "now": []}]}, t.sheet) == set()
+    assert q.seen(q.read_parts({"parts": {"1": {"does": "hits", "it": -1, "to": "x"}, "2": {"does": "gives"}}}, t.sheet, 2)) == set()
 
 
 def test_talk_and_looks_change_nothing(at):
@@ -143,7 +144,7 @@ def test_talk_and_looks_change_nothing(at):
 def test_a_table_chopped_or_a_person_struck_is_a_difference_that_matters(at):
     t = at("inn", "Tess", "I chop the table.")
     struck = t.picks({"do": "strike", "it": "Odile", "using": "Dagger"})
-    only_a, only_b = t.differ(struck, t.sees(("Oak table", "broken")))
+    only_a, only_b = t.differ(struck, t.sees(("breaks", "Oak table")))
     assert only_a == {("hurt", t.ids["Odile"])} and only_b == {("broken", t.ref("Oak table"))}
     other = q.as_moves(only_b, struck, t.actor, t.now)
     assert q.label(struck, t.actor, t.scene, t.now) == "Tess strikes Odile"
@@ -153,7 +154,7 @@ def test_a_table_chopped_or_a_person_struck_is_a_difference_that_matters(at):
 
 def test_leaving_and_sleeping_matter_and_an_hour_does_not(at):
     t = at("inn")
-    assert t.differ(t.picks({"do": "go", "to": "The mill"}), t.sees(party="left this place")) == (set(), set())
+    assert t.differ(t.picks({"do": "go", "to": "The mill"}), t.sees(("leaves",))) == (set(), set())
     assert t.differ(t.picks({"do": "sleep the night"}), t.sees())[0] == {("sleeps the night",)}
     assert t.differ(t.picks({"do": "rest an hour"}), t.sees()) == (set(), set())
 
@@ -166,7 +167,7 @@ def test_a_spell_finds_its_target(at):
     t = at("Snikket stands there", "Bram", "I cast Sacred Flame at Snikket.")
     cast = t.picks({"do": "cast", "it": "Sacred Flame", "to": "Snikket"})
     assert (cast[0]["spell"], cast[0]["what"]) == ("Sacred Flame", t.ids["Snikket"])
-    assert t.differ(cast, t.sees(("Snikket", "hurt"))) == (set(), set())
+    assert t.differ(cast, t.sees(("hits", "Snikket"))) == (set(), set())
     assert t.picks({"do": "cast", "it": "Cure Wounds"})[0]["what"] == t.ids["Bram"]
 
 
@@ -177,7 +178,7 @@ def test_the_small_questions_read_only_fixed_choices(at):
     assert hard({"could_fail": True, "skill": "Stealth", "how_hard": "absurd", "effect": 4}) == {
         "skill": "Stealth", "difficulty": "medium", "inflicts": "none"}
     odile = t.scene.by_id(t.ids["Odile"])
-    does = q.what_now(odile, "Tess asks for the key.", [("k", "Cellar key")])[2]
+    does = q.what_now("Tess", odile, "Tess asks for the key.", [("k", "Cellar key")])[2]
     assert does({"does": "hands it over", "thing": 1}) == ("hands it over", "k")
     assert does({"does": "hands it over", "thing": 0}) == ("nothing", None)
     secret = q.which_secret("Where is it?", [("F1", "one"), ("F2", "two")])[2]
@@ -193,7 +194,7 @@ def test_somebodys_notes_reach_only_the_question_about_them(at):
     t = at("inn")
     odile = t.scene.by_id(t.ids["Odile"])
     odile.data["notes"] = "She sold her brother."
-    assert "sold her brother" in q.what_now(odile, "x", [])[0][1]["content"]
+    assert "sold her brother" in q.what_now("Tess", odile, "x", [])[0][1]["content"]
     for ask in (q.which(t.scene, t.sheet, "x"), q.different(t.scene, t.sheet, "x"), q.surely_here(t.scene, "x"),
                 q.how_hard(t.scene, t.actor, "x", {"move": "say", "what": None, "to": odile.id}, "talks")):
         assert "sold her brother" not in str(ask[0])
@@ -225,7 +226,9 @@ def test_a_slip_in_the_form_is_put_right(at):
     assert t.picks({"do": "grab", "it": "Soup bowl"})[0]["move"] == "take"
     assert [move["move"] for move in t.picks({"do": "shove"}, {"do": "go"}, {"do": "use"})] == ["look"]
     assert len(t.picks({"do": "say", "to": "Snikket"}, {"do": "say", "to": "Snikket", "at": 2})) == 1
-    assert t.sees(("Greatclub", "hurt", "Snikket")) == {("hurt", snikket)}
+    assert t.sees(("hits", "Greatclub", "Snikket")) == {("hurt", snikket)}
+    assert t.sees(("hits", "Greatclub")) == {("broken", t.ref("Greatclub"))}
+    assert t.sees(("takes", "Dagger"), ("gives", "Greatclub", "Tess"), ("leaves",), ("words", "Snikket")) == {("leaves this place",)}
 
 
 def test_a_recording_keeps_names_and_not_numbers(at):

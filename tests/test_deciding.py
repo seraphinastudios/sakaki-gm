@@ -10,13 +10,13 @@ from sakaki_gm.table.teller import Answer, NoAnswer
 
 
 class Judges:
-    """Answers by names: ``moves`` and ``changes`` as the judges would, the small questions by their kind."""
+    """Answers by names: ``moves`` as judge A would, ``changes`` as judge B, one for each part of the action
+    (the rest are looks), and the small questions by their kind."""
 
-    def __init__(self, moves, changes=(), party="still here", **small):
+    def __init__(self, moves, changes=(), **small):
         self.said = {"moves": moves if moves is None else {"moves": [
             {"at": 1, "it": "", "using": "", "to": "", "number": "1", "words": "", **move} for move in moves]},
-            "changes": changes if changes is None else {"deed": "", "party": party, "different": [
-                {"it": what, "now": does, "to": to[0] if to else ""} for what, does, *to in changes]}, **small}
+            "changes": changes if changes is None else [(does, it, to[0] if to else "") for does, it, *to in changes], **small}
         self.asked, self.seen = [], []
 
     def aside(self, patience=1):
@@ -32,6 +32,10 @@ class Judges:
         said = self.said.get(what)
         if said is None:
             raise NoAnswer(what)
+        if what == "changes":
+            each = schema["properties"]["parts"]["properties"]
+            said = {"parts": {n: dict(zip(("does", "it", "to"), one)) for n, one in zip(
+                each, [*said, *[("looks", "", "")] * len(each)])}}
         try:
             return Answer(read(to_numbers(said, messages, what)), "fake", "here")
         except prompts.InvalidAnswer as exc:
@@ -80,7 +84,7 @@ GIVE = {"do": "give", "it": "Silver bell", "to": "Bram"}
 
 def test_the_bell_changes_hands_when_both_agree(play):
     t = play()
-    judges = Judges([GIVE], [("Silver bell", "with somebody else", "Bram")])
+    judges = Judges([GIVE], [("gives", "Silver bell", "Bram")])
     t.do(judges, "I hand Bram the bell.")
     assert t.has("Bram", "Silver bell") == 1 and t.has("Tess", "Silver bell") == 0
     assert set(judges.asked) - {""} == {"moves", "changes"}  # the rest is about the story
@@ -88,7 +92,7 @@ def test_the_bell_changes_hands_when_both_agree(play):
 
 def test_the_player_picks_when_the_judges_disagree_and_no_judge_is_asked_again(play):
     t = play()
-    judges = Judges([{"do": "strike", "it": "Odile", "using": "Dagger"}], [("Oak table", "broken")],
+    judges = Judges([{"do": "strike", "it": "Odile", "using": "Dagger"}], [("breaks", "Oak table")],
                     left={"made_of": "wood", "pieces": [{"name": "table leg", "number": 4}]})
     ask = t.refused(judges, "I chop it.")
     assert [label for label, _ in ask.options] == ["Tess strikes Odile", "Tess breaks the Oak table"]
@@ -100,18 +104,18 @@ def test_the_player_picks_when_the_judges_disagree_and_no_judge_is_asked_again(p
 
 def test_a_button_counts_once_and_only_for_its_own_action(play):
     t = play()
-    judges = Judges([{"do": "strike", "it": "Odile"}], [("Oak table", "broken")])
+    judges = Judges([{"do": "strike", "it": "Odile"}], [("breaks", "Oak table")])
     for say, choice in (("I chop something else.", 0), ("I chop it.", 5), ("I chop it.", -1)):
         t.refused(judges, "I chop it.")
         assert "Things have changed" in str(t.refused(judges, say, choice=choice))
     assert "Things have changed" in str(t.refused(judges, "I chop it.", choice=0))
 
 
-def test_what_code_would_refuse_is_no_button(play):
-    t = play("search")
-    # The second judge says that Bram loses his mace, but only Bram's player decides that.
-    ask = t.refused(Judges([{"do": "look"}], [("Mace", "with somebody else", "Tess")]))
-    assert [label for label, _ in ask.options] == ["Tess looks"]
+def test_what_code_would_refuse_is_no_button_and_one_button_is_no_question(play):
+    t = play("fight")
+    # The second judge takes Bram's mace, but only Bram's player decides that.
+    t.do(Judges([{"do": "look"}], [("takes", "Mace")]))
+    assert t.has("Bram", "Mace") == 1
 
 
 def test_a_difference_that_does_not_matter_is_played(play):
@@ -121,8 +125,8 @@ def test_a_difference_that_does_not_matter_is_played(play):
 
 
 @pytest.mark.parametrize("moves, changes, comes", [
-    ([GIVE], None, "played"), (None, [("Silver bell", "with somebody else", "Bram")], "played"),
-    ([{"do": "strike", "it": "Odile"}], None, "asked"), (None, [("Odile", "hurt")], "asked"),
+    ([GIVE], None, "played"), (None, [("gives", "Silver bell", "Bram")], "played"),
+    ([{"do": "strike", "it": "Odile"}], None, "asked"), (None, [("hits", "Odile")], "asked"),
     (None, None, "none"), (None, [], "none")])
 def test_one_judge_alone_counts_except_for_a_blow_at_a_friend(play, moves, changes, comes):
     t, judges = play(), Judges(moves, changes)
@@ -163,7 +167,7 @@ def test_a_thing_that_had_no_room_on_the_list_is_still_found(play, monkeypatch):
 def test_what_follows_a_thing_that_is_not_there_falls_away(play):
     t = play()
     t.do(Judges([GIVE, {"do": "take", "words": "crown"}, {"do": "go", "to": "The mill"}],
-                [("Silver bell", "with somebody else", "Bram")], party="left this place"))
+                [("gives", "Silver bell", "Bram")]))
     assert t.has("Bram", "Silver bell") == 1 and store.load_scene(t.db).location == "The inn"
 
 
@@ -199,7 +203,7 @@ def test_somebody_hands_over_what_matters_only_after_a_roll(play, luck):
 
 
 def test_a_claim_is_left_out_of_what_the_story_is_told(play):
-    t, judges = play(), Judges([{"at": 1, **GIVE}, {"at": 2, "do": "claim"}], [("Silver bell", "with somebody else", "Bram")])
+    t, judges = play(), Judges([{"at": 1, **GIVE}, {"at": 2, "do": "claim"}], [("gives", "Silver bell", "Bram")])
     t.do(judges, "I hand Bram the bell. The king makes me his heir.")
     assert "king" not in judges.story and t.has("Bram", "Silver bell") == 1
 
@@ -212,7 +216,7 @@ def test_who_is_elsewhere_cannot_be_spoken_to(play):
     t = play()
     with t.db:
         world.go(t.db, "The mill")
-    judges = Judges([{"do": "say"}], [], afar={"verb": "ask", "how": "now"})
+    judges = Judges([{"do": "say", "to": "Odile"}], [])
     assert str(t.refused(judges, "I ask Odile for bread.")) == "Odile is not here."
 
 
@@ -222,7 +226,7 @@ def test_every_kind_of_question_is_known_to_the_recorder():
 
 
 def test_a_player_with_two_heroes_may_let_the_other_one_act(play):
-    t, judges = play(), Judges([{"by": "Bram", "do": "give", "it": "Mace", "to": "Tess"}], [("Mace", "with somebody else", "Tess")])
+    t, judges = play(), Judges([{"by": "Bram", "do": "give", "it": "Mace", "to": "Tess"}], [("gives", "Mace", "Tess")])
     t.do(judges, "Bram hands Tess his mace.", plays=("Bram",))
     assert t.has("Tess", "Mace") == 1
     assert t.db.execute("SELECT actor_id FROM table_turns ORDER BY id DESC").fetchone()[0] == t.ids["Bram"]
@@ -249,5 +253,27 @@ def test_a_button_for_the_other_hero_is_done_by_them(play):
 
 def test_no_answer_of_a_model_acts_for_the_hero_of_another_player(play):
     t = play()
-    t.refused(Judges([{"by": "Bram", "do": "give", "it": "Mace", "to": "Tess"}], [("Mace", "with somebody else", "Tess")]))
+    t.refused(Judges([{"by": "Bram", "do": "give", "it": "Mace", "to": "Tess"}], [("gives", "Mace", "Tess")]))
     assert t.has("Bram", "Mace") == 1
+
+
+def test_a_thing_by_another_name_is_not_given_unasked(play):
+    t = play()
+    judges = Judges([{"do": "give", "it": "Gold pieces", "number": "all", "to": "Odile", "words": "chest of gold"}],
+                    [("gives", "Gold pieces", "Odile")])
+    t.refused(judges, "I give Odile a chest of gold.")
+    assert t.has("Odile", "Gold pieces") == 0
+
+
+def test_who_named_somebody_elsewhere_first_goes_there(play):
+    t = play()
+    with t.db:
+        world.go(t.db, "The mill")
+    t.do(Judges([{"do": "go", "to": "The inn"}, {"do": "say", "to": "Odile"}], [("leaves", "")]), "Back to the inn, to talk to Odile.")
+    assert store.load_scene(t.db).location == "The inn"
+
+
+def test_when_the_first_judge_is_silent_the_second_one_counts_only_for_what_is_done(play):
+    t = play()
+    t.do(Judges(None, [("gives", "Silver bell", "Bram")]), "I give Bram the silver bell.")
+    assert t.has("Bram", "Silver bell") == 1

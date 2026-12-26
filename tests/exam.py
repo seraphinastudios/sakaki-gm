@@ -316,7 +316,7 @@ class Quiet:
         pass
 
     def ask_json(self, _messages, schema, read, **_options):
-        answers = {"moves": {"moves": [{"do": "look"}]}, "different": {"different": [], "party": "still here"}}
+        answers = {"moves": {"moves": [{"do": "look"}]}, "parts": {"parts": {"1": {"does": "looks"}}}}
         for key, raw in answers.items():
             if key in schema["properties"]:
                 return Answer(read(raw), "fake", "here")
