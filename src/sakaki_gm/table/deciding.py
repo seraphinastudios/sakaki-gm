@@ -84,6 +84,9 @@ class Decider:
         # The second judge can say nothing of what had no room on the list.
         shown = {line.ref for line in self.sheet.lines}
         mine = {one for one in q.effects(found, self.actor, self.now) if not one[1:] or one[1] in shown}
+        for move in found:  # a place that is no way on the list, and nobody leaves: a corner of this one
+            if move["move"] == "go" and move["to"] not in shown and ("leaves this place",) not in seen:
+                move["move"], mine = "look", mine - {("leaves this place",)}
         only_first, only_second = q.compare(mine, seen)
         # What is on no list the second judge can't see, and code decides about it.
         lost = any(move["move"] == "missing" for move in found)
@@ -249,6 +252,8 @@ class Decider:
         held = self.now.find(move.get("asks"))
         if does in _EARNED:
             move["check"] = {"skill": _EARNED[does], "difficulty": "medium"}
+            if does == "gives up":  # the roll itself makes them
+                move["check"]["inflicts"], move["does"] = "surrender", []
         elif any(fact in self.scene.needs_roll for fact in move.get("facts", ())) or (
                 does == "hands it over" and held and held.sort != world.PLAIN):
             move["check"] = {"skill": "Persuasion", "difficulty": "medium"}

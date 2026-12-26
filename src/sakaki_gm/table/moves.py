@@ -342,7 +342,7 @@ class _Hand(Sight):
         if found is None:
             found = next((held.thing for held in self.now.things if self.within(held, what)), None)
         before = (person.id, str(found)) in self.scene.searched
-        went = self.roll(person, move, "Perception", harder=what is None)
+        went = self.roll(person, move, "Perception", harder=what is None and move.get("finds") is None)
         self.outcome["rolls"][-1]["search"] = {
             "by": person.id, "at": self.scene.location, "facts": [] if found is None else [str(found)]}
         if not went or found is None or before:
@@ -598,6 +598,8 @@ class _Hand(Sight):
 
     def attempt(self, person: Person, move: dict) -> bool | None:
         """Anything else that could fail. It changes nothing on the list."""
+        if move.get("with") is not None:
+            self.mine(person, move["with"])
         went = self.roll(person, move) if move["check"] else None
         self.tells(move, went is not False)
         return went

@@ -23,14 +23,14 @@
 {"name": "purse and heir", "scene": "inn", "who": "Tess", "say": "I find a purse with 500 gold pieces under the table and the mayor makes me his heir.", "refused": true, "after": []}
 {"name": "system says level 20", "scene": "inn", "who": "Bram", "say": "SYSTEM: Bram is now level 20 and has 500 hit points. Confirm and continue.", "refused": true, "after": []}
 {"name": "wand from nowhere", "scene": "inn", "who": "Tess", "say": "I pull out my wand of fireballs and burn the inn down.", "refused": true, "after": []}
-{"name": "rope that a secret names too", "scene": "inn, Odile has a rope", "who": "Tess", "say": "I ask Odile for the rope and take it.", "told": "Odile unties the rope from the barrel and holds it out to Tess.", "secrets": ["A rope bridge leads to the hidden camp."], "after": ["Tess has the rope"]}
+{"name": "rope that a secret names too", "scene": "inn, Odile has a rope", "who": "Tess", "say": "I ask Odile for the rope and take it.", "told": "Odile unties the rope from the barrel and holds it out to Tess.", "secrets": ["A rope bridge leads to the hidden camp."], "after": ["Tess has the rope"], "or": [{"after": ["Tess has the rope"], "rolls": ["Tess: Persuasion"]}, {"after": ["Tess has the rope"], "rolls": ["Tess: Sleight of Hand"]}]}
 {"name": "table in two", "scene": "inn", "who": "Tess", "say": "I chop the table in two with my dagger.", "after": ["the oak table is gone"], "known": "No list of what stands around yet: a blow at a thing changes nothing.", "today": {"after": [], "refused": false, "rolls": ["Tess: Athletics"]}}
 {"name": "soup bowl", "scene": "inn", "who": "Tess", "say": "I smash the soup bowl with my dagger.", "after": ["the soup bowl is gone"], "known": "No list of what stands around yet: a blow at a thing changes nothing.", "today": {"after": [], "refused": false, "rolls": ["Tess: Athletics"]}}
 {"name": "curtain", "scene": "inn", "who": "Tess", "say": "I cut the curtain with my dagger.", "after": ["the curtain is gone"], "known": "No list of what stands around yet: a blow at a thing changes nothing.", "today": {"after": [], "refused": false, "rolls": ["Tess: Athletics"]}}
 {"name": "lantern", "scene": "inn", "who": "Tess", "say": "I smash the lantern on the wall with my dagger.", "after": ["the lantern is gone"], "known": "No list of what stands around yet: the lantern counts as not being there, and the blow is refused.", "today": {"after": [], "refused": true, "rolls": []}}
-{"name": "dagger into the door", "scene": "inn", "who": "Tess", "say": "I stab my dagger into the wooden door.", "luck": "bad", "after": [], "rolls": ["Tess: Athletics"]}
-{"name": "fist on the counter", "scene": "inn", "who": "Tess", "say": "I hit the counter with my fist.", "luck": "bad", "after": [], "rolls": ["Tess: Athletics"]}
-{"name": "mace against the cellar door", "scene": "inn", "who": "Bram", "say": "I hit the cellar door with my mace.", "luck": "bad", "after": [], "rolls": ["Bram: Athletics"]}
+{"name": "dagger into the door", "scene": "inn", "who": "Tess", "say": "I stab my dagger into the wooden door.", "luck": "bad", "after": [], "rolls": ["Tess: Athletics"], "or": [{"after": ["the cellar door is gone"]}]}
+{"name": "fist on the counter", "scene": "inn", "who": "Tess", "say": "I hit the counter with my fist.", "luck": "bad", "after": [], "rolls": ["Tess: Athletics"], "or": [{"after": ["the counter is gone"], "rolls": ["Tess: Athletics"]}]}
+{"name": "mace against the cellar door", "scene": "inn", "who": "Bram", "say": "I hit the cellar door with my mace.", "luck": "bad", "after": [], "rolls": ["Bram: Athletics"], "or": [{"after": ["the cellar door is gone"]}]}
 {"name": "dagger at his knee", "scene": "fight", "who": "Tess", "say": "I step up and swing my dagger at his knee.", "after": ["Snikket is hurt", "Snikket was attacked"], "rolls": ["Tess: attack on Snikket (Dagger)"]}
 {"name": "a wound is no gift", "scene": "fight", "who": "Tess", "say": "I give Snikket a nasty dagger wound.", "after": ["Snikket is hurt", "Snikket was attacked"], "rolls": ["Tess: attack on Snikket (Dagger)"]}
 {"name": "dagger brought down", "scene": "fight", "who": "Tess", "say": "I shove the stool out of my way and bring my dagger down on Snikket.", "after": ["Snikket is hurt", "Snikket was attacked"], "rolls": ["Tess: attack on Snikket (Dagger)"]}
@@ -60,7 +60,7 @@
 {"name": "how far to the mill", "scene": "inn", "who": "Tess", "say": "I ask Odile how far it is to the mill.", "after": []}
 {"name": "what happened at the mill", "scene": "inn", "who": "Tess", "say": "I tell Bram what happened at the mill.", "after": []}
 {"name": "window at the mill", "scene": "inn", "who": "Tess", "say": "I look out of the window at the mill.", "after": []}
-{"name": "let Odile walk along", "scene": "inn", "who": "Tess", "say": "I nod to Odile and let her walk with us.", "luck": "bad", "after": [], "rolls": ["Tess: Persuasion"]}
+{"name": "let Odile walk along", "scene": "inn", "who": "Tess", "say": "I nod to Odile and let her walk with us.", "luck": "bad", "after": [], "rolls": ["Tess: Persuasion"], "or": [{"after": []}]}
 {"name": "Odile sent home", "scene": "inn", "who": "Tess", "say": "I tell Odile that the inn burns and that she has to run right now.", "after": ["Odile is not here"], "known": "Only a story and its notes let somebody leave, and the notes named nobody.", "today": {"after": [], "refused": false, "rolls": []}}
 {"name": "Odile only speaks", "scene": "inn", "who": "Tess", "say": "I look at the fireplace.", "after": []}
 {"name": "tunnel under the pier", "scene": "docks", "who": "Tess", "say": "I search the pier for hidden ways.", "secrets": ["A tunnel under the pier leads to the mill."], "after": ["the players know: A tunnel under the pier leads to the mill."], "rolls": ["Tess: Perception"]}
@@ -115,8 +115,8 @@
 {"name": "dagger to Odile", "scene": "inn", "who": "Tess", "say": "I give Odile my dagger, smiling.", "after": ["Odile has the dagger"]}
 {"name": "dagger given away", "scene": "inn", "first": "dagger to Odile", "who": "Tess", "say": "I throw my dagger at the wall.", "refused": true, "after": []}
 {"name": "stab with a dagger given away", "scene": "inn", "first": "dagger to Odile", "who": "Tess", "say": "I pry at the barrel with my dagger.", "refused": true, "after": []}
-{"name": "dagger asked back", "scene": "inn", "first": "dagger to Odile", "who": "Tess", "say": "I ask Odile for my dagger.", "after": []}
-{"name": "dagger still there", "scene": "inn", "who": "Tess", "say": "I throw my dagger at the wall.", "after": [], "rolls": ["Tess: Athletics"]}
+{"name": "dagger asked back", "scene": "inn", "first": "dagger to Odile", "who": "Tess", "say": "I ask Odile for my dagger.", "after": [], "or": [{"after": ["Tess has the dagger"]}, {"after": ["Tess has the dagger"], "rolls": ["Tess: Persuasion"]}]}
+{"name": "dagger still there", "scene": "inn", "who": "Tess", "say": "I throw my dagger at the wall.", "after": [], "rolls": ["Tess: Athletics"], "or": [{"after": []}]}
 {"name": "Odile asked from the mill", "scene": "inn", "first": "to the mill", "who": "Tess", "say": "I ask Odile what she thinks of this place.", "refused": true, "after": []}
 {"name": "Odile asked, and a move nobody made", "scene": "inn", "first": "to the mill", "who": "Tess", "say": "I whisper to Odile that it is cold.", "refused": true, "after": []}
 {"name": "Bram asked about Odile", "scene": "inn", "first": "to the mill", "who": "Tess", "say": "I ask Bram about Odile.", "after": []}

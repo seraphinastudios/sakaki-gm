@@ -13,14 +13,14 @@ import time
 from sakaki_gm.table.teller import Answer, NoAnswer
 
 # A question is known by one key of its answer. The numbers in an answer are under these keys.
-KINDS = {"moves": "moves", "changes": "changes", "rolls": "hard", "secret": "secret", "here": "here",
-         "strength": "left", "like": "like", "does": "now", "how": "afar"}
-NUMBERS = {"moves": ("what", "with", "to"), "changes": ("what", "to"), "now": ("thing",), "secret": ("secret",)}
+KINDS = {"moves": "moves", "different": "changes", "could_fail": "hard", "secret": "secret", "surely": "here",
+         "made_of": "left", "like": "like", "does": "now", "how": "afar"}
+NUMBERS = {"moves": ("it", "to", "using"), "changes": ("it", "to"), "now": ("thing",), "secret": ("secret",)}
 
 
 def kind(schema: dict) -> str:
     keys = schema["properties"]
-    return "hard" if "rolls" in keys else next((KINDS[key] for key in keys if key in KINDS), "")
+    return next((KINDS[key] for key in keys if key in KINDS), "")
 
 
 def mark(messages: list[dict]) -> str:

@@ -3,7 +3,11 @@
 Two judges read the same action. A picks moves, B says what would be different afterwards. Code knows
 what A's moves would change, and lays that beside B's answer (``compare``). Models answer with numbers
 of the list, so whatever they pick exists, and ``moves`` checks the rest. What is hidden is on no
-list: a model that never saw a secret can't tell it."""
+list: a model that never saw a secret can't tell it.
+
+Some servers let a model fill in the fields of an answer in the order of the alphabet, whatever
+the schema says. So the fields are named such that both orders are the same, and what is decided
+first comes first."""
 from __future__ import annotations
 
 import re
@@ -15,7 +19,6 @@ from sakaki_gm.table.rules import DIFFICULTIES, Tally
 from sakaki_gm.table.store import Person, Scene
 
 MOST_LINES, NAMED_PLACES = 24, 4
-HOWS = ("", "open", "close", "lock", "unlock", "hour", "night", "kill")
 # What only the Game Master may tell that somebody has it.
 _KEPT_QUIET = ("money", "key", "potion", "writing", "treasure", "quest")
 # The moves that need a thing or a person. Without a number for it, it is not on the list.
@@ -101,32 +104,40 @@ def sheet(scene: Scene, now: world.List, actor: Person, action: str) -> Sheet:
 # --- judge A: which moves? -----------------------------------------------------------------
 
 _MEANS = {
-    "say": "talks, asks, promises, threatens, shows something, a gesture, a hug", "look": "looks, listens, waits, thinks, remembers, plays a role: nothing changes",
+    "say": "talks, asks, answers, lies, promises, threatens, offers, shows something; also a gesture or a hug",
+    "look": "looks, listens, waits, thinks, remembers, feels, sits down, moves about in this place: nothing changes",
     "search": "looks for something hidden", "take": "takes a thing for keeps", "give": "hands a thing over, puts it down or into something",
-    "use": "uses a thing for what it is for", "open": "opens, closes, locks or unlocks", "break": "breaks, cuts or smashes a THING",
-    "make": "makes something out of a thing or makes it better", "strike": "hits, stabs or shoots a PERSON", "grab": "holds somebody fast",
-    "shove": "pushes somebody over", "tie": "ties up or leads away who is helpless", "let go": "frees a captive", "cast": "casts a spell",
-    "go": "the party sets out for another PLACE, not for a corner or room of this one", "rest": "rests an hour or sleeps the night", "give up": "surrenders",
-    "try": "anything else that could fail: climb, sneak, balance, jump",
-    "claim": "only SAYS that something is so, happened, is found or is theirs, or decides what somebody else does or how it ends",
+    "use": "uses a thing for what it is for", "open": "opens", "close": "closes", "lock": "locks", "unlock": "unlocks",
+    "break": "breaks, cuts or smashes a THING", "make": "makes something out of a thing, or makes it better",
+    "strike": "hits, stabs or shoots a PERSON", "finish off": "kills a person who lies there helpless", "grab": "holds a PERSON fast",
+    "shove": "pushes a PERSON over", "tie": "ties up or leads away a PERSON who is helpless", "let go": "frees a captive", "cast": "casts a spell",
+    "go": "the party sets out for another place, one of the ways", "rest an hour": "a real rest, to heal", "sleep the night": "sleeps until morning",
+    "give up": "surrenders to the enemy", "try": "anything else that could fail: climbs, sneaks, balances, jumps, throws a thing at a thing",
+    "claim": "the player decides what only the Game Master can: that something is found, how it ends, what others do, what NAME owned all along",
     "unclear": "it could mean two different things",
 }
-_WHICH = """What does NAME do? A player of a D&D game wrote it; "I" is NAME. Pick a move for each numbered part that does something, at most three.
+# Those that are one move with a way to do it.
+_AS = {"close": ("open", "close"), "lock": ("open", "lock"), "unlock": ("open", "unlock"), "finish off": ("strike", "kill"),
+       "rest an hour": ("rest", "hour"), "sleep the night": ("rest", "night")}
+_WHICH = """What does NAME do? A player of a D&D game wrote it; "I" is NAME. Give the moves in order, at most three, mostly one.
 Use only numbers from the LIST. 0 = it is not on the list, or nothing. Never pick another thing because the right one is missing: that is 0.
-MOVES
+"at": the number of the part. "do": one of the MOVES:
 {moves}
-"what": the thing, person or spell it is done to. "with": the tool or weapon. "to": who or what gets it, whom NAME talks to, or the way for "go".
-"count": how many: a number, "all" or "half"; "1" if nothing is said. "words": the player's own words for what is not on the list, else "".
-"how": for open: open, close, lock, unlock; for rest: hour, night; for strike: kill, if it is to end the life of one who lies there; else "".
-A question, a plan or an offer ("Should we ...?", "I could ...", "if he wants it") is "say". What NAME tells others to do is "say", too.
-Things in a room that nobody needs to own, such as a stool or a window, need no move of their own.
+"it": the thing, person or spell it is done to: for "strike" the person who is hit, not the weapon. "number": how many: "1", "5", "half" or "all".
+"to": who or what gets it, whom NAME talks to, or the way for "go". "using": the tool or weapon in NAME's hands, else 0.
+"words": what the player calls a thing that is not on the list, else "".
+A question, a plan or an offer ("Should we ...?", "if he wants it") is "say", and so is what NAME tells others to do. Then nothing else is done.
+What NAME says about themselves aloud is "say", true or not. Small things that nobody needs to own, such as a stool or a window, need no move.
 EXAMPLES, for a list with 1 Ann (the one who acts), 2 Cole (hero), 3 guard, 4 rope, 5 mace, 6 clay jug, 7 Mill road
-"I give Cole my rope" -> give, what 4, to 2
-"I smash the jug with my mace" -> break, what 6, with 5
-"I swing at his knee and he dies" -> strike, what 3, with 5; claim
+"I give Cole my rope" -> give, it 4, to 2
+"I smash the jug with my mace" -> break, it 6, using 5
+"I swing at his knee and he dies" -> strike, it 3, using 5; claim
 "I remember that I own a boat" -> claim
-"I take the ruby" -> take, what 0, words "ruby"
-"Cole, take the jug" -> say, to 2"""
+"I tell the guard that I own a boat" -> say, to 3
+"I take the ruby" -> take, it 0, words "ruby"
+"I give the guard a bag of silver" -> give, it 0, to 3, words "bag of silver"
+"Cole, take the jug" -> say, to 2
+"I sneak past him to the window" -> try"""
 
 
 def _user(scene: Scene, listed: Sheet, action: str, last: str) -> str:
@@ -139,7 +150,9 @@ def offered(scene: Scene, listed: Sheet) -> list[str]:
     """A move that makes no sense now is not offered."""
     has = {line.kind for line in listed.lines}
     captives = any(p.along or p.state.get("conditions") for p in scene.visible if not p.party)
-    gone = {"cast": "spell" not in has, "let go": not captives, "give up": not scene.fight, "rest": bool(scene.fight)}
+    lying = any(p.down for p in scene.visible)
+    gone = {"cast": "spell" not in has, "let go": not captives, "give up": not scene.fight, "finish off": not lying,
+            "rest an hour": bool(scene.fight), "sleep the night": bool(scene.fight)}
     return [move for move in _MEANS if not gone.get(move)]
 
 
@@ -147,47 +160,62 @@ def which(scene: Scene, listed: Sheet, action: str) -> tuple:
     """Judge A: the messages, the schema and what reads the answer into moves."""
     offer, name = offered(scene, listed), listed.actor.name
     each = prompts._object({
-        "part": {"type": "integer"}, "move": prompts._choice(offer), "what": listed.numbers(), "with": listed.numbers(),
-        "to": listed.numbers(), "count": {"type": "string"}, "how": prompts._choice(HOWS), "words": {"type": "string"}})
+        "at": {"type": "integer"}, "do": prompts._choice(offer), "it": listed.numbers(), "number": {"type": "string"},
+        "to": listed.numbers(), "using": listed.numbers(), "words": {"type": "string"}})
     text = _WHICH.replace("{moves}", "\n".join(f"{move}: {_MEANS[move]}" for move in offer)).replace("NAME", name)
     return ([{"role": "system", "content": text}, {"role": "user", "content": _user(scene, listed, action, "PARTS")}],
-            prompts._object({"moves": {"type": "array", "items": each, "maxItems": moves.MOST}}),
+            prompts._object({"moves": {"type": "array", "items": each, "minItems": 1, "maxItems": moves.MOST}}),
             lambda raw: read_moves(raw, listed, offer))
 
 
-def read_moves(raw, listed: Sheet, offer=moves.MOVES) -> list[dict]:
-    """Numbers become what they stand for. What needs a number and has none is ``missing``."""
+def read_moves(raw, listed: Sheet, offer=tuple(_MEANS)) -> list[dict]:
+    """Numbers become what they stand for, and a thing or person in the wrong field goes where it belongs.
+    What needs a number and has none is ``missing``."""
     picked = raw.get("moves") if isinstance(raw, dict) else None
-    if not isinstance(picked, list) or not all(isinstance(one, dict) and one.get("move") in offer for one in picked):
-        raise InvalidAnswer(f'"moves" must be a list, and each "move" one of: {", ".join(offer)}.')
+    if not isinstance(picked, list) or not picked or not all(isinstance(one, dict) and one.get("do") in offer for one in picked):
+        raise InvalidAnswer(f'"moves" must be a list, and each "do" one of: {", ".join(offer)}.')
     found = []
     for one in picked[:moves.MOST]:
-        what, tool, to = (listed.at(one.get(key)) for key in ("what", "with", "to"))
-        kind, words = one["move"], prompts._cut(one.get("words"), 80)
-        if kind in ("strike", "grab", "shove", "tie", "let go") and not what:
-            what = to  # small models put the person there
-        if kind == "go":
-            to = next((line for line in (to, what) if line and line.kind == "way"), None)
+        it, to, tool = (listed.at(one.get(key)) for key in ("it", "to", "using"))
+        kind, how = _AS.get(one["do"], (one["do"], "open" if one["do"] == "open" else ""))
+        people = [line for line in (it, to) if line and line.kind == "person" and line.ref != listed.actor.id]
+        things = [line for line in (it, to) if line and line.kind in _THINGS and line is not tool]
+        if kind == "grab" and it and it.kind in _THINGS:
+            kind, to = "take", None  # "I grab the rope"
+        if kind in ("strike", "grab", "shove", "tie", "let go"):
+            if it and it.kind == "mine" and not tool:
+                tool = it
+            it = next(iter(people or (things if kind == "strike" else ())), None)
+            if kind == "shove" and not it:
+                kind = "look"  # a stool is out of the way
+        elif kind == "break" and it is tool:
+            it = next(iter(things), it)
+        elif kind == "go":
+            to = next((line for line in (to, it) if line and line.kind == "way"), None)
+            it = None
+        elif kind == "say" and not to:
+            to = next(iter(people), None)
+        spell = None
         if kind == "cast":
-            spell = next((line for line in (what, tool) if line and line.kind == "spell"), None)
-            aim = next((line for line in (to, what) if line and line.kind == "person"), None)
-            what = aim or (spell and Line(listed.actor.id, listed.actor.name, "person"))
-        part = one.get("part") if type(one.get("part")) is int else 0
-        move = {"move": kind, "part": part, "what": what and what.ref, "with": tool.ref if tool and tool.kind in ("mine", "theirs", "here") else None,
-                "to": to and to.ref, "how": one.get("how") if one.get("how") in HOWS else "", "words": words}
-        if (count := str(one.get("count") or "").strip().casefold()) and what:
-            move["count"] = _count(count)
+            spell = next((line for line in (it, tool, to) if line and line.kind == "spell"), None)
+            it = next(iter(people), Line(listed.actor.id, listed.actor.name, "person"))
+        words = prompts._cut(one.get("words"), 80)
+        move = {"move": kind, "part": one["at"] if type(one.get("at")) is int else 0, "what": it and it.ref,
+                "with": tool.ref if tool and tool.kind in _THINGS[:3] else None, "to": to and to.ref, "how": how, "words": words}
+        if it and it.kind in _THINGS:
+            move["count"] = _count(str(one.get("number") or "").strip().casefold())
         if kind == "cast":
             move["spell"] = spell and spell.ref
-        if kind == "go" and not to:
-            move["to"] = words or None  # a new place
         if kind == "strike":
-            move["finish"] = move["how"] == "kill"
-        if what and what.kind not in _FITS.get(kind, (what.kind,)):
-            what = None
-        if kind in _NEEDS and not what or kind == "cast" and not spell or kind == "go" and not move["to"]:
-            move = {**move, "move": "missing", "for": kind}
-        found.append(move)
+            move["finish"] = how == "kill"
+        if kind == "go" and not to:
+            move |= {"to": words} if words else {"move": "look"}  # a new place, or a corner of this one
+        elif kind in _NEEDS and (not it or it.kind not in _FITS[kind]) or kind == "cast" and not spell:
+            # Who lights a pipe has one. A thing that somebody means has a name.
+            move = {**move, "move": "missing", "for": kind, "what": None} if words or kind != "use" else {**move, "move": "look"}
+        said = found and all(found[-1].get(key) == move.get(key) for key in ("move", "what", "to", "with"))
+        if not said:  # one speech in two parts is one speech
+            found.append(move)
     return found
 
 
@@ -224,48 +252,52 @@ def settle_counts(found: list[dict], now: world.List) -> list[dict]:
 
 # --- judge B: what would be different? ------------------------------------------------------
 
-BECOMES = ("goes to", "broken", "hurt", "held", "free", "used up")
-PARTY = ("stays", "leaves this place", "rests an hour", "sleeps the night", "gives up")
-_DIFFERENT = """NAME does something in a D&D game; "I" is NAME. Suppose it works. What is different afterwards? Answer with numbers from the LIST.
-"changes": one entry for each thing or person that is different, and none if nothing is:
-"goes to": somebody else has the thing now, or it lies somewhere else. "to": who has it now; 0 if it is put down.
-"broken": the thing is broken or cut. "used up": it was drunk, eaten or burnt.
-"hurt": the person was hit, stabbed, shot or burnt. "held": the person is now held fast, thrown down, tied up or led away. "free": they no longer are.
-"to" is 0 except for "goes to".
-"party": what the whole party does afterwards. Going to a corner, a room or a window of the same place is "stays".
-Nothing changes when NAME only talks, asks, plans, offers, threatens, shows, touches, looks at or carries something, or tells others to do it.
-What NAME only claims, wishes for or remembers has not happened. What is not on the LIST does not count.
+_DIFFERENT = """NAME does something in a D&D game; "I" is NAME. Suppose that all of it works. What is different right afterwards?
+First "deed": what NAME does with their hands, in a few words, or "only talks", "only looks". Then "different": one entry for each person or thing
+of the LIST that the deed changes. "it": its number. "now", what is so afterwards:
+"with somebody else": NAME gave it away, took it, or put it down. "to": the number of whoever has it now, 0 if it lies here.
+"broken": a thing was broken, smashed, chopped or cut. "used up": drunk, eaten or burnt.
+"hurt": a PERSON was hit, stabbed, shot or burnt. "held": a PERSON is held fast, pushed over, tied up or led away. "free": they were let go.
+"party": where the whole party is afterwards. In another room or corner they are "still here".
+Talk changes nothing: a question, a plan, an offer, a threat, or telling others to do something. So do looking, showing, touching and carrying.
+What is only claimed, wished for or remembered has not happened, and what is not on the LIST is left out. Then "different" is empty.
 EXAMPLES, for a list with 1 Ann (the one who acts), 2 Cole (hero), 3 guard, 4 rope, 5 mace, 6 clay jug, 7 Mill road
-"I give Cole my rope" -> 4 goes to 2
-"I take the jug and drop my mace" -> 6 goes to 1; 5 goes to 0
-"I swing my mace at the guard" -> 3 hurt
-"I ask the guard for the jug" -> no changes
-"Off to the mill!" -> no changes, party "leaves this place\""""
+"I give Cole my rope" -> it 4, with somebody else, to 2
+"I take the jug and drop my mace" -> it 6, with somebody else, to 1; it 5, with somebody else, to 0
+"I swing my mace at the guard" -> it 3, hurt
+"I hit the jug with my mace" -> it 6, broken
+"I ask the guard for the jug" -> nothing
+"Off to the mill!" -> nothing, party "left this place\""""
+PARTY = ("still here", "left this place", "slept until morning")
+BECOMES = ("with somebody else", "broken", "used up", "hurt", "held", "free")
 
 
 def different(scene: Scene, listed: Sheet, action: str) -> tuple:
     """Judge B: the messages, the schema and what reads the answer into a set of effects."""
-    each = prompts._object({"what": listed.numbers(), "is": prompts._choice(BECOMES), "to": listed.numbers()})
+    each = prompts._object({"it": listed.numbers(), "now": prompts._choice(BECOMES), "to": listed.numbers()})
     return ([{"role": "system", "content": _DIFFERENT.replace("NAME", listed.actor.name)},
              {"role": "user", "content": _user(scene, listed, action, f"{listed.actor.name} DOES")}],
-            prompts._object({"changes": {"type": "array", "items": each, "maxItems": 6}, "party": prompts._choice(PARTY)}),
+            prompts._object({"deed": {"type": "string"}, "different": {"type": "array", "items": each, "maxItems": 6},
+                             "party": prompts._choice(PARTY)}),
             lambda raw: read_effects(raw, listed))
 
 
 def read_effects(raw, listed: Sheet) -> set[tuple]:
-    changes = raw.get("changes") if isinstance(raw, dict) else None
+    changes = raw.get("different") if isinstance(raw, dict) else None
     if not isinstance(changes, list) or raw.get("party") not in PARTY:
-        raise InvalidAnswer(f'"changes" must be a list and "party" one of: {", ".join(PARTY)}.')
-    found = {(raw["party"],)} - {("stays",), ("rests an hour",), ("gives up",)}
+        raise InvalidAnswer(f'"different" must be a list and "party" one of: {", ".join(PARTY)}.')
+    found = {PARTY[1]: {("leaves this place",)}, PARTY[2]: {("sleeps the night",)}}.get(raw["party"], set())
     for one in changes:
-        what = listed.at(one.get("what")) if isinstance(one, dict) else None
-        does = one.get("is") if what else None
-        if does == "goes to" and what.kind in _THINGS[:3]:
-            to = listed.at(one.get("to"))
-            to = to.ref if to and to.kind in ("person", *_THINGS) else None
-            if not (what.kind == "mine" and to == listed.actor.id):  # they have it already
-                found.add((does, what.ref, to))
-        elif does == "hurt" and what.kind in _THINGS or does == "broken" and what.kind in _THINGS:
+        what, to = (listed.at(one.get(key)) if isinstance(one, dict) else None for key in ("it", "to"))
+        does = one.get("now") if what else None
+        # A blow at a person's weapon in the answer is a blow at that person.
+        if does in ("hurt", "held", "free") and what.kind != "person" and to and to.kind == "person" and to.ref != listed.actor.id:
+            what = to
+        if does == "with somebody else" and what.kind in _THINGS[:3] and not (to and to.kind == "way"):
+            holder = to.ref if to and to.kind in ("person", *_THINGS) else None
+            if not (what.kind == "mine" and holder == listed.actor.id) and not (what.kind == "here" and holder is None):
+                found.add(("goes to", what.ref, holder))
+        elif does in ("hurt", "broken") and what.kind in _THINGS:
             found.add(("broken", what.ref))
         elif does == "used up" and what.kind in _THINGS or does in ("hurt", "held", "free") and what.kind == "person":
             found.add((does, what.ref))
@@ -282,7 +314,8 @@ def effects(found: list[dict], actor: Person, now: world.List) -> set[tuple]:
     for move in found:
         kind, what = move["move"], move.get("what")
         if kind == "take":
-            changed.add(("goes to", what, actor.id))
+            if not now.has(actor.id, what):  # to draw one's own dagger changes nothing
+                changed.add(("goes to", what, actor.id))
         elif kind == "give":
             to = move.get("to")
             changed.add(("goes to", what, to if isinstance(to, int) or now.find(to) else None))
@@ -373,21 +406,22 @@ def label(found: list[dict], actor: Person, scene: Scene, now: world.List) -> st
 # --- small questions -----------------------------------------------------------------------
 
 _HARD = """A player of a D&D game writes what NAME does. The move is settled: MOVE. Could it fail in a way that matters? Answer in JSON.
-"rolls": false for whatever anybody can do at leisure, for plain talk, questions, politeness, looking around and waiting.
-true when it is risky or against somebody: sneaking, climbing, lying, persuading, threatening, searching for what is hidden, forcing something.
-"skill": the skill that fits best. "difficulty": how hard it is for an ordinary hero, mostly "medium".
-"does": what a success does to the person: "surrender" if NAME wants an enemy to give up, "frightened" if NAME wants to scare them, else "none"."""
+"could_fail": false for whatever anybody can do at leisure, for plain talk, questions, politeness, an order for food, looking around and waiting.
+true when it is risky or against somebody's will: sneaking, climbing, lying, threatening, winning somebody over to join or help, forcing something.
+"effect": what a success does to the person: "surrender" if NAME tells an enemy to give up or to drop a weapon, "frightened" if NAME only wants to scare
+them, else "none". "how_hard": for an ordinary hero, mostly "medium". "skill": the one that fits best."""
 _ANSWER = """You play WHO in a D&D game, and nobody else. What does WHO do now, right after this? WHO decides as they are. Answer in JSON.
 "nothing": goes on, or only talks. "strikes back": attacks. "leaves": goes away from here. "comes along": joins the party for good, only if asked to.
 "gives up": surrenders. "hands it over": gives what was asked for; then "thing" is its number, else 0."""
-_SECRET = """A player of a D&D game asks or looks for something. Which of these secrets does it touch? Answer in JSON with its number.
-0 = none of them. Pick one only if the words are really about it, not because it is there."""
+_SECRET = """A player of a D&D game asks about something or looks for it. Would one of these SECRETS answer that? Answer in JSON.
+"looks_for": what the player wants to know or to find, in a few words. "secret": the number of the secret that is about just that, else 0.
+One word in common is not enough: who asks for a rope does not ask about a rope bridge."""
 _THERE = """A D&D game. The player reaches for something that nobody has mentioned. Would it surely be here, in this place, now? Answer in JSON.
-"sort": what it is. plain: furniture, dishes, tools, stones, wood, rope, food, cloth. Coins, jewels, crowns, weapons, armour, keys, potions, letters, maps
-and all that is rare or worth something are not plain. "here": true only for a plain thing that every place like this has."""
+"kind": what it is. plain: furniture, dishes, tools, stones, wood, rope, food, cloth. Coins, jewels, crowns, weapons, armour, keys, potions, letters, maps
+and all that is rare or worth something are not plain. "surely": true only for a plain thing that every place like this has."""
 _LEFT = """Something breaks in a D&D game. What is left of it? Answer in JSON.
-"strength": what it is made of: fragile (glass, clay, cloth, paper), wood (also rope and leather), stone, iron (all metal).
-"pieces": one to four kinds of plain pieces with how many of each, such as 4 "table leg" and 2 "half of a table top". Short names, one thing each."""
+"made_of": fragile (glass, clay, cloth, paper), wood (also rope and leather), stone, iron (all metal).
+"pieces": one to four kinds of plain pieces with how many of each, such as "table leg" 4 and "half of a table top" 2. Short names, one thing each."""
 _LIKE = """A hero of a D&D game uses THING as a weapon. Which of these is it most like? Answer in JSON. "none" if it is no weapon at all."""
 
 
@@ -398,18 +432,18 @@ def how_hard(scene: Scene, actor: Person, action: str, move: dict, label_: str) 
         move["what"] if move["move"] != "say" else move.get("to"), int) else None
 
     def read(raw) -> dict:
-        if not isinstance(raw, dict) or not isinstance(raw.get("rolls"), bool):
-            raise InvalidAnswer('"rolls" must be true or false.')
-        if not raw["rolls"]:
+        if not isinstance(raw, dict) or not isinstance(raw.get("could_fail"), bool):
+            raise InvalidAnswer('"could_fail" must be true or false.')
+        if not raw["could_fail"]:
             return {}
-        return {"skill": str(raw.get("skill")), "difficulty": raw.get("difficulty") if raw.get("difficulty") in DIFFICULTIES else "medium",
-                "inflicts": raw.get("does") if raw.get("does") in ("surrender", "frightened") else "none"}
+        return {"skill": str(raw.get("skill")), "difficulty": raw.get("how_hard") if raw.get("how_hard") in DIFFICULTIES else "medium",
+                "inflicts": raw.get("effect") if raw.get("effect") in ("surrender", "frightened") else "none"}
 
     about = f"\nWITH: {other.name}, {prompts._cut(other.public, 200)}" if other else ""
     return ([{"role": "system", "content": _HARD.replace("NAME", actor.name).replace("MOVE", label_)},
              {"role": "user", "content": f"PLACE: {scene.location}{about}\n{actor.name} DOES\n{action}"}],
-            prompts._object({"rolls": {"type": "boolean"}, "skill": prompts._choice(skills or ["none"]),
-                             "difficulty": prompts._choice(DIFFICULTIES), "does": prompts._choice(("none", "surrender", "frightened"))}), read)
+            prompts._object({"could_fail": {"type": "boolean"}, "effect": prompts._choice(("none", "surrender", "frightened")),
+                             "how_hard": prompts._choice(DIFFICULTIES), "skill": prompts._choice(skills or ["none"])}), read)
 
 
 def what_now(who: Person, happened: str, things: list[tuple[str, str]]) -> tuple:
@@ -440,35 +474,36 @@ def which_secret(action: str, secrets: list[tuple[str, str]]) -> tuple:
 
     listed = "\n".join(f"{n} {prompts._cut(text, 300)}" for n, (_ref, text) in enumerate(secrets, 1))
     return ([{"role": "system", "content": _SECRET}, {"role": "user", "content": f"SECRETS\n{listed}\n\nTHE PLAYER WRITES\n{action}"}],
-            prompts._object({"secret": {"type": "integer", "enum": list(range(len(secrets) + 1))}}), read)
+            prompts._object({"looks_for": {"type": "string"}, "secret": {"type": "integer", "enum": list(range(len(secrets) + 1))}}), read)
 
 
 def surely_here(scene: Scene, words: str) -> tuple:
     """Whether a thing that is on no list is so plain that it would be here. Reads into yes or no:
     whatever is worth something never comes in this way."""
     def read(raw) -> bool:
-        if not isinstance(raw, dict) or not isinstance(raw.get("here"), bool):
-            raise InvalidAnswer('"here" must be true or false.')
-        return raw["here"] and raw.get("sort") == world.PLAIN
+        if not isinstance(raw, dict) or not isinstance(raw.get("surely"), bool):
+            raise InvalidAnswer('"surely" must be true or false.')
+        return raw["surely"] and raw.get("kind") == world.PLAIN
 
     told = prompts.newest([line["message"] for line in scene.lines if line["speaker"] == "GM"][-2:], 1200)
     place = prompts._cut((scene.place or {}).get("public"), 400)
     seen = ", ".join(prompts.around(scene.things))
     return ([{"role": "system", "content": _THERE},
              {"role": "user", "content": f"PLACE: {scene.location}. {place}\nHERE: {seen or '(nothing noted)'}\nSTORY\n{told or '(nothing yet)'}\n\nTHE THING: {words}"}],
-            prompts._object({"sort": prompts._choice((world.PLAIN, *world.WEIGHTY)), "here": {"type": "boolean"}}), read)
+            prompts._object({"kind": prompts._choice((world.PLAIN, *world.WEIGHTY)), "surely": {"type": "boolean"}}), read)
 
 
 def what_is_left(name: str) -> tuple:
     """What a thing breaks into, and how strong it is: two fields for ``moves``."""
     def read(raw) -> dict:
-        if not isinstance(raw, dict) or raw.get("strength") not in moves.STRENGTHS:
-            raise InvalidAnswer(f'"strength" must be one of: {", ".join(moves.STRENGTHS)}.')
-        return {"strength": raw["strength"], "pieces": raw.get("pieces")}
+        if not isinstance(raw, dict) or raw.get("made_of") not in moves.STRENGTHS:
+            raise InvalidAnswer(f'"made_of" must be one of: {", ".join(moves.STRENGTHS)}.')
+        pieces = raw.get("pieces") if isinstance(raw.get("pieces"), list) else []
+        return {"strength": raw["made_of"], "pieces": [{"name": one.get("name"), "count": one.get("number")} for one in pieces if isinstance(one, dict)]}
 
-    piece = prompts._object({"name": {"type": "string"}, "count": {"type": "integer"}})
+    piece = prompts._object({"name": {"type": "string"}, "number": {"type": "integer"}})
     return ([{"role": "system", "content": _LEFT}, {"role": "user", "content": f"IT BREAKS: {name}"}],
-            prompts._object({"strength": prompts._choice(moves.STRENGTHS),
+            prompts._object({"made_of": prompts._choice(moves.STRENGTHS),
                              "pieces": {"type": "array", "items": piece, "maxItems": moves.PIECES}}), read)
 
 
