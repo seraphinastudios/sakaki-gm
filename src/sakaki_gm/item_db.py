@@ -2,6 +2,7 @@
 import json
 import sqlite3
 import uuid
+from contextlib import nullcontext
 
 ITEM_INSTANCE_TYPE = "item_instance"
 ITEM_INSTANCE_PREFIX = "item-instance:"
@@ -773,6 +774,8 @@ def create_item(
     description: str = "",
     is_container: bool = False,
     properties: dict | None = None,
+    *,
+    commit: bool = True,
 ) -> str:
     name = name.strip()
     if not name:
@@ -792,7 +795,8 @@ def create_item(
             json.dumps(props, ensure_ascii=False),
         ),
     )
-    db.commit()
+    if commit:
+        db.commit()
     return object_id
 
 
@@ -979,7 +983,7 @@ def get_character_inventory_tree(db, character_id: int):
     return build(root_id, frozenset())
 
 
-def set_character_items(db, character_id: int, assignments) -> None:
+def set_character_items(db, character_id: int, assignments, *, commit: bool = True) -> None:
     container_id = get_character_inventory_container(db, character_id)
     normalized = []
     seen = set()
@@ -1008,7 +1012,7 @@ def set_character_items(db, character_id: int, assignments) -> None:
             },
         ))
 
-    with db:
+    with db if commit else nullcontext():
         old_instances = [
             row["to_object_id"]
             for row in db.execute(
@@ -1292,7 +1296,8 @@ def get_character_inventory_container(db, character_id: int) -> str:
     if character is None:
         raise ValueError(f"Unknown character {character_id}.")
 
-    with db:
+    # Reading somebody's items must not commit half of a larger transaction.
+    with nullcontext() if db.in_transaction else db:
         object_id = character["object_id"] or f"character:{character_id}"
         graph_object = db.execute(
             "SELECT 1 FROM objects WHERE object_id=?",

@@ -38,6 +38,14 @@ def log_lines(db, seat_id: int, *, before: int | None = None) -> list[dict]:
     ]
 
 
+def shared_log(table, db, seat_id: int, *, before: int | None = None) -> list[dict]:
+    """The lines with the pictures of their turns."""
+    lines, pictures = log_lines(db, seat_id, before=before), part("pictures")
+    if pictures:
+        pictures.put_in_log(table, db, lines)
+    return lines
+
+
 def _text(value) -> str:
     if isinstance(value, (list, tuple)):
         return ", ".join(_text(entry) for entry in value)
@@ -45,7 +53,7 @@ def _text(value) -> str:
 
 
 def _sheet(person: store.Person) -> dict:
-    data = person.data
+    data = person.open_data
     items = []
     for item in person.items:
         count = item.get("quantity") or 1
@@ -65,11 +73,20 @@ def _sheet(person: store.Person) -> dict:
     }
 
 
-def player_state(table, seat) -> dict:
+def _older_pictures(table, db, oldest: int | None, log: list[dict]) -> dict[int, dict]:
+    """For the lines that a page holds from ``oldest`` on, before the ones in ``log``."""
+    pictures = part("pictures")
+    if not (pictures and log and oldest is not None and oldest < log[0]["id"]):
+        return {}
+    return {line: picture for line, picture in pictures.in_story(table, db).items()
+            if oldest <= line < log[0]["id"]}
+
+
+def player_state(table, seat, oldest: int | None = None) -> dict:
     now = table.now()  # first, so that nothing between it and the campaign is missed
     pictures, combat = part("pictures"), part("combat")
     images = pictures.for_state(table) if pictures else {"scene": None, "people": {}}
-    seats, online = table.seats.all(), table.online
+    seats, online = [s for s in table.seats.all() if not table.is_waiting(s)], table.online
 
     def read(db):
         scene = store.load_scene(db)
@@ -86,14 +103,15 @@ def player_state(table, seat) -> dict:
 
         party = [p for p in scene.people if p.party]
         mine = [p for p in party if p.id in seat.characters]
+        log = shared_log(table, db, seat.id)
         return {
-            "seat": {"id": seat.id, "name": seat.name},
+            "campaign": table.number, "seat": {"id": seat.id, "name": seat.name},
             **now,
             "location": scene.location, "exits": scene.exits,
             "place_text": (scene.place or {}).get("public", ""),
-            "mine": [{**shown(p), **_sheet(p)} for p in mine],
+            "mine": [{**shown(p), **_sheet(p), "companion": p.companion} for p in mine],
             "party": [
-                {**shown(p), "player": next((s.name for s in seats if p.id in s.characters), "")}
+                {**shown(p), "companion": p.companion, "player": next((s.name for s in seats if p.id in s.characters), "")}
                 for p in party if p not in mine
             ],
             "here": [{**shown(p), "text": p.public} for p in scene.visible if not p.party],
@@ -108,7 +126,7 @@ def player_state(table, seat) -> dict:
             "known": scene.known,
             "seats": [{"name": s.name, "online": s.id in online} for s in seats],
             "scene_picture": images["scene"], "fight": fight.get("fight"),
-            "log": log_lines(db, seat.id),
+            "log": log, "older_pictures": _older_pictures(table, db, oldest, log),
         }
 
     return table.read(read)

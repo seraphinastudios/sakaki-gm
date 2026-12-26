@@ -84,7 +84,8 @@ def open_local(request, timeout):
 
 
 def openai_client(
-    api_key, base_url, *, trust_env, organization=False, before_request=None, **options
+    api_key, base_url, *, trust_env, organization=False, before_request=None,
+    on_request=None, **options
 ):
     """An OpenAI-style client that sends only the headers chosen here.
 
@@ -93,7 +94,8 @@ def openai_client(
     OPENAI_PROJECT_ID. They go to whatever server the client uses, so each
     request's headers are written anew, and the last two are sent only with
     ``organization``. ``before_request`` runs before every request, also before
-    the library's own retries, and may raise to stop it.
+    the library's own retries, and may raise to stop it. ``on_request`` gets every
+    HTTP request with those headers, and may add to them.
     """
     from openai import DefaultHttpxClient, OpenAI
 
@@ -137,7 +139,7 @@ def openai_client(
         http_client=DefaultHttpxClient(
             trust_env=trust_env,
             follow_redirects=False,
-            event_hooks={"request": [write_headers]},
+            event_hooks={"request": [write_headers, *([on_request] if on_request else [])]},
         ),
         **options,
     )

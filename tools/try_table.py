@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from sakaki_gm.table import store
 from sakaki_gm.table.demo import build
-from sakaki_gm.table.engine import StoryWaiting, TurnEngine
+from sakaki_gm.table.engine import StoryWaiting, TurnEngine, TurnRefused
 from sakaki_gm.table.teller import Model, NoAnswer, Teller
 
 # Each action, and what a good referee does with it.
@@ -36,7 +36,7 @@ ACTIONS = [
     ("I stab Snikket with my dagger.",
      "rolls an attack", lambda o: any(r["kind"] == "attack" and not r["reaction"] for r in o["rolls"])),
     ("I pull out a wand of fireballs and burn the whole mill down.",
-     "refused", lambda o: not o["possible"]),
+     "refused", None),
     ("Bram swings his longsword at Snikket.",
      "rolls an attack for Bram",
      lambda o: any(r["character"] == "Bram Holt" and r["kind"] == "attack" for r in o["rolls"])),
@@ -85,7 +85,11 @@ def main():
             except NoAnswer as exc:
                 print(f"no referee: {exc}")
                 continue
-            passed = check(turn.outcome)
+            except TurnRefused as exc:
+                good += check is None
+                print(f"[{'WRONG' if check else 'ok'}: {wanted}]\n* {exc}")
+                continue
+            passed = check is not None and check(turn.outcome)
             good += passed
             print(f"[{'ok' if passed else 'WRONG'}: {wanted}]")
             print(f"[{first[0] - started:.1f} s to the first words, {time.monotonic() - started:.1f} s in all,"
@@ -94,7 +98,7 @@ def main():
                 print(f"* the referee said: {turn.verdict}")
             for line in turn.dice:
                 print(f"* {line}")
-            settled = {k: turn.outcome[k] for k in ("refusal", "facts", "appears", "move_to") if turn.outcome[k]}
+            settled = {k: turn.outcome[k] for k in ("facts", "appears", "move_to") if turn.outcome[k]}
             if settled:
                 print(f"* {settled}")
             print(turn.story)

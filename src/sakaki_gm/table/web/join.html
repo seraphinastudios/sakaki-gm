@@ -13,7 +13,15 @@
 <body class="join">
 <main>
   <h1>There is a seat for you</h1>
-  <p>This link lets you play your character in a shared Dungeons &amp; Dragons story, on this device.</p>
+  <p id="linked">This link lets you play a character in a shared Dungeons &amp; Dragons story, on this device.</p>
+  <div id="typing" hidden>
+    <label for="code">The code your Game Master gave you</label>
+    <input id="code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="60">
+  </div>
+  <div id="naming" hidden>
+    <label for="name">What may the others call you?</label>
+    <input id="name" autocomplete="given-name" maxlength="40">
+  </div>
   <button type="button" class="main" id="join">Join</button>
   <p id="problem" role="alert"></p>
   <p id="again" hidden>Joined on this device before? <a href="/">Go to the table</a></p>

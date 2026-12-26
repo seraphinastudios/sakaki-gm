@@ -1,6 +1,8 @@
 # Web table: play in the browser, run by local models (design)
 
-Status: approved. The [turn engine](turn-engine.md), the server and the pictures are built; the pages follow.
+Status: built, and kept as the reason for how things are. [Its parts](table-parts.md) says how they fit together,
+[the turn engine](turn-engine.md) how a turn is played, and
+[new campaigns, joining players and companions](campaigns-joining-companions.md) what came after it.
 
 ## Goal
 
@@ -33,7 +35,7 @@ Today the story is told first and the dice are rolled afterwards. The new order:
 
 1. **Referee** (model, JSON). It gets the scene and the action, and returns:
    - whether the action is possible: an explicit yes or no, with a reason chosen
-     from a fixed list;
+     from a fixed list. If not, code answers the player and there is no turn;
    - the checks it needs: who, what kind, which target and which weapon or skill;
    - at most one reaction by an enemy, such as a counter-attack;
    - facts to reveal, by id, each tied to "always" or to a check and its outcome.
@@ -105,6 +107,10 @@ Each call gets a fixed budget well under the gateway's 16,384 tokens:
 The referee also gets the hit points of the party, how hurt everybody else looks, hidden
 creatures and secrets. Code looks up armor class itself.
 
+A judge reads the action beside the referee, and a checker reads each finished story. Both get public things
+only. When the referee and the judge disagree, the referee thinks it over. See
+[A second pair of eyes](turn-engine.md#a-second-pair-of-eyes).
+
 ### Secrets
 
 Players only ever receive what the server sends to their seat. Four rules keep
@@ -114,7 +120,7 @@ secrets out of the story:
   **after** the roll. A failed search for the trapdoor never mentions it.
 - The referee's own words stay on the GM page, behind its "Show secrets" button.
   Its refusal reason is a choice from a list, and code writes the sentence that
-  the story step gets.
+  the player gets. There is no story then.
 - Players see the die, the bonus and the result. The difficulty number is for
   the GM.
 - Every log line records who may see it. The story step and the recap get only
@@ -124,8 +130,9 @@ The campaign file has neither secret texts nor per-player log lines today. Notes
 quests, places, characters and the world prompt each get a separate public text.
 What is written there today counts as GM-only until someone writes the public
 part, and only that part goes to the story step. A place's name and exits are
-public. The players' own characters are the exception: their text goes to their
-player and to the story step.
+public. A sheet's notes, features and background go to the referee only, also for the
+players' own characters. The public text of such a character is their player's claim: the
+story step gets it marked as one, and the referee does not get it.
 
 ## Models
 
@@ -160,6 +167,16 @@ referees a whole scene well enough. If it doesn't, the table pauses and says why
   machine. Being on the home network is not enough.
 - **Seats:** the GM page makes one single-use invite link per seat. The link opens
   a page with a "Join" button, so a chat app's link preview can't use it up.
+- **Open invite:** one link per campaign for everybody who may join. Each guest makes a
+  character, and the GM lets them in. Until then they see nothing of the story.
+- **Codes:** the link ends in a code of 12 characters, which can also be typed at `/join`.
+  Case and dashes don't matter. Links from before there were codes still work.
+- **Several campaigns:** the one named at the start is number 1; others lie in `campaigns/`
+  beside it. One is played at a time, and the one played last opens at the next start. A
+  device keeps its seat in each campaign, and the Game Master stays logged in. `--seat`
+  counts for number 1 only. When one of its characters was given to somebody else
+  since, the table starts anyway, changes nobody's characters and says so. The same
+  goes for somebody who left the party. A companion somebody plays already stays theirs.
 - **Replacing a link** ends that seat's old session and its open stream at once.
 - Every request is checked against its seat on the server, not in the page. A
   player can act only for their own characters, unless the GM allows more. Code
@@ -208,6 +225,34 @@ Built in `table/pictures.py`, with a panel for the GM page in `web/pictures.js`.
   machine is free or the server does not answer, the table tries again after 1, 2, 5, 10
   and 15 minutes, then gives up. A refused key or request ends it at once. The GM can
   switch this off.
+- **Each turn** gets a picture under its story, on the players' pages and the GM page. The
+  story never waits for it. It is smaller than the others and drawn by the background
+  model, which leaves machines with a loaded chat model alone, so that the storyteller stays
+  where it is. Another machine drew one in about 10 seconds. The faster model is only for
+  what the GM asks for: it can keep a chat model away for minutes. Only the newest turn is drawn; turns that passed meanwhile are
+  skipped. The GM's own requests go first, then the turn, then a new place, which still
+  gets a picture of its own for the top of the page. When no machine is free, the table
+  tries again after 10, 20 and 40 seconds, then gives up, and only the GM's Pictures
+  view says why. The GM can switch it off, ask again for the newest turn, and show, hide or
+  remove any turn's picture by opening it in the story, or among the pictures of earlier
+  turns in the Pictures view when the story no longer reaches back so far. Turns that no storyteller told,
+  such as a skipped one, get none.
+- **Undo and retell:** the picture belongs to one telling of a turn, so it goes away with
+  it for good, also when the drawing ends afterwards or the GM added it by hand. The same
+  happens when an older copy of the campaign file is played. An edited story keeps its
+  picture.
+- **What a turn's picture is made from:** the story without speech, questions and gore, the
+  place's public text, and the looks of the party and of whoever the story names in view.
+  Code picks this; no model is asked.
+  - Names would become lettering in the picture, so everybody is called by what they are: a
+    hero by class, and by race or cloak when two are alike; others by a word such as
+    "innkeeper" or "goblin" from their public text or from what the players read and wrote,
+    else "stranger". It never comes from a sheet or notes the players don't see. A place
+    without a public text is "an inn" or "a lake".
+  - The looks come from a hero's sheet and everybody's public text, so correct them there. A
+    hero without any gets a cloak in a colour of their own, the same in every picture.
+  - "You" becomes the acting hero, who would otherwise be taken for the viewer.
+  - The whole party counts as being there, because nothing records who went elsewhere.
 - **Secrets:** a picture for the players is described with public texts, visible names
   and told stories only. For a player's own character, the sheet's race, class, gender,
   sex, age and appearance are used too, and the whole party sees that picture: keep
@@ -222,7 +267,8 @@ Built in `table/pictures.py`, with a panel for the GM page in `web/pictures.js`.
   checks the finished picture.
 - **Files** lie in the campaign's table folder, named after their content, together with
   a small database that says what each one shows and whether players may see it. It is
-  not in the campaign file, so undo neither loses a picture nor counts one as an edit.
+  not in the campaign file, so undo loses only the pictures of the undone turn and counts
+  none as an edit.
   Only PNG, JPEG and WebP are accepted, and their hidden data is removed.
 - **By hand:** the GM can add pictures from their own device.
 - **The key** lies in `~/.config/dnd-gm/images.key`, or where `SAKAKI_PICTURES_KEY_FILE`

@@ -10,6 +10,7 @@ import hashlib
 import json
 import re
 import sqlite3
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -25,7 +26,12 @@ from sakaki_gm.character_db import _is_design_scaffold
 from sakaki_gm.db import migrate
 from sakaki_gm.gm import _resolve_location_object, world_value
 from sakaki_gm.item_db import (
+    ITEM_INSTANCE_PREFIX,
     _delete_orphan_item_instance,
+    archetype_id_for_instance,
+    create_item,
+    create_item_instance,
+    get_character_inventory_container,
     get_character_inventory_tree,
     get_character_items,
 )
@@ -58,7 +64,7 @@ _TITLES = frozenset(
 )
 
 # Bookkeeping that may change after a turn without anybody losing work.
-_NOT_COMPARED = frozenset({"desk_occupancy", "session_state", "table_recap"})
+_NOT_COMPARED = frozenset({"desk_occupancy", "session_state", "table_recap", "table_plans"})
 
 
 def ensure_tables(db) -> None:
@@ -87,6 +93,16 @@ def ensure_tables(db) -> None:
         name TEXT NOT NULL,
         label TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS table_companions (
+        character_id INTEGER PRIMARY KEY
+            REFERENCES characters(id) ON DELETE CASCADE,
+        old_role TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS table_met (
+        character_id INTEGER PRIMARY KEY
+            REFERENCES characters(id) ON DELETE CASCADE,
+        name TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS table_homes (
         character_id INTEGER PRIMARY KEY
             REFERENCES characters(id) ON DELETE CASCADE,
@@ -104,6 +120,12 @@ def ensure_tables(db) -> None:
         model TEXT NOT NULL DEFAULT '',
         machine TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+    );
+    CREATE TABLE IF NOT EXISTS table_tellings (
+        turn_id INTEGER PRIMARY KEY,
+        log_id INTEGER NOT NULL REFERENCES log(id) ON DELETE CASCADE,
+        key TEXT NOT NULL,
+        place TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS table_state (
         character_id INTEGER PRIMARY KEY
@@ -123,6 +145,13 @@ def ensure_tables(db) -> None:
         text TEXT NOT NULL,
         through_log_id INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS table_plans (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        telling TEXT NOT NULL,
+        turn_id INTEGER NOT NULL,
+        place TEXT NOT NULL,
+        data TEXT NOT NULL
+    );
     """)
 
 
@@ -134,15 +163,18 @@ def set_public_text(db, kind: str, ref, text: str) -> None:
     if kind not in PUBLIC_KINDS:
         raise ValueError(f"Unknown kind: {kind}")
     with db:
-        if text.strip():
-            db.execute(
-                "INSERT OR REPLACE INTO table_public (kind, ref, text) VALUES (?, ?, ?)",
-                (kind, str(ref), text.strip()),
-            )
-        else:
-            db.execute(
-                "DELETE FROM table_public WHERE kind=? AND ref=?", (kind, str(ref))
-            )
+        put_public_text(db, kind, ref, text)
+
+
+def put_public_text(db, kind: str, ref, text: str) -> None:
+    """Part of a larger transaction."""
+    if text.strip():
+        db.execute(
+            "INSERT OR REPLACE INTO table_public (kind, ref, text) VALUES (?, ?, ?)",
+            (kind, str(ref), text.strip()),
+        )
+    else:
+        db.execute("DELETE FROM table_public WHERE kind=? AND ref=?", (kind, str(ref)))
 
 
 def public_text(db, kind: str, ref) -> str:
@@ -206,13 +238,24 @@ def put_home(db, character_id: int, place: str, *, hidden: bool = False) -> None
 
 
 def stay_behind(db, place: str) -> None:
-    """The party moves on; the others stay where they are and can be met again."""
+    """The party moves on; the others stay where they are and can be met again. Only whom
+    the party takes along stays with it."""
+    along = [p.id for p in load_scene(db).people if p.along]
+    others = f"character_id NOT IN ({','.join('?' * len(along))})"
     if place:
         db.execute(
             "INSERT OR REPLACE INTO table_homes (character_id, place, hidden) "
-            "SELECT character_id, ?, NOT visible FROM table_scene", (place,),
+            f"SELECT character_id, ?, NOT visible FROM table_scene WHERE {others}", (place, *along),
         )
-    db.execute("DELETE FROM table_scene")
+    db.execute(f"DELETE FROM table_scene WHERE {others}", along)
+
+
+def go_away(db, character_id: int) -> None:
+    """They are gone, and nobody has them along any more. Part of a transaction."""
+    db.execute("DELETE FROM table_scene WHERE character_id=?", (character_id,))
+    row = db.execute("SELECT data FROM table_state WHERE character_id=?", (character_id,)).fetchone()
+    if row:
+        put_state(db, character_id, {**read_sheet(row["data"]), "along": False})
 
 
 # Words that may be added on arrival: going there still means meeting people there.
@@ -261,10 +304,14 @@ def keep_label(db, character_id: int, label: str) -> None:
 
 
 def release_labels(db) -> None:
-    """When the party moves on, whoever was gone already gives up their number."""
+    """When the party moves on, whoever was gone already gives up their number.
+
+    The players still know the name, so nobody new may take it.
+    """
+    db.execute("INSERT OR REPLACE INTO table_met SELECT character_id, label FROM table_labels")
     db.execute(
         "DELETE FROM table_labels WHERE character_id NOT IN "
-        "(SELECT character_id FROM table_scene)"
+        "(SELECT character_id FROM table_scene UNION SELECT character_id FROM table_companions)"
     )
 
 
@@ -294,6 +341,15 @@ def put_fight(db, fight: dict | None) -> None:
     db.execute("DELETE FROM table_fight")
     if fight:
         db.execute("INSERT INTO table_fight (id, data) VALUES (1, ?)", (json.dumps(fight),))
+
+
+def put_telling(db, turn_id: int, log_id: int, place: str) -> None:
+    """Mark this telling of a turn. After an undo or a retelling the numbers are given
+    out again, but the key never is. Part of a larger transaction."""
+    db.execute(
+        "INSERT INTO table_tellings (turn_id, log_id, key, place) "
+        "VALUES (?, ?, lower(hex(randomblob(16))), ?)", (turn_id, log_id, place),
+    )
 
 
 def no_fight(db) -> None:
@@ -335,8 +391,70 @@ def put_hit_points(db, character_id: int, hp: int, hp_max: int | None) -> None:
     )
 
 
-def use_up(db, character_id: int, item_id: str) -> None:
-    """One fewer of an item somebody carries. Part of a larger transaction."""
+# Marks an item that somebody came by in the story.
+FROM_STORY = "from_story"
+
+
+def hand_over(db, character_id: int, name: str) -> None:
+    """Somebody has a thing of the story from now on. Part of a larger transaction."""
+    # The campaign may know the thing already, for example when it was given away before.
+    known = db.execute("SELECT object_id FROM objects WHERE name=? COLLATE NOCASE AND object_type='item'", (name,)).fetchone()
+    item = known["object_id"] if known else create_item(db, name, "Came to the party in the story.", commit=False)
+    db.execute("INSERT INTO object_links (relation, from_object_id, to_object_id, properties) "
+               "VALUES ('contains', ?, ?, ?)",
+               (get_character_inventory_container(db, character_id),
+                create_item_instance(db, item, overrides={FROM_STORY: True}),
+                json.dumps({"quantity": 1, "attuned": False, "equipment_location": ""})))
+
+
+def pass_on(db, giver: int, item_id: str, receiver: int, amount: int = 1) -> None:
+    """So many of an item go from one person to another. Part of a larger transaction."""
+    row = db.execute("SELECT properties, object_type FROM objects WHERE object_id=?", (item_id,)).fetchone()
+    if row is None or not (amount := use_up(db, giver, item_id, amount, delete=False)):
+        return  # the GM took it away while the turn waited
+    if row["object_type"] != "item" and db.execute(
+            "SELECT 1 FROM object_links WHERE relation='contains' AND to_object_id=?", (item_id,)).fetchone():
+        # The giver keeps some of them, so these become a thing of their own.
+        if of := archetype_id_for_instance(db, item_id):
+            item_id = create_item_instance(db, of, overrides=read_sheet(row["properties"]))
+        else:  # written by hand, so there is no catalog entry to make another one from
+            copy = f"{ITEM_INSTANCE_PREFIX}{uuid.uuid4().hex}"
+            db.execute("INSERT INTO objects (object_id, name, object_type, geography_kind, description, properties) "
+                       "SELECT ?, name, object_type, geography_kind, description, properties FROM objects WHERE object_id=?", (copy, item_id))
+            item_id = copy
+    bag = get_character_inventory_container(db, receiver)
+    if same := _same_stack(db, bag, item_id):
+        db.execute("UPDATE object_links SET properties=? WHERE id=?",
+                   (json.dumps({**same[1], "quantity": max(_whole(same[1].get("quantity", 1)) or 1, 1) + amount}, ensure_ascii=False), same[0]))
+        _delete_orphan_item_instance(db, item_id)
+        return
+    db.execute("INSERT INTO object_links (relation, from_object_id, to_object_id, properties) "
+               "VALUES ('contains', ?, ?, ?)",
+               (bag, item_id, json.dumps({"quantity": amount, "attuned": False, "equipment_location": ""})))
+
+
+def _same_stack(db, bag: str, item_id: str) -> tuple[int, dict] | None:
+    """The link to just such a thing in this bag, with its properties. Nothing that is worn, no bag,
+    and nothing without an entry in the catalog: two of those only look alike."""
+    def kind(object_id: str):
+        row = db.execute("SELECT name, description, properties, object_type FROM objects WHERE object_id=?", (object_id,)).fetchone()
+        full = db.execute("SELECT 1 FROM object_links WHERE relation='contains' AND from_object_id=?", (object_id,)).fetchone()
+        of = object_id if row["object_type"] == "item" else archetype_id_for_instance(db, object_id)
+        single = full or of is None or row["object_type"] == "container"
+        return None if single else (of, row["name"], row["description"], read_sheet(row["properties"]), row["object_type"])
+
+    wanted = kind(item_id)
+    for link in db.execute("SELECT id, to_object_id, properties FROM object_links "
+                           "WHERE relation='contains' AND from_object_id=? ORDER BY id", (bag,)).fetchall():
+        properties = read_sheet(link["properties"])
+        if wanted and not (properties.get("attuned") or properties.get("equipment_location")) and kind(link["to_object_id"]) == wanted:
+            return link["id"], properties
+    return None
+
+
+def use_up(db, character_id: int, item_id: str, amount: int = 1, delete: bool = True) -> int:
+    """So many fewer of an item somebody carries, and how many there were to take. Part of a
+    larger transaction."""
     open_nodes = [get_character_inventory_tree(db, character_id)]
     while open_nodes:
         node = open_nodes.pop()
@@ -349,7 +467,8 @@ def use_up(db, character_id: int, item_id: str) -> None:
             (node["object_id"], item_id),
         ).fetchone()
         properties = read_sheet(link["properties"])
-        left = (_whole(properties.get("quantity", 1)) or 1) - 1
+        had = max(_whole(properties.get("quantity", 1)) or 1, 1)
+        left = had - amount
         if left > 0:
             db.execute(
                 "UPDATE object_links SET properties=? WHERE id=?",
@@ -357,13 +476,15 @@ def use_up(db, character_id: int, item_id: str) -> None:
             )
         else:
             db.execute("DELETE FROM object_links WHERE id=?", (link["id"],))
-            _delete_orphan_item_instance(db, item_id)
-        return
+            if delete:
+                _delete_orphan_item_instance(db, item_id)
+        return min(amount, had)
+    return 0
 
 
 def set_absent(db, character_id: int) -> None:
     with db:
-        db.execute("DELETE FROM table_scene WHERE character_id=?", (character_id,))
+        go_away(db, character_id)
 
 
 # --- the scene ---------------------------------------------------------------
@@ -381,7 +502,13 @@ class Person:
     here: bool
     visible: bool
     player: bool = False
+    # Travels with the party, but is a person of the story. A player may play them, too.
+    companion: bool = False
+    # Their secret role before they joined the party.
+    was: str = ""
     hostile: bool = False
+    # Blows have fallen between them and the party.
+    fought: bool = False
     # The name on the sheet, and whether the players know this person by ``name``.
     sheet_name: str = ""
     seen: bool = False
@@ -398,8 +525,15 @@ class Person:
 
     @property
     def dead(self) -> bool:
-        """Only the party gets death saves; everybody else dies at 0."""
-        return self.down and (not self.party or bool(self.state.get("dead")))
+        """At 0 hit points everybody lies unconscious. Only the party has to fear for its
+        life then; the others die by a blow that means it."""
+        return self.down and bool(self.state.get("dead"))
+
+    @property
+    def along(self) -> bool:
+        """Carried or led by the party, which has them in its power: they go where it goes."""
+        return bool(self.state.get("along")) and self.visible and not self.party and (
+            self.down or bool(self.state.get("surrendered")))
 
     @property
     def hp(self) -> int | None:
@@ -412,6 +546,23 @@ class Person:
     @property
     def down(self) -> bool:
         return self.hp is not None and self.hp <= 0
+
+    @property
+    def open_data(self) -> dict:
+        """The sheet as its player may see it.
+
+        The GM wrote a companion's about somebody of the story. So it shows numbers, the
+        spells they know, and of race and class only what the public text says already.
+        """
+        if not self.companion:
+            return self.data
+        shown = {
+            key: value for key, value in self.data.items()
+            if type(value) in (int, float) or isinstance(value, str) and (
+                value.strip().isdigit() or key in ("class", "char_class", "race")
+                and re.search(rf"(?<!\w){re.escape(value.strip())}(?!\w)", self.public, re.IGNORECASE))
+        }
+        return {**shown, "spells": ", ".join(self.spells)}
 
     @property
     def weapons(self) -> dict[str, dict]:
@@ -439,10 +590,16 @@ class Scene:
     world_public: str
     recap: str
     lines: list[dict]
+    # Where the party has been so far.
+    been: list[str]
+    # The names of all places that the campaign records.
+    places: list[str]
     # The last stories told at this place, with the one about coming here.
     told_here: list[str]
     # Every spell there is a name for, with its level.
     spell_names: dict[str, int] = field(default_factory=dict)
+    # Who missed which fact here since the party came or rested, see ``_searched``.
+    searched: set[tuple[int, str]] = field(default_factory=set)
     # Round, the ids in order, and the id of whose turn it is.
     fight: dict | None = None
 
@@ -545,10 +702,51 @@ def _told_here(db) -> list[str]:
     return stories
 
 
+def _searched(db, location: str) -> set[tuple[int, str]]:
+    found = set()
+    for row in db.execute(
+        "SELECT outcome FROM table_turns WHERE status='done' ORDER BY id DESC LIMIT 40"
+    ):
+        outcome = json.loads(row["outcome"])
+        if outcome["move_to"] or any(roll["kind"] == "rest" for roll in outcome.get("rolls", ())):
+            break
+        found |= {
+            (roll["search"]["by"], fact) for roll in outcome.get("rolls", ())
+            if roll.get("search") and not roll["success"] and roll["search"]["at"] == location
+            for fact in roll["search"]["facts"]
+        }
+    return found
+
+
+# Told of somebody who is alive, although they lie there.
+_SPARED = re.compile(
+    r"\b(?:unconscious|captives?|prisoners?|still (?:alive|breath\w+)|t(?:ie|ies|ied|ying)|bound|carr(?:y|ies|ied)|"
+    r"drag\w*|shoulder)\b", re.IGNORECASE)
+
+
+def _killed_before(db) -> set[int]:
+    """Whom the party struck down before an update: at 0 hit points everybody else was dead
+    then. Only whom the table took prisoner afterwards still lives. Newer turns say so
+    themselves, and always hold "along"."""
+    found = set()
+    for row in db.execute(
+        "SELECT outcome, story FROM table_turns WHERE status='done' AND outcome LIKE '%\"falls\"%' "
+        "AND json_type(outcome, '$.along') IS NULL"
+    ).fetchall():
+        after = db.execute("SELECT MIN(id) FROM log WHERE message=?", (row["story"],)).fetchone()[0]
+        lines = db.execute("SELECT message FROM log WHERE visibility='table' AND speaker != 'Dice' "
+                           "AND id >= ?", (after or 0,)).fetchall()
+        if not any(_SPARED.search(line[0]) for line in lines):
+            found |= {r.get("damage_to") for r in json.loads(row["outcome"])["rolls"] if r.get("end") == "falls"}
+    return found - {None}
+
+
 def public_lines(db, *, after: int = 0, limit: int | None = None) -> list[dict]:
     """Story lines everybody at the table may read, oldest first.
 
-    Whispers are stored as GM lines, so they never appear here.
+    Whispers are stored as GM lines, so they never appear here. A story comes with
+    ``actor``, who acted in it, and ``truth``, what the dice made of it. What did not count
+    in an action is left out.
     """
     rows = db.execute(
         "SELECT id, speaker, message FROM log "
@@ -556,7 +754,64 @@ def public_lines(db, *, after: int = 0, limit: int | None = None) -> list[dict]:
         "ORDER BY id DESC LIMIT ?",
         (after, -1 if limit is None else limit),
     ).fetchall()
-    return [dict(row) for row in reversed(rows)]
+    first = db.execute(
+        "SELECT MIN(id) FROM log WHERE visibility='table' AND speaker NOT IN ('System', 'Dice', 'GM')"
+    ).fetchone()[0]
+    turns = {
+        row["story"]: row for row in db.execute(
+            "SELECT story, outcome, action, name FROM table_turns LEFT JOIN characters "
+            "ON characters.id = actor_id WHERE status='done' AND story IN "
+            "(SELECT message FROM log WHERE speaker='GM' AND id > ? ORDER BY id DESC LIMIT ?) "
+            "ORDER BY table_turns.id", (after, -1 if limit is None else limit))
+    }
+    lines = []
+    for line in map(dict, reversed(rows)):
+        turn = turns.get(line["message"]) if line["speaker"] == "GM" else None
+        if turn:
+            outcome = json.loads(turn["outcome"])
+            # Nobody in particular acts when somebody new arrives.
+            line |= {"actor": "" if outcome.get("arrivals") else turn["name"] or "",
+                     "truth": _truth(outcome)}
+            does = outcome.get("does")
+            if does is not None and lines and lines[-1]["message"] == turn["action"]:
+                lines[-1]["message"] = does or "(acts)"
+        elif line["speaker"] == "GM" and (first is None or line["id"] < first):
+            line["actor"] = "the whole party"  # the opening
+        lines.append(line)
+    return lines
+
+
+_ENDS = {
+    "falls": "{} fell unconscious", "dies": "{} died", "wakes": "{} came to again",
+    "surrenders": "{} surrendered", "": "{} was hurt but stayed up",
+}
+_CHANGES = {
+    "joins": "{} joined the party", "leaves": "{} left the party",
+    "declines": "{} did not join the party", "stays": "{} did not leave the party",
+}
+
+
+def _truth(outcome: dict) -> str:
+    """In a few words what a story must not contradict: who fell, who did not, who moved."""
+    if outcome.get("refusal"):  # from when a refused action was still told
+        return "What was tried did not happen."
+    ends = {}
+    for roll in outcome["rolls"]:
+        if roll.get("damage") or roll.get("end") in ("dies", "wakes", "surrenders"):
+            if roll.get("end", "") in _ENDS:
+                ends[roll["target"]] = _ENDS[roll.get("end", "")]
+                if roll.get("end") == "falls" and "along" not in outcome:
+                    ends[roll["target"]] = "{} fell"  # from when that could mean dead
+    found = [words.format(name) for name, words in ends.items()]
+    if item := outcome.get("item"):
+        many = f" ({item['amount']})" if item.get("amount", 1) > 1 else ""
+        found.append(f"{item['to']} has {item['name']}{many}" if item.get("to") else
+                     f"{item['who']} {'has' if item['change'] == 'gets' else 'gave away'} {item['name']}")
+    if change := outcome.get("party_change"):
+        found.append(_CHANGES[change["change"]].format(change["person"]))
+    if outcome["move_to"]:
+        found.append(f"the party went to: {outcome['move_to']}")
+    return "; ".join(found)
 
 
 def _tell_apart(db, people: list[Person]) -> None:
@@ -578,10 +833,19 @@ def _tell_apart(db, people: list[Person]) -> None:
         person.name = labels.get(person.id) or free_name(person.sheet_name, taken)
 
 
+# Things that can share a word with a place's name without being the place.
+NOT_PLACES = ("character", "container", "item", "item_instance")
+
+
+def find_place(db, text: str) -> dict | None:
+    """The recorded place that a location means, never somebody named like it."""
+    return _resolve_location_object(db, text, NOT_PLACES)
+
+
 def _is_place(target: dict, relation: str) -> bool:
     """A place also contains people, bags and lost daggers. Those are no exits."""
     kind = (target["object_type"] or "").casefold()
-    if kind in ("character", "item", "item_instance", "container"):
+    if kind in NOT_PLACES:
         return False
     # A route leads somewhere by its nature; what a place contains must say so.
     geography = (target["geography_kind"] or "").casefold()
@@ -598,7 +862,7 @@ def load_scene(db, played=None) -> Scene:
     """
     location = world_value(db, "location", "")
     location = location.strip() if isinstance(location, str) else ""
-    place = _resolve_location_object(db, location)
+    place = find_place(db, location)
     exits = []
     if place is not None:
         exits = sorted({
@@ -616,8 +880,10 @@ def load_scene(db, played=None) -> Scene:
         for row in db.execute("SELECT * FROM table_state")
     }
     spell_names = catalog(db)
+    were = dict(db.execute("SELECT character_id, old_role FROM table_companions").fetchall())
     homes = {row["character_id"]: row for row in db.execute("SELECT * FROM table_homes")}
     people = []
+    killed = _killed_before(db)
     for row in db.execute(
         "SELECT id, name, data, campaign_role, object_id FROM characters ORDER BY id"
     ).fetchall():
@@ -628,6 +894,8 @@ def load_scene(db, played=None) -> Scene:
         party = role <= _PARTY_WORDS and bool(
             role & (PLAYERISH_ROLE_TOKENS | ALLYISH_ROLE_TOKENS)
         )
+        if not party and row["id"] in killed:
+            states[row["id"]] = {"dead": True, **states.get(row["id"], {})}
         places = character_recorded_places(db, row["object_id"])
         on_scene = present.get(row["id"])
         home = homes.get(row["id"])
@@ -641,10 +909,14 @@ def load_scene(db, played=None) -> Scene:
             here=party or on_scene is not None,
             visible=party or bool(on_scene and on_scene["visible"]),
             player=party and bool(role & PLAYERISH_ROLE_TOKENS),
+            companion=party and not role & PLAYERISH_ROLE_TOKENS,
+            was=were.get(row["id"], ""),
             hostile=not party and not states.get(row["id"], {}).get("surrendered") and (
                 role_has_any(row["campaign_role"], HOSTILE_ROLE_TOKENS)
+                and not states.get(row["id"], {}).get("calm")
                 or bool(on_scene and on_scene["attacked"])
             ),
+            fought=bool(on_scene and on_scene["attacked"]),
             public=public_text(db, "character", row["id"]),
             items=get_character_items(db, row["id"]),
             skills=[dict(skill) for skill in get_character_skills(db, row["id"])],
@@ -690,8 +962,15 @@ def load_scene(db, played=None) -> Scene:
         world_public=public_text(db, "world", "prompt"),
         recap=recap["text"] if recap else "",
         lines=public_lines(db, limit=STORY_LINES),
+        been=[row[0] for row in db.execute(
+            "SELECT DISTINCT place FROM (SELECT json_extract(outcome, '$.at') AS place, status FROM table_turns "
+            "UNION ALL SELECT json_extract(outcome, '$.move_to'), status FROM table_turns) "
+            "WHERE status='done' AND place != ''")],
+        places=[row["name"] for row in db.execute("SELECT name, object_type, geography_kind FROM objects")
+                if _is_place(row, "contains")],
         told_here=_told_here(db),
         spell_names=spell_names,
+        searched=_searched(db, location),
         fight=fight,
     )
 
@@ -789,6 +1068,11 @@ class Snapshots:
         for old in self.turn_ids()[:-SNAPSHOTS_KEPT]:
             self.drop(old)
 
+    def begin(self, turn_id: int) -> None:
+        """What the turn changed before its story is not somebody's edit."""
+        self._path(turn_id).with_suffix(".json").write_text(
+            json.dumps({"before": self.fingerprint()}), encoding="utf-8")
+
     def turn_ids(self) -> list[int]:
         return sorted(
             int(path.stem.removeprefix("turn-"))
@@ -803,11 +1087,13 @@ class Snapshots:
         """Tables somebody else changed between the copy and the saving of the turn."""
         if not self.exists(turn_id):
             return []  # nothing to undo to either
-        copy = sqlite3.connect(self._path(turn_id).as_uri() + "?mode=ro", uri=True)
-        try:
-            before = _fingerprint(copy)
-        finally:
-            copy.close()
+        before = (self._marks(turn_id) or {}).get("before")
+        if before is None:
+            copy = sqlite3.connect(self._path(turn_id).as_uri() + "?mode=ro", uri=True)
+            try:
+                before = _fingerprint(copy)
+            finally:
+                copy.close()
         return sorted(_different(before, _fingerprint(self.db)) - {"table_turns"})
 
     def fingerprint(self) -> dict[str, str]:
@@ -821,15 +1107,20 @@ class Snapshots:
 
     def changed_since(self, turn_id: int) -> list[str] | None:
         """Tables edited since the copy, not by the turn; None when that is unknown."""
-        try:
-            marks = json.loads(
-                self._path(turn_id).with_suffix(".json").read_text(encoding="utf-8")
-            )
-        except (OSError, ValueError):
+        marks = self._marks(turn_id)
+        if marks is None or "after" not in marks:
             return None
         return sorted(
             set(marks["edited"]) | _different(marks["after"], _fingerprint(self.db))
         )
+
+    def _marks(self, turn_id: int) -> dict | None:
+        try:
+            return json.loads(
+                self._path(turn_id).with_suffix(".json").read_text(encoding="utf-8")
+            )
+        except (OSError, ValueError):
+            return None
 
     def exists(self, turn_id: int) -> bool:
         return self._path(turn_id).is_file()

@@ -1,5 +1,6 @@
 """Campaign skill definitions and character skill proficiency persistence."""
 import json
+from contextlib import nullcontext
 
 
 # (name, ability, description) — short play-facing notes for the Skills desk / checks.
@@ -191,7 +192,7 @@ def get_character_skills(db, character_id: int):
     ).fetchall()
 
 
-def set_character_skills(db, character_id: int, assignments) -> None:
+def set_character_skills(db, character_id: int, assignments, *, commit: bool = True) -> None:
     normalized = []
     for skill_id, proficient, expertise in assignments:
         expertise = bool(expertise)
@@ -201,7 +202,7 @@ def set_character_skills(db, character_id: int, assignments) -> None:
         normalized.append(
             (character_id, skill_id, int(proficient), int(expertise))
         )
-    with db:
+    with db if commit else nullcontext():
         db.execute("DELETE FROM character_skills WHERE character_id=?", (character_id,))
         db.executemany(
             """

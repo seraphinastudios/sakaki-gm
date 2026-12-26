@@ -3,8 +3,12 @@
 A picture is drawn by the image route of the home gateway or added by hand. Its
 file is named after its content and lies in ``table.data_dir``. Which picture
 belongs to what, and whether players may see it, is kept in a small database
-beside the files and not in the campaign: undoing a turn then neither loses a
-picture nor reports one as an edit.
+beside the files and not in the campaign: undoing a turn then neither loses the
+picture of a place, a person or a handout nor reports one as an edit.
+
+The picture of a turn belongs to one telling of it, by a key in the campaign. Undoing
+or retelling the turn takes the key away, and then the picture is deleted for good,
+also one that was added by hand.
 
 A picture for the players is described with public text only. One that needed
 more, or that the Game Master described in words of their own, waits for approval.
@@ -29,6 +33,7 @@ import urllib.request
 import weakref
 import zlib
 from collections import deque
+from collections.abc import Callable
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -50,9 +55,10 @@ ANSWER_SECONDS = 300
 # The key allows ten requests a minute.
 SECONDS_BETWEEN = 7
 LOOK_AGAIN_SECONDS = 5
-# The background model is refused while any chat model is loaded, which is normal
-# right after a turn. So ask again a few times, ever more slowly.
+# The background model leaves alone every machine whose chat model is loaded, and is
+# refused when no other one is free. So ask again a few times, ever more slowly.
 AUTO_WAITS = (60, 120, 300, 600, 900)
+TURN_WAITS = (10, 20, 40)
 
 MAX_WAITING = 5
 MAX_BYTES = 6_000_000
@@ -61,19 +67,22 @@ SMALLEST_SIDE, LARGEST_SIDE = 16, 4096
 MAX_PROMPT = 4000
 MAX_STYLE = 500
 MAX_WORDS = 800
+MAX_OTHERS = 4  # beside the party, in the picture of a turn
 
-SHAPES = {"wide": "1344x768", "tall": "832x1088", "square": "1024x1024"}
-DEFAULT_SHAPE = {"place": "wide", "character": "tall", "note": "square"}
+SHAPES = {"wide": "1344x768", "tall": "832x1088", "square": "1024x1024",
+          "scene": "1024x576"}
+DEFAULT_SHAPE = {"place": "wide", "character": "tall", "note": "square", "turn": "scene"}
 DEFAULT_STYLE = (
     "Painterly fantasy illustration, visible brush strokes, warm muted colours, "
     "soft natural light, calm composition."
 )
-DEFAULTS = {"style": DEFAULT_STYLE, "auto": True, "show_at_once": True}
+DEFAULTS = {"style": DEFAULT_STYLE, "auto": True, "turns": True, "show_at_once": True}
 
 PEOPLE_RULE = (
     "Everything and everyone is invented; nobody resembles a real person. "
     "Everyone is fully clothed. Suitable for all ages."
 )
+CALM_RULE = "Everybody looks clean and unhurt. "
 NO_WRITING_RULE = " No writing, captions, logos or watermarks."
 
 _SEXUAL = re.compile(
@@ -82,6 +91,16 @@ _SEXUAL = re.compile(
     r"|hentai|brothels?|seduc\w*|rape[ds]?|intercourse|masturbat\w*)\b",
     re.IGNORECASE,
 )
+_GORE = re.compile(
+    r"\b(blood(?![ -]red\b)\w*|bleed\w*|gor(e|y)|wound(s|ed)?|injur\w*|corpses?|guts|entrails"
+    r"|severed|gash\w*|behead\w*|decapitat\w*|dismember\w*|mutilat\w*|disembowel\w*|impal\w*"
+    r"|dead|died|dies|dying|lifeless|slain|slay\w*|kill\w*|stab(s|bed|bing)?|cut(s|ting)? (open|off)"
+    r"|(slit|cut)(s|ting)? \w+ throats?)\b",
+    re.IGNORECASE,
+)
+# With what follows it, such as "she says." Without a closing mark it goes on to the end
+# of the paragraph.
+_SPEECH = re.compile(r"[“\"][^“”\"]*([”\"](\s+[a-z][^.!?“”\"]*[.!?]?)?|$)")
 # What a player's own sheet may add. Notes stay out: the whole party sees the picture.
 _LOOKS = ("race", "class", "char_class", "gender", "sex", "age", "appearance")
 
@@ -97,6 +116,31 @@ _CREATURES = frozenset(
     "shadow skeleton snake specter spider sprite stirge tiefling toad treant troll "
     "unicorn vampire wasp werewolf wight wolf worg wraith wyvern zombie".split()
 )
+
+
+# What else can be said of somebody in one word, when the players know it.
+_KINDS = _CREATURES | frozenset(
+    "creature beast monster spirit statue acolyte alchemist apprentice archer baker bandit bard "
+    "beggar blacksmith boy butcher captain carpenter child clerk cook druid farmer ferryman "
+    "fighter fisherman fishwife girl guard healer herbalist hermit hunter innkeeper jailer judge "
+    "knight lady lord man mayor merchant messenger midwife miller miner minstrel monk noble nun "
+    "nurse paladin peddler pilgrim pirate priest priestess prisoner ranger rogue sailor scholar "
+    "scout servant shepherd smith smuggler soldier sorcerer stablehand tailor thief trader "
+    "traveller warlock widow witch wizard woman woodcutter".split()
+)
+_KIND = rf"(?:{'|'.join(sorted(_KINDS, key=len, reverse=True))})"
+# So that heroes nobody has described look the same in every picture.
+_SMALL_FOLK = re.compile(r"\b(?:halfling|gnome)\b")
+_CLOAKS = ("green", "red", "blue", "grey", "yellow", "brown")
+# Where most of a story happens inside. Without a word about it, the house is drawn.
+_INDOORS = re.compile(r"^(?=.*\b(cave|cellar|chapel|crypt|hall|house|inn|kitchen|library|mill|room"
+                      r"|shop|tavern|temple|tomb)$)")
+_NUMBERS = ("", "One", "Two", "Three", "Four", "Five", "Six")
+_YOU = {
+    "you": "{}", "you're": "{} is", "you are": "{} is", "you've": "{} has", "you have": "{} has",
+    "you'll": "{} will", "you'd": "{} would", "you were": "{} was", "yourself": "themself",
+    "your": "{}'s", "yours": "{}'s",
+}
 
 
 class Busy(Exception):
@@ -362,6 +406,25 @@ class Shelf:
             if not self._rows("SELECT 1 FROM links WHERE hash=?", row["hash"]):
                 self._path(row).unlink(missing_ok=True)
 
+    def forget_turns(self, told) -> None:
+        """Remove the pictures of every turn that is not in ``told``."""
+        with self._lock:
+            gone = {row["object"] for row in self._rows(
+                "SELECT object FROM links UNION SELECT object FROM had_one")
+                if row["object"].startswith("turn:")} - set(told)
+            for key in gone:
+                for row in self._rows("SELECT id FROM links WHERE object=?", key):
+                    self.remove(row["id"])
+                with self._db:
+                    self._db.execute("DELETE FROM had_one WHERE object=?", (key,))
+
+    def of_turns(self, *, everything: bool) -> dict[str, dict]:
+        """One picture for each turn: the shown one, or else the newest."""
+        rows = self._rows(
+            "SELECT * FROM links WHERE object LIKE 'turn:%' AND NOT secret AND (shown OR ?) "
+            "ORDER BY shown, id", everything)
+        return {row["object"]: row for row in rows}
+
     def _rows(self, query: str, *values) -> list[dict]:
         with self._lock:
             return [dict(row) for row in self._db.execute(query, values)]
@@ -410,7 +473,8 @@ class Shelf:
 
 @dataclass
 class Thing:
-    """``object`` is ``character:3``, ``place:the old mill`` or ``note:5``.
+    """``object`` is ``character:3``, ``place:the old mill``, ``note:5`` or ``turn:`` with
+    the key of its telling.
 
     ``name`` is what the campaign calls it now. A picture shown under another name
     waits for the GM: after an undo the number may belong to somebody else.
@@ -427,13 +491,44 @@ def _place(name) -> str:
     return "place:" + " ".join(str(name).split()).casefold()
 
 
+def _lasting(key: str) -> bool:
+    """A number may go to somebody else. A place is its name, and a turn's key is its own."""
+    return key.startswith(("place:", "turn:"))
+
+
 def _same(thing: Thing) -> tuple[str, str]:
-    """A number may go to somebody else; a place is its name."""
-    return thing.object, "" if thing.object.startswith("place:") else thing.name
+    return thing.object, "" if _lasting(thing.object) else thing.name
 
 
 def _renamed(thing: Thing, row: dict) -> bool:
-    return not thing.object.startswith("place:") and thing.name != row["name"]
+    return not _lasting(thing.object) and thing.name != row["name"]
+
+
+def _tellings(db) -> dict[str, int]:
+    """The turns that are part of the story, with the line that tells each."""
+    return {f"turn:{row['key']}": row["log_id"]
+            for row in db.execute("SELECT key, log_id FROM table_tellings")}
+
+
+def _newest_telling(db):
+    """Only what a storyteller told: "Tess waits." is no scene."""
+    return db.execute(
+        "SELECT key, place, story, actor_id FROM table_tellings "
+        "JOIN table_turns ON table_turns.id = turn_id WHERE model != '' "
+        "ORDER BY turn_id DESC LIMIT 1"
+    ).fetchone()
+
+
+def _newest_turn(db) -> Thing | None:
+    row = _newest_telling(db)
+    # Not visible beside the story: its picture belongs inside it.
+    return row and Thing(f"turn:{row['key']}", row["place"], "The last turn", True, False)
+
+
+def _current_place(db) -> Thing | None:
+    name = world_value(db, "location", "")
+    name = name.strip() if isinstance(name, str) else ""
+    return Thing(_place(name), name, name, True, True) if name else None
 
 
 def _things(db) -> dict[str, Thing]:
@@ -445,6 +540,8 @@ def _things(db) -> dict[str, Thing]:
             things.setdefault(
                 _place(name), Thing(_place(name), name, name, True, number == 0)
             )
+    if turn := _newest_turn(db):
+        things[turn.object] = turn
     for person in scene.people:
         key = f"character:{person.id}"
         things[key] = Thing(key, person.sheet_name, person.name, person.seen, person.visible)
@@ -500,6 +597,218 @@ def _without_name(text: str, person: store.Person) -> str:
     return text
 
 
+def _own(person: store.Person) -> bool:
+    """A player's own character. A companion's sheet is the GM's, whoever plays them."""
+    return person.player and not person.companion
+
+
+def _sheet_looks(person: store.Person, clean: Callable, limit: int) -> str:
+    """Each field is cleaned alone, so that a word in one does not cost the others."""
+    fields = (clean(person.data[k], limit) for k in _LOOKS if person.data.get(k))
+    return ", ".join(filter(None, fields))
+
+
+def _calm(text, limit: int) -> str:
+    """What can be seen in a text: no speech, no questions and no gore."""
+    text = " ".join(_SPEECH.sub(" ", part) for part in str(text or "").splitlines())
+    text = " ".join(text.split())
+    return _tasteful(" ".join(
+        s for s in re.split(r"(?<=[.!?])\s+", text)
+        if not s.endswith("?") and not _GORE.search(s)), limit)
+
+
+def _a(noun: str) -> str:
+    return f"{'an' if noun[:1] in 'aeiou' else 'a'} {noun}"
+
+
+def _lower(text: str) -> str:
+    return text[:1].lower() + text[1:].rstrip(".")
+
+
+def _listed(parts: list[str]) -> str:
+    return " and ".join(filter(None, [", ".join(parts[:-1]), *parts[-1:]]))
+
+
+def _plain_place(name: str) -> str:
+    """"The Wick and Barrel inn" is an "inn": the name would become a shop sign."""
+    words = name.split()
+    plain = [w for w in words if w.islower() and w not in ("a", "an", "and", "of", "the")]
+    # "Lake Vell", but "Thornwatch Keep".
+    sort = [w.casefold() for w in words if re.fullmatch(
+        "castle|fort|house|isle|lake|mount|port|river|temple|tower", w, re.IGNORECASE)]
+    return " ".join(plain or sort[:1] or [w.casefold() for w in words[1:]][-1:]) or "place"
+
+
+def _names(person: store.Person) -> list[str]:
+    """What a story may call somebody."""
+    first = person.sheet_name.split()[:1]
+    if _creature(person) or first and (len(first[0]) < 3 or first[0].casefold() in store._TITLES):
+        first = []
+    return [name for name in (person.name, person.sheet_name, *first) if name.strip()]
+
+
+def _named(person: store.Person, story: str) -> bool:
+    return any(re.search(rf"\b{re.escape(name)}\b", story, re.IGNORECASE if _creature(person) else 0)
+               for name in _names(person))
+
+
+def _kind(person: store.Person, told: list[str], strangers: list[store.Person]) -> str:
+    """What the players know somebody to be, never what the GM's notes or the sheet say.
+
+    ``told`` is what they read and wrote, the newest last. A story often says "the goblin" of
+    somebody it also names, which is clear when it names none of the other ``strangers``.
+    """
+    if _creature(person):
+        return person.sheet_name.casefold()
+    # "Keeper of the goblin king" is neither a goblin nor a king.
+    known = re.split(r"[,.;:!?]|\b(?:of|for|to|from|with|who|that|by)\b", person.public)[0]
+    if found := re.search(rf"\b{_KIND}\b(?!['’]s)", known, re.IGNORECASE):
+        return found[0].casefold()
+    if re.match(r"(keeps|runs|owns)\b.*\b(inn|tavern)\b", person.public, re.IGNORECASE):
+        return "innkeeper"
+    names = "|".join(map(re.escape, _names(person)))
+    said = re.compile(rf"\b(?:{names}),? (?:is )?(?:the|an?) (?:\w+ )?({_KIND})\b"
+                      rf"|\b({_KIND}),? (?:named |called )?(?:{names})\b")
+    for text in reversed(told):
+        if found := said.search(text):
+            return (found[1] or found[2]).casefold()
+        if [p for p in strangers if _named(p, text)] == [person]:
+            kinds = set(re.findall(rf"\bthe (?:\w+ )?({_KIND})\b", text.casefold()))
+            if len(kinds := kinds & (_CREATURES | {"creature"})) == 1:
+                return kinds.pop()
+    return "companion" if person.companion else "stranger"
+
+
+def _hero(person: store.Person, *fields: str) -> str:
+    """Race and class in plain words."""
+    words = " ".join(_tasteful(
+        person.data.get(field) or person.data.get(f"char_{field}"), 40) for field in fields)
+    return " ".join(re.findall(r"[^\W\d_][\w'-]*", words)).casefold() or "adventurer"
+
+
+def _call_heroes(heroes: list[store.Person], cloaks: dict[int, str]) -> dict[int, str]:
+    """By class, or by race and class, or by the cloak too: what tells them apart."""
+    called = {}
+    for fields in (("class",), ("race", "class")):
+        words = {p.id: _hero(p, *fields) for p in heroes}
+        for number, word in words.items():
+            if list(words.values()).count(word) == 1:
+                called.setdefault(number, word)
+    return {p.id: f"{_hero(p, 'race', 'class')} in the {cloaks[p.id]} cloak" for p in heroes} | called
+
+
+def _hero_looks(person: store.Person, called: str, cloak: str) -> str:
+    """"an elf rogue in leather armor with a shortsword, red hair"."""
+    looks = [_calm(person.data.get(key), 150) for key in _LOOKS if key not in ("race", "class", "char_class")]
+    looks = [f"{text} years old" if text.isdigit() else text for text in looks if text]
+    looks.append(_calm(re.sub(r"^Once an? [^.]*\.", "", person.public), 200))  # their trade before
+    looks = [_lower(text) for text in looks if text]
+    text = _a(_hero(person, "race", "class"))
+    armor = next((i["name"] for i in person.items if re.search(r"\b(armor|mail)\b", i["name"], re.I)), "")
+    wears = [armor.casefold()] if armor else []
+    if "cloak" in called or not looks:
+        wears.append(f"a {cloak} cloak")
+    if wears:
+        text += " in " + _listed(wears)
+    if weapon := next(iter(person.weapons), ""):
+        text += " with " + _a(weapon.casefold())
+    return _grown_up(", ".join([text, *looks]))
+
+
+def _grown_up(looks: str) -> str:
+    """Halflings and gnomes, or they are drawn as children."""
+    if not (found := _SMALL_FOLK.search(looks)):
+        return looks
+    return f"{looks[:found.start()]}grown-up {looks[found.start():]}, with an adult face and half as tall as the others"
+
+
+def _without_you(story: str, actor: str) -> str:
+    """Tell a story for the acting hero as one about them. Else the viewer is the hero."""
+    def sentence(text: str) -> str:
+        mentioned = False
+
+        def third(found) -> str:
+            nonlocal mentioned
+            word = " ".join(found[0].casefold().replace("’", "'").split())
+            again, mentioned = mentioned, True
+            return "their" if again and word == "your" else _YOU[word].format(f"the {actor}")
+
+        return re.sub(r"\b(you(?:['’](?:re|ve|ll|d)|\s+(?:are|have|were)|rself|rs?)?)\b", third, text,
+                      flags=re.IGNORECASE)
+
+    return " ".join(map(sentence, re.split(r"(?<=[.!?])\s+", story)))
+
+
+def _describe_turn(db, thing: Thing, scene: store.Scene) -> list[str]:
+    """One moment, from the story and from what everybody knows of the people in it."""
+    turn = _newest_telling(db)
+    if turn is None or thing.object != f"turn:{turn['key']}":
+        raise CannotDraw("The story has gone on since then.")
+    told = [line["message"] for line in scene.lines] + [
+        f"{row['action']}\n{row['story']}" for row in db.execute(
+            "SELECT COALESCE(json_extract(outcome, '$.does'), action) AS action, story "
+            "FROM (SELECT * FROM table_turns WHERE status='done' "
+            "ORDER BY id DESC LIMIT 40) ORDER BY id")]
+    party = [person for person in scene.people if person.party]
+    others = [p for p in scene.visible if not p.party and _named(p, turn["story"])][:MAX_OTHERS]
+    cloaks = {person.id: _CLOAKS[at % len(_CLOAKS)] for at, person in enumerate(party)}
+    called = _call_heroes([person for person in party if _own(person)], cloaks)
+    known = [person for person in scene.people if person.seen and person.id not in called]
+    called |= {p.id: _kind(p, told, known) for p in known}
+    names = {}
+    for person in scene.people:
+        for name in _names(person) if person.seen else ():
+            names.setdefault(name, f"the {called[person.id]}")
+    here, plain = turn["place"], _plain_place(turn["place"])
+    proper = re.sub(r"^[Tt]he |( [a-z]+)+$", "", here)  # "Wick and Barrel"
+    names |= {name: f"the {plain}" for name in (here, re.sub(r"^[Tt]he ", "", here), proper)
+              if re.search("[A-Z]", name)}
+    pattern = "|".join(map(re.escape, sorted(names, key=len, reverse=True))) or "(?!)"
+
+    def anonymous(text: str) -> str:
+        text = re.sub(rf"\b(?:[Tt]he )?({pattern})\b", lambda found: names[found[1]], text)
+        text = re.sub(rf"\b({_KIND}),? the \1\b,?", r"\1", text)  # "a goblin, Snikket,"
+        text = _SEXUAL.sub("", text)  # in a name or a thing
+        return re.sub(r"(?:^|(?<=[.!?] ))[a-z]", lambda found: found[0].upper(), text)
+
+    place = store.find_place(db, here)
+    looks = place and _calm(store.public_text(db, "place", place["object_id"]), 400)
+    looks = looks or _INDOORS.sub("inside ", _a(plain))
+    lines = ["One scene in a fantasy world, seen from a little distance.",
+             f"The place: {looks.rstrip('.')}."]
+    heroes = [
+        _hero_looks(p, called[p.id], cloaks[p.id]) if _own(p)
+        else _other_looks(p, called[p.id]) + ("" if p.public else f" in a {cloaks[p.id]} cloak")
+        for p in party]
+    heroes = [looks + _lying(p) for looks, p in zip(heroes, party)]
+    if len(heroes) > 1:
+        many = _NUMBERS[len(heroes)] if len(heroes) < len(_NUMBERS) else str(len(heroes))
+        lines.append(f"{many} adventurers are in view, each only once: {'; '.join(heroes)}.")
+    elif heroes:
+        lines.append(f"One adventurer is in view: {heroes[0]}.")
+    if others:
+        lines.append("Also in view: " + "; ".join(
+            _other_looks(p, called[p.id]) + _lying(p) for p in others) + ".")
+    story, actor = _calm(turn["story"], 900), called.get(turn["actor_id"])
+    lines.append(_without_you(story, actor) if actor else story)
+    return [anonymous(line) for line in lines]
+
+
+def _lying(person: store.Person) -> str:
+    out = any(c["name"] == "unconscious" for c in person.state.get("conditions") or [])
+    return ", lying still on the ground with closed eyes" if person.down or out else ""
+
+
+def _other_looks(person: store.Person, kind: str) -> str:
+    """Their public text, which often says the kind already: "A goblin with one ear."."""
+    text = _lower(_calm(person.public, 200))
+    if len(text.split()) < 3:
+        return _grown_up(_a(kind))
+    if re.search(rf"\b{re.escape(kind)}\b", text, re.IGNORECASE):
+        return _grown_up(text)
+    return _grown_up(_a(kind) + (" who " if re.match(r"\w+s\b", text) else ", ") + text)  # "keeps the inn"
+
+
 def describe(db, thing: Thing, *, style: str, words: str = "", secrets: bool = False) -> str:
     """The text a picture is drawn from. Without ``secrets``, public text only."""
     kind, _, ref = thing.object.partition(":")
@@ -511,7 +820,9 @@ def describe(db, thing: Thing, *, style: str, words: str = "", secrets: bool = F
     lines = [style]
     if words:
         lines.append(words)
-    if kind == "place":
+    if kind == "turn":
+        lines += _describe_turn(db, thing, scene)
+    elif kind == "place":
         here = thing.object == _place(scene.location)
         place = scene.place if here else db.execute(
             "SELECT object_id, name, description FROM objects WHERE name=? COLLATE NOCASE",
@@ -535,9 +846,8 @@ def describe(db, thing: Thing, *, style: str, words: str = "", secrets: bool = F
         if _creature(person):
             lines.append(f"This is a {person.sheet_name.casefold()}.")
         about = len(lines)
-        if person.player or secrets:
-            looks = [str(person.data[k]) for k in _LOOKS if person.data.get(k)]
-            lines.append(_tasteful(", ".join(looks), 500))
+        if _own(person) or secrets:
+            lines.append(_sheet_looks(person, _tasteful, 500))
         lines.append(_tasteful(person.public, 700))
         if secrets:
             lines.append(_tasteful(person.data.get("notes"), 700))
@@ -552,6 +862,8 @@ def describe(db, thing: Thing, *, style: str, words: str = "", secrets: bool = F
         if secrets:
             lines.append(_tasteful(note["content"], 900))
     ending = PEOPLE_RULE + ("" if kind == "note" else NO_WRITING_RULE)
+    if kind == "turn":
+        ending = CALM_RULE + ending
     text = "\n".join(line for line in lines if line.strip())
     return text[:MAX_PROMPT - len(ending) - 1] + "\n" + ending
 
@@ -640,11 +952,20 @@ class Job:
 
 @dataclass
 class Auto:
-    """The one picture that is wanted without anybody asking."""
+    """What is drawn without anybody asking: only the thing that ``find`` names now."""
 
-    object: str
+    find: Callable
+    switch: str
+    model: str
+    size: str
+    waits: tuple
+    object: str = ""  # what is wanted, or nothing
     tries: int = 0
     due: float = 0.0
+    trouble: str = ""
+
+    def want(self, key: str, trouble: str = "") -> None:
+        self.object, self.tries, self.due, self.trouble = key, 0, 0.0, trouble
 
 
 class Studio:
@@ -658,11 +979,12 @@ class Studio:
         self._wake = threading.Condition()
         self._jobs: deque[Job] = deque()
         self._last_job = 0
-        self._auto: Auto | None = None
-        self._gave_up: dict[str, str] = {}  # why, for each place
+        self.turn = Auto(_newest_turn, "turns", BACKGROUND_MODEL, SHAPES["scene"], TURN_WAITS)
+        self.place = Auto(_current_place, "auto", BACKGROUND_MODEL, SHAPES["wide"], AUTO_WAITS)
+        self._autos = (self.turn, self.place)  # who goes first
+        self._gave_up: dict[str, str] = {}  # why, for each object
         self._next_request = 0.0
-        self._look = True
-        self.auto_trouble = ""
+        self._look = self._tidy = True
         self._closed = False
         table.watch(_waker(self))
         table.at_stop(self.close)
@@ -681,9 +1003,9 @@ class Studio:
         return self.table.read(_things)
 
     def look_again(self) -> None:
-        """The party may be somewhere else now."""
+        """The party may be somewhere else now, or a turn undone."""
         with self._wake:
-            self._look = True
+            self._look = self._tidy = True
             self._wake.notify_all()
 
     def thing(self, name) -> Thing:
@@ -722,6 +1044,7 @@ class Studio:
             raise Refused("There is no key for drawing pictures yet.", 409)
         if not secrets and not thing.known:
             raise Refused("The players do not know this yet. Draw it for the GM instead.")
+        _refuse_secret_turn(thing, secrets)
         kind = thing.object.partition(":")[0]
         with self._wake:
             waiting = [job for job in self._jobs if job.state != "failed"]
@@ -772,6 +1095,7 @@ class Studio:
 
     def step(self) -> None:
         """Draw one picture if one is wanted and nobody is playing a turn."""
+        self._forget_undone()  # also when nothing can be drawn
         now = self.clock()
         if not self._between_turns() or now < self._next_request:
             return
@@ -779,7 +1103,7 @@ class Studio:
             if self._closed:
                 return
             wanted = any(j.state == "waiting" for j in self._jobs)
-        look = self._look or (self._auto is not None and now >= self._auto.due)
+        look = self._look or any(auto.object and now >= auto.due for auto in self._autos)
         if not wanted and not (look and self.gateway.ready):
             return
         if self.table.status == "paused" and self.table.read(_story_waits):
@@ -792,12 +1116,20 @@ class Studio:
         if job:
             self._draw_job(job)
         else:
-            before = self.auto_trouble
+            before = [auto.trouble for auto in self._autos]
             try:
-                self._draw_new_place(now)
+                self._draw_by_itself(now)
             finally:
-                if self.auto_trouble != before:
+                if [auto.trouble for auto in self._autos] != before:
                     self.changed(shown=False)
+
+    def _forget_undone(self) -> None:
+        if self._tidy:
+            self._tidy = False
+            try:
+                self.shelf.forget_turns(self.table.read(_tellings))
+            except sqlite3.Error:
+                self._tidy = True
 
     def _draw(self, thing: Thing, *, model: str, size: str, source: str,
               words: str = "", secrets: bool = False) -> None:
@@ -840,48 +1172,52 @@ class Studio:
             self.look_again()
         self.changed(shown=False)
 
-    def _draw_new_place(self, now: float) -> None:
+    def _draw_by_itself(self, now: float) -> None:
+        """At most one request. The others are looked at again after it."""
         self._look = False
-        if not self.shelf.settings()["auto"]:
-            self._auto = None
-            return
         try:
-            name = self.table.read(lambda db: world_value(db, "location", ""))
+            self._look = any(self._draw_wanted(auto, now) for auto in self._autos) or self._look
         except sqlite3.Error:
             self._look = True
-            return
-        name = name.strip() if isinstance(name, str) else ""
-        key = _place(name)
-        place = Thing(key, name, name, True, True)
-        if not name or self.shelf.had_one(place):
-            self._auto, self.auto_trouble = None, ""
-            return
+
+    def _draw_wanted(self, auto: Auto, now: float) -> bool:
+        """Whether it tried to draw."""
+        if not self.shelf.settings()[auto.switch]:
+            auto.want("")
+            return False
+        thing = self.table.read(auto.find)
+        if thing is None or self.shelf.had_one(thing):
+            auto.want("")
+            return False
+        key = thing.object
         if key in self._gave_up:
-            self._auto, self.auto_trouble = None, self._gave_up[key]
-            return
-        if self._auto is None or self._auto.object != key:
-            self._auto, self.auto_trouble = Auto(key), ""
-        if now < self._auto.due:
-            return
+            auto.want("", self._gave_up[key])
+            return False
+        if auto.object != key:
+            auto.want(key)
+        if now < auto.due:
+            return False
+        if auto is self.turn and self.table.is_checking():
+            self._next_request = now + 1  # the story may still change a little
+            return True
         try:
-            self._draw(place, model=BACKGROUND_MODEL,
-                       size=SHAPES["wide"], source="auto")
-            self._auto, self.auto_trouble = None, ""
+            self._draw(thing, model=auto.model, size=auto.size, source="auto")
+            auto.want("")
         except Busy:
             pass  # it is still due
         except CannotDraw as exc:
-            if not exc.later or self._auto.tries >= len(AUTO_WAITS):
-                self.auto_trouble = f"{exc} Ask for it yourself when you want it."
-                self._gave_up[key] = self.auto_trouble
-                self._auto = None
+            if not exc.later or auto.tries >= len(auto.waits):
+                self._gave_up[key] = f"{exc} Ask for it yourself when you want it."
+                auto.want("", self._gave_up[key])
             else:
-                self._auto.due = self.clock() + AUTO_WAITS[self._auto.tries]
-                self._auto.tries += 1
-                self.auto_trouble = f"{exc} The table tries again by itself."
+                auto.due = self.clock() + auto.waits[auto.tries]
+                auto.tries += 1
+                auto.trouble = f"{exc} The table tries again by itself."
         except Exception:
-            self.auto_trouble = self._gave_up[key] = "Something went wrong while drawing."
-            self._auto = None
+            self._gave_up[key] = "Something went wrong while drawing."
+            auto.want("", self._gave_up[key])
             raise
+        return True
 
 
 def _story_waits(db) -> bool:
@@ -919,8 +1255,36 @@ def for_state(table) -> dict:
     return studio(table).for_state()
 
 
+def in_story(table, db, *, gm: bool = False) -> dict[int, dict]:
+    """The pictures of all turns by the line that tells each: players only shown ones."""
+    here = _studios.get(table)
+    if here is None:
+        return {}
+    found, result = here.shelf.of_turns(everything=gm), {}
+    for key, line in _tellings(db).items():
+        if row := found.get(key):
+            result[line] = {
+                "address": "/pictures/" + row["hash"], "width": row["width"],
+                "height": row["height"], "alt": f"The scene at {row['name'] or 'this moment'}",
+            }
+            if gm:
+                result[line] |= {
+                    "address": "/api/gm/pictures/file/" + row["hash"], "id": row["id"],
+                    "shown": bool(row["shown"]),
+                }
+    return result
+
+
+def put_in_log(table, db, lines: list[dict], *, gm: bool = False) -> None:
+    """Give the lines of the story the pictures of their turns."""
+    found = in_story(table, db, gm=gm)
+    for line in lines:
+        if line["id"] in found:
+            line["picture"] = found[line["id"]]
+
+
 def register(app) -> None:
-    studio(app.table)
+    app.for_each_table(studio)
     app.route("GET", "/pictures/*", get_picture, who="any")
     # A Game Master who also plays has both cookies, and counts as a player above.
     app.route("GET", "/api/gm/pictures/file/*", get_picture, who="gm")
@@ -951,19 +1315,28 @@ def get_picture(request) -> Reply:
 
 
 def get_list(request) -> dict:
-    """What the GM page shows. Without ``secrets=1``, nothing players don't know."""
+    """What the GM page shows. Without ``secrets=1``, nothing players don't know.
+    ``earlier=12`` adds the newest twelve pictures of turns before the last one."""
     here = studio(request.table)
     secrets = request.query.get("secrets") == "1"
-    things = here.things()
-    pictures, withheld = [], 0
+    wanted = request.query.get("earlier", "")
+    wanted = int(wanted) if re.fullmatch(r"[0-9]{1,6}", wanted) else 0
+    things, told = here.table.read(lambda db: (_things(db), _tellings(db)))
+    pictures, earlier, withheld, earlier_turns = [], [], 0, 0
     for row in here.shelf.all():
-        thing = things.get(row["object"])
-        known = row["object"].startswith("place:") if thing is None else thing.known
+        thing, group = things.get(row["object"]), pictures
+        if thing is None and row["object"].startswith("turn:"):
+            earlier_turns += row["object"] in told
+            if row["object"] not in told or earlier_turns > wanted:
+                continue
+            label = f"A turn at {row['name'] or 'this moment'}"
+            thing, group = Thing(row["object"], row["name"], label, True, False), earlier
+        known = _lasting(row["object"]) if thing is None else thing.known
         if not secrets and (row["secret"] or not known):
             withheld += 1
             continue
         renamed = thing is not None and _renamed(thing, row)
-        pictures.append({
+        group.append({
             "id": row["id"], "object": row["object"], "source": row["source"],
             "label": thing.label if thing else row["name"],
             "address": "/api/gm/pictures/file/" + row["hash"], "width": row["width"],
@@ -976,7 +1349,8 @@ def get_list(request) -> dict:
     settings = here.shelf.settings()
     return {
         "can_draw": here.gateway.ready,
-        "trouble": here.auto_trouble if settings["auto"] else "",
+        "trouble": here.place.trouble if settings["auto"] else "",
+        "turn_trouble": here.turn.trouble if settings["turns"] else "",
         "settings": settings,
         "things": [
             {"object": t.object, "label": t.label, "known": t.known}
@@ -988,6 +1362,8 @@ def get_list(request) -> dict:
         ],
         "pictures": pictures,
         "withheld": withheld,
+        "earlier": earlier,
+        "earlier_turns": earlier_turns,
     }
 
 
@@ -1008,6 +1384,12 @@ def _flag(data: dict, key: str, default: bool = False) -> bool:
     return value
 
 
+def _refuse_secret_turn(thing: Thing, secrets: bool) -> None:
+    if secrets and thing.object.startswith("turn:"):
+        raise Refused("The picture of a turn holds only what the players know. "
+                      "Leave the secrets out.")
+
+
 def post_ask(request) -> dict:
     here, data = studio(request.table), request.data
     words, shape = _text(data, "words", MAX_WORDS), data.get("shape") or ""
@@ -1024,6 +1406,8 @@ def post_ask(request) -> dict:
 def post_add(request) -> dict:
     here, data = studio(request.table), request.data
     thing, show = here.thing(data.get("object")), _flag(data, "show")
+    secrets = _flag(data, "secrets")
+    _refuse_secret_turn(thing, secrets)
     try:
         raw = base64.b64decode(data.get("picture") or "", validate=True)
         picture = read_picture(raw)
@@ -1031,7 +1415,7 @@ def post_add(request) -> dict:
         raise Refused(str(exc)) from exc
     except (binascii.Error, TypeError, ValueError) as exc:
         raise Refused("The picture did not arrive in one piece.") from exc
-    secret = not show and (_flag(data, "secrets") or not thing.known)
+    secret = not show and (secrets or not thing.known)
     link, _shown = here.shelf.add(thing, picture, source="added", secret=secret, show=show)
     here.look_again()
     here.changed(shown=show)
@@ -1051,7 +1435,7 @@ def post_show(request) -> dict:
     row = _link(here, request.data)
     if _flag(request.data, "shown", True):
         thing = here.things().get(row["object"])
-        if thing is None and not row["object"].startswith("place:"):
+        if thing is None and not _lasting(row["object"]):
             raise Refused("What this picture shows no longer exists.", 409)
         here.shelf.show(row["id"], thing or Thing(row["object"], row["name"], "", True, False))
     else:
@@ -1082,7 +1466,7 @@ def post_settings(request) -> dict:
         style = _text(data, "style", MAX_STYLE)
         _refuse_sexual(style)
         changes["style"] = style or DEFAULT_STYLE
-    for key in ("auto", "show_at_once"):
+    for key in ("auto", "turns", "show_at_once"):
         if key in data:
             changes[key] = _flag(data, key)
     here.shelf.change_settings(changes)

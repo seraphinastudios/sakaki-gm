@@ -13,6 +13,7 @@ body.secrets header { border-bottom: 3px solid var(--warn); }
 #secrets[aria-pressed="true"] { border-color: var(--warn); color: var(--warn); font-weight: 600; }
 #notice { margin: 0; padding: .6rem var(--gap); background: var(--card); color: var(--bad);
   border-bottom: 1px solid var(--line); }
+#notice.good { color: var(--good); }
 nav { display: flex; gap: .25rem; overflow-x: auto; padding: .5rem var(--gap); }
 nav button { flex: 1 0 auto; padding: 0 .75rem; border-color: transparent; background: none; }
 nav button[aria-current="true"] { background: var(--card); border-color: var(--line);
@@ -74,3 +75,4 @@ button.danger { background: var(--bad); border-color: var(--bad); color: var(--p
   main #story, main[data-view="story"] #people { display: block; }
   #log { max-height: calc(100vh - 19rem); min-height: 14rem; }
 }
+progress { display: block; width: 100%; accent-color: var(--accent); }

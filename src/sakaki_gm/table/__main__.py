@@ -9,13 +9,17 @@ import signal
 import socket
 import sqlite3
 import sys
+import traceback
 from pathlib import Path
 
 from sakaki_gm.local_net import NotLocalError, _is_home_address, require_local_url
 from sakaki_gm.table import store
-from sakaki_gm.table.host import Busy, Table
-from sakaki_gm.table.seats import SeatError
-from sakaki_gm.table.server import make_server
+from sakaki_gm.table.helper import Helper
+from sakaki_gm.table.host import Busy, Table, _hold
+from sakaki_gm.table.joining import Joining
+from sakaki_gm.table.seats import SeatError, same_name, seat_name
+from sakaki_gm.table.server import TOLD, make_server
+from sakaki_gm.table.shelf import Shelf
 from sakaki_gm.table.teller import Model, Teller
 
 
@@ -36,7 +40,8 @@ def _arguments(argv):
     parser.add_argument("--first-words", type=float, default=30,
                         help="seconds to wait for a model before asking the next one")
     parser.add_argument("--seat", action="append", default=[], metavar="PLAYER=CHARACTER[,CHARACTER]",
-                        help="add a seat, or make a new link for it, and print the link")
+                        help="add a seat, or make a new link for it, and print the link; only for "
+                             "the campaign named here, not for those made later")
     parser.add_argument("--public-url", default="", metavar="https://NAME",
                         help="the address of a tunnel that ends on this machine and checks who "
                              "may come in; links use it")
@@ -73,21 +78,49 @@ def _models(names: list[str]) -> list[Model]:
     return models
 
 
-def _seat_link(table: Table, app, text: str) -> str:
+def _wanted_seat(text: str) -> tuple[str, list[str]]:
     player, _, wanted = text.partition("=")
-    party = {p.name.casefold(): p.id for p in table.read(store.load_scene).people if p.party}
-    characters = []
-    for name in filter(None, (part.strip() for part in wanted.split(","))):
-        if name.casefold() not in party:
-            raise SeatError(f"{name} is not in the party.")
-        characters.append(party[name.casefold()])
-    known = next(
-        (s for s in table.seats.all() if s.name.casefold() == player.strip().casefold()), None)
-    if known:
-        if characters:
-            table.seats.set_characters(known.id, characters)
-        return app.invite(table.seats.new_link(known.id))
-    return app.invite(table.seats.add(player, characters)[1])
+    return seat_name(player), list(filter(None, (part.strip() for part in wanted.split(","))))
+
+
+def _seat_link(table: Table, app, player: str, names: list[str]) -> tuple[str, str]:
+    """The link, and what the Game Master should know.
+
+    The story may have changed since the command was written. That is no reason not to play.
+    """
+    party = {p.name.casefold(): p for p in table.read(store.load_scene).people if p.party}
+    seat = next((s for s in table.seats.all() if same_name(s.name, player)), None)
+    if seat is None:
+        seat, _code = table.seats.add(player, [])
+    characters = [party[name.casefold()].id for name in names if name.casefold() in party]
+    trouble = [f"{name} is not in the party, so {player} does not play them."
+               for name in names if name.casefold() not in party]
+    if characters:
+        # Companions come and go in the story, so whoever has one keeps them.
+        kept = [p.id for p in party.values() if p.companion and p.id in seat.characters]
+        try:
+            table.seats.set_characters(seat.id, [*characters, *kept])
+        except SeatError:
+            trouble.append(f"{player} did not get the characters named with --seat: "
+                           "somebody else plays one of them.")
+    return app.invite(table.seats.new_link(seat.id)), " ".join(trouble)
+
+
+def _open(shelf: Shelf, teller: Teller, helper: Helper) -> tuple[Table, str]:
+    """The campaign that was played last, or else the first one and the reason."""
+    if shelf.current != 1:
+        try:
+            path = shelf.path(shelf.current)
+            Joining.of(path)  # a damaged one is found before anything is opened
+            return Table(path, teller, number=shelf.current, helper=helper), shelf.trouble
+        except Exception as exc:  # noqa: BLE001 - whatever is wrong with it
+            traceback.print_exc()
+            why = f" {exc}" if isinstance(exc, TOLD) else ""
+            shelf.trouble = (
+                f"Campaign {shelf.current} could not be opened, so the first one was opened.{why}")
+            shelf.choose(1)
+    Joining.of(shelf.first)
+    return Table(shelf.first, teller, helper=helper), shelf.trouble
 
 
 def main(argv=None) -> int:
@@ -121,17 +154,23 @@ def main(argv=None) -> int:
     except (NotLocalError, OSError) as exc:
         parser.error(str(exc))
     settings = {"base_url": args.url, "api_key": key}
-    teller, recapper = (
+    teller, second = (
         Teller(settings, _models(args.model), first_words=args.first_words) for _ in range(2))
+    shelf = Shelf(args.campaign)
     try:
-        table = Table(args.campaign, teller, recapper=recapper)
+        shelf.file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # Another server may have opened another campaign of this shelf.
+        _only_one = _hold(shelf.file.with_suffix(".lock"))
+        table, notice = _open(shelf, teller, Helper(second))
     except (Busy, SeatError) as exc:
         parser.error(str(exc))
     except sqlite3.DatabaseError as exc:
         parser.error(f"{args.campaign} cannot be used as a campaign: {exc}")
     try:
         names = [*args.name, address]
-        server, app = make_server(table, address, args.port, names, args.public_url, args.gm_url)
+        server, app = make_server(
+            table, address, args.port, names, args.public_url, args.gm_url, shelf)
+        app.notice = notice
     except OSError as exc:
         table.stop()
         parser.error(f"Cannot listen on {address}:{args.port}: {exc}")
@@ -144,16 +183,21 @@ def main(argv=None) -> int:
             table.stop()
             parser.error(f"--links-file {args.links_file}: {exc}")
     try:
-        links = [(text.partition("=")[0], _seat_link(table, app, text)) for text in args.seat]
+        # All of them are read before the first new link ends an old session.
+        wanted = [_wanted_seat(text) for text in args.seat if table.number == 1]
+        links = [(player, *_seat_link(table, app, player, names)) for player, names in wanted]
     except SeatError as exc:
         server.server_close()
         table.stop()
         parser.error(str(exc))
     lines = [f"Game Master (keep this one to yourself): {app.gm_link}"]
-    lines += [f"{player} (works once): {link}" for player, link in links]
+    lines += [f"{player} (works once): {link}" for player, link, _trouble in links]
     if args.links_file:
         _write_links(args.links_file, "\n".join(lines) + "\n")
         lines = [f"The table is open. The links are in {args.links_file}."]
+    lines += filter(None, [notice, *(trouble for _player, _link, trouble in links)])
+    if args.seat and not links:
+        lines.append("No links for --seat: they are for the first campaign, and another one is open.")
     print("\n".join(lines), flush=True)
 
     def end(*_args):
@@ -167,7 +211,7 @@ def main(argv=None) -> int:
         print("Closing the table.")
     finally:
         server.server_close()
-        table.stop()
+        app.table.stop()
     return 0
 
 

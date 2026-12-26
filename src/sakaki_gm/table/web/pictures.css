@@ -30,3 +30,10 @@
 .pic-gallery details p { white-space: pre-line; }
 .pic-gallery .pic-buttons { align-self: end; }
 .pic-state.shown { color: var(--good); }
+/* In the story */
+.pic-story { display: block; width: 100%; max-width: 36rem; margin: .75rem 0; padding: 0; overflow: hidden;
+  cursor: zoom-in; }
+.pic-story img { display: block; width: 100%; height: auto; }
+.pic-story span { display: block; padding: .5rem .75rem; color: var(--quiet); font-size: .92rem; }
+.pic-large { width: min(96vw, 64rem); }
+.pic-large img { display: block; width: 100%; max-height: 72dvh; margin-bottom: .75rem; object-fit: contain; }

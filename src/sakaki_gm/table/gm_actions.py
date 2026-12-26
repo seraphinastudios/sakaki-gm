@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 import uuid
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 from sakaki_gm.character_db import create_character, delete_character, update_character
@@ -20,14 +21,14 @@ from sakaki_gm.quest_db import delete_quest, get_quest_characters, save_quest
 from sakaki_gm.rules_5e_equipment import DEFAULT_5E_EQUIPMENT
 from sakaki_gm.skill_db import get_skills, set_character_skills
 from sakaki_gm.table import rules, store
+from sakaki_gm.table.seats import misleading, plain_name
 from sakaki_gm.table.server import Refused
 from sakaki_gm.table.state import _sheet, part
 
 LOG_LINES = 100
 SHORT, LONG = 80, 8000
 MOST_HP = 9999
-# Things that can share a word with a place's name without being the place.
-_NOT_PLACES = ("character", "container", "item", "item_instance")
+_MARKS = ", ".join("?" for _ in store.NOT_PLACES)
 
 # --- classes -------------------------------------------------------------------
 
@@ -111,13 +112,17 @@ _BITE = {"tags": ["weapon"], "weapon": {
     "category": "natural", "damage": "1d6 piercing", "properties": ["finesse"], "range": "melee"}}
 
 
+def highest_spell(class_name: str, level: int) -> int:
+    """The highest level of spells that a caster of this class can cast."""
+    if class_name in _HALF_CASTERS:
+        return 0 if level < _HALF_CASTERS[class_name] else 2 if level >= 5 else 1
+    return (level + 1) // 2
+
+
 def class_spells(class_name: str, level: int) -> str:
     """The spells a new character of this class knows, as the text on a sheet."""
-    if class_name in _HALF_CASTERS:
-        highest = 0 if level < _HALF_CASTERS[class_name] else 2 if level >= 5 else 1
-    else:
-        highest = (level + 1) // 2
-    return ", ".join(filter(None, _SPELLS.get(class_name, ())[:highest + 1]))
+    known = _SPELLS.get(class_name, ())[:highest_spell(class_name, level) + 1]
+    return ", ".join(filter(None, known))
 
 
 def class_sheet(class_name: str, level: int, scores: dict | None = None) -> dict:
@@ -196,6 +201,41 @@ def _scores(data: dict, *, some: bool = False) -> dict | None:
     return {key: _number(value, key, 1, 30) for key in value}
 
 
+# These mean something of their own in the log and in the models' answers.
+_NOT_NAMES = frozenset({
+    "gm", "dm", "gamemaster", "dungeonmaster", "thegm", "thedm", "thegamemaster",
+    "thedungeonmaster", "narrator", "thenarrator", "storyteller", "thestoryteller", "dice",
+    "system", "none",
+})
+
+
+def check_name(name: str, taken=()) -> str:
+    """One rule for everybody's name. ``taken`` holds only names that whoever asks may
+    know: the answer must not tell of anybody hidden."""
+    plain = plain_name(name)
+    if (
+        not any(c.isalnum() for c in plain) or plain in _NOT_NAMES or ":" in name
+        or misleading(name)
+    ):
+        raise Refused("This cannot be a name. Choose another one.")
+    if plain in map(plain_name, taken):
+        raise Refused("This name is taken. Choose another one.")
+    return name
+
+
+def known_names(db) -> list[str]:
+    """The names a player may be told are taken: of people they know or met earlier, and
+    of the place and the ways they see. Never of anybody or anything hidden."""
+    scene = store.load_scene(db)
+    met = [row["name"] for row in db.execute("SELECT name FROM table_met")]
+    seen = [name for p in scene.people if p.seen for name in (p.name, p.sheet_name)]
+    return list(dict.fromkeys([*seen, *met, *filter(None, [scene.location]), *scene.exits]))
+
+
+def _players_names(db, but: int | None = None) -> list[str]:
+    return [p.sheet_name for p in store.load_scene(db).people if p.player and p.id != but]
+
+
 def _id(data: dict, key: str = "id") -> int:
     return _number(data, key, 1, 2**53)
 
@@ -220,10 +260,6 @@ def _line(row) -> dict:
     return {"id": row["id"], "kind": kind, "who": row["speaker"], "text": row["message"]}
 
 
-def _is_place(place: dict | None) -> bool:
-    return place is not None and place["object_type"] not in _NOT_PLACES
-
-
 # Empty until the table has the part that knows about fights.
 CONDITIONS = getattr(store, "CONDITIONS", ())
 
@@ -245,11 +281,11 @@ def _public_state(db, scene: store.Scene) -> dict:
         }
         if p.player:
             shown |= {
-                "class": str(p.data.get("class") or ""), "level": p.data.get("level"),
-                "race": str(p.data.get("race") or ""),
+                "class": str(p.open_data.get("class") or ""), "level": p.data.get("level"),
+                "race": str(p.open_data.get("race") or ""),
                 "hp": p.hp, "hp_max": p.hp_max, "ac": rules.armor_class(p),
             }
-        return {**shown, "player": p.player}
+        return {**shown, "player": p.player, **({"companion": p.companion} if p.party else {})}
 
     log = db.execute(
         "SELECT id, speaker, message FROM log WHERE visibility='table' "
@@ -260,7 +296,8 @@ def _public_state(db, scene: store.Scene) -> dict:
         "ORDER BY id DESC LIMIT 1"
     ).fetchone()
     pending = db.execute(
-        "SELECT id, action FROM table_turns WHERE status='pending' ORDER BY id DESC LIMIT 1"
+        "SELECT id, action, outcome FROM table_turns WHERE status='pending' "
+        "ORDER BY id DESC LIMIT 1"
     ).fetchone()
     return {
         "location": scene.location,
@@ -279,7 +316,10 @@ def _public_state(db, scene: store.Scene) -> dict:
         "conditions": list(CONDITIONS),
         "log": [_line(row) for row in reversed(log)],
         "turn": dict(last) if last else None,
-        "pending": dict(pending) if pending else None,
+        "pending": {
+            "id": pending["id"], "action": pending["action"],
+            "arrival": bool(json.loads(pending["outcome"]).get("arrivals")),
+        } if pending else None,
     }
 
 
@@ -302,7 +342,6 @@ def _secret_state(db, scene: store.Scene) -> dict:
 
     turn = db.execute("SELECT * FROM table_turns ORDER BY id DESC LIMIT 1").fetchone()
     outcome = json.loads(turn["outcome"]) if turn else {}
-    marks = ", ".join("?" for _ in _NOT_PLACES)
     return {
         "people": [person(p) for p in scene.people],
         "facts": [
@@ -320,10 +359,11 @@ def _secret_state(db, scene: store.Scene) -> dict:
         "places": [
             {"id": row["object_id"], "name": row["name"]}
             for row in db.execute(
-                f"SELECT object_id, name FROM objects WHERE object_type NOT IN ({marks}) "
-                "ORDER BY name COLLATE NOCASE", _NOT_PLACES)
+                f"SELECT object_id, name FROM objects WHERE object_type NOT IN ({_MARKS}) "
+                "ORDER BY name COLLATE NOCASE", store.NOT_PLACES)
         ],
         "recap": scene.recap,
+        "plans": planning.for_gm(db, scene) if (planning := part("plans")) else None,
         "whispers": [
             dict(row) for row in db.execute(
                 "SELECT log.id, seat_id AS seat, message AS text FROM table_whispers "
@@ -348,7 +388,9 @@ def read_state(table, secrets: bool) -> dict:
 
     def read(db):
         scene = store.load_scene(db)
-        state = {**_public_state(db, scene), **now, "secrets": secrets}
+        state = {**_public_state(db, scene), **now, "campaign": table.number, "secrets": secrets}
+        if pictures := part("pictures"):
+            pictures.put_in_log(table, db, state["log"], gm=True)
         # Undo only ever goes back to before the last turn.
         state["can_undo"] = bool(
             state["turn"] and not state["pending"]
@@ -497,15 +539,15 @@ def set_public(db, data):
 
 def _is_here(scene: store.Scene) -> bool:
     """The engine also takes "The inn" for "The inn's cellar". Its texts are the inn's."""
-    return _is_place(scene.place) and (
+    return scene.place is not None and (
         scene.place["name"].strip().casefold() == scene.location.strip().casefold())
 
 
 def _free_place(db, name: str) -> None:
     if db.execute(
-        "SELECT 1 FROM objects WHERE trim(name)=? COLLATE NOCASE", (name,)
+        f"SELECT 1 FROM objects WHERE trim(name)=? COLLATE NOCASE AND object_type NOT IN ({_MARKS})",
+        (name, *store.NOT_PLACES)
     ).fetchone():
-        # Not what it is: that may be a secret.
         raise Refused("This name is taken. Call the place differently.")
 
 
@@ -544,7 +586,7 @@ def save_place(db, data):
         row = db.execute(
             "SELECT object_type FROM objects WHERE object_id=?", (str(ref),)
         ).fetchone()
-        if not _is_place(row):
+        if row is None or row["object_type"] in store.NOT_PLACES:
             raise Refused("There is no such place.", status=404)
         if "description" in data:
             with db:
@@ -652,8 +694,8 @@ def save_world(db, data):
 # --- changes: people ----------------------------------------------------------------------
 
 
-def _weapon_items(db, names) -> list[tuple]:
-    """Plain catalog weapons.
+def _gear_items(db, names) -> list[tuple]:
+    """Plain weapons and armor for the catalog. Does not commit.
 
     Catalog names are unique. When the campaign has its own Dagger, perhaps a
     cursed one, this one is called "Dagger (plain)".
@@ -666,25 +708,24 @@ def _weapon_items(db, names) -> list[tuple]:
             item = catalog.get(free.casefold())
             if item is None or item["properties"] == block:
                 break
-        found.append((item["id"] if item else create_item(db, free, properties=block),
+        found.append((item["id"] if item else create_item(db, free, properties=block, commit=False),
                       1, False, ""))
     return found
 
 
-def _make(db, name, sheet, role, *, skills=(), expert=(), weapons=(), text="") -> int:
-    """All of a person, or nothing."""
-    items = _weapon_items(db, weapons)
-    person_id = create_character(db, name, sheet, role)
-    try:
+def make_person(
+    db, name, sheet, role, *, skills=(), expert=(), gear=(), text="", commit=True
+) -> int:
+    """All of a person, or nothing. ``commit=False`` leaves that to the caller."""
+    with db if commit else nullcontext():
+        items = _gear_items(db, gear)
+        person_id = create_character(db, name, sheet, role, commit=False)
         set_character_skills(db, person_id, [
             (row["id"], True, row["name"] in expert)
             for row in get_skills(db) if row["name"] in skills
-        ])
-        set_character_items(db, person_id, items)
-        store.set_public_text(db, "character", person_id, text)
-    except Exception:
-        delete_character(db, person_id)
-        raise
+        ], commit=False)
+        set_character_items(db, person_id, items, commit=False)
+        store.put_public_text(db, "character", person_id, text)
     return person_id
 
 
@@ -703,10 +744,7 @@ def add_player(db, data):
     if class_name not in CLASSES:
         raise Refused("Choose one of the classes.")
     level = _number(data, "level", 1, 5, 1)
-    # Only among those the players know: the answer must not tell of anybody hidden.
-    if any(p.seen and p.sheet_name.casefold() == name.casefold()
-           for p in store.load_scene(db).people):
-        raise Refused("Somebody already has this name.")
+    check_name(name, known_names(db))
     kit = CLASSES[class_name]
     sheet = class_sheet(class_name, level, _scores(data))
     hp = _number(data, "hp", 1, MOST_HP, sheet["hp_max"])
@@ -718,9 +756,9 @@ def add_player(db, data):
     skills = _names(data, "skills")
     skills = kit["skills"] if skills is None else skills
     from_level, expert = kit["expert"] or (99, ())
-    return {"id": _make(
+    return {"id": make_person(
         db, name, sheet, "player", skills=skills, expert=expert if level >= from_level else (),
-        weapons=_known_weapons(_names(data, "weapons"), kit["weapons"]),
+        gear=_known_weapons(_names(data, "weapons"), kit["weapons"]),
         text=_text(data, "text", LONG),
     )}
 
@@ -737,7 +775,7 @@ NO_PLACE = "Say where they wait out of sight."
 
 def add_people(db, data):
     """People and enemies from a simple stat block, several at once if needed."""
-    name = _text(data, "name", needed="Give them a name.")
+    name = check_name(_text(data, "name", needed="Give them a name."), _players_names(db))
     role = _role(data)
     preset = data.get("preset", "bystander")
     if preset not in PRESETS:
@@ -759,7 +797,7 @@ def add_people(db, data):
     _drop_old_fight(db)
     ids = []
     for _ in range(_number(data, "count", 1, 8, 1)):
-        ids.append(_make(db, name, sheet, role, weapons=weapons, text=text))
+        ids.append(make_person(db, name, sheet, role, gear=weapons, text=text))
         if where != "away" and not _person(db, ids[-1]).party:
             store.set_present(db, ids[-1], visible=where == "visible")
         elif where == "away" and home:
@@ -772,6 +810,8 @@ def edit_person(db, data):
     person = _person(db, _id(data))
     sheet = _read_sheet(db, person.id)
     name = _text(data, "name", needed="Give them a name.") if "name" in data else person.sheet_name
+    if name != person.sheet_name:  # an old name may stay, whatever it is
+        check_name(name, _players_names(db, but=person.id))
     role = None
     if "role" in data:
         if person.player:
@@ -799,6 +839,9 @@ def edit_person(db, data):
     if role is not None:
         _drop_old_fight(db)  # they may become an enemy
     update_character(db, person.id, name, sheet, role)
+    if role not in (None, person.role) and person.state.get("calm"):
+        with db:  # the new role counts
+            store.put_state(db, person.id, {**person.state, "calm": False})
     if (place, lurks) != (person.place, person.lurks):
         store.set_home(db, person.id, place, hidden=lurks)
     if "text" in data:
@@ -827,7 +870,8 @@ def _seen_by_players(db) -> str:
 
 def register(app) -> None:
     def state(request):
-        return read_state(request.table, request.query.get("secrets") == "1")
+        return {**read_state(request.table, request.query.get("secrets") == "1"),
+                "notice": app.notice}
 
     def options(request):
         skills = request.table.read(lambda db: [row["name"] for row in get_skills(db)])

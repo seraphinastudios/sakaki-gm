@@ -1,13 +1,16 @@
 // Pictures on the Game Master page.
 //
 //   import { mountPictures } from "/static/pictures.js";
-//   const pictures = mountPictures(element, { secrets: () => secretsAreShown });
+//   const pictures = mountPictures(element, { secrets: () => secretsAreShown,
+//     campaign: () => numberOfTheCampaign });
 //   pictures.refresh();   // on a "picture" or "changed" event, and when secrets toggle
+//   pictures.inStory(line.picture);   // the picture of a turn, for the story
 //
 // The page also needs <link rel="stylesheet" href="/static/pictures.css">.
 
 const HOME = "/api/gm/pictures";
 const LONGEST_SIDE = 1536;
+const EARLIER = 12;  // pictures of earlier turns that are added at once
 
 /** An element with properties and children. Text is always text, never HTML. */
 function el(tag, props = {}, ...children) {
@@ -16,10 +19,12 @@ function el(tag, props = {}, ...children) {
   return node;
 }
 
-async function ask(path, data) {
+async function request(path, data, campaign) {
   const options = data === undefined ? {} : {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data),
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ...data, campaign }),
   };
+  if (data === undefined && campaign) path += `&campaign=${campaign}`;
   let answer;
   try {
     answer = await fetch(HOME + path, { credentials: "same-origin", redirect: "manual", ...options });
@@ -28,6 +33,7 @@ async function ask(path, data) {
   }
   if (answer.type === "opaqueredirect") throw new Error("Your sign-in has run out. Reload this page.");
   const body = await answer.json().catch(() => ({}));
+  if (answer.status === 409 && body.campaign) location.reload();
   if (!answer.ok) throw new Error(body.error || "That did not work.");
   return body;
 }
@@ -51,7 +57,8 @@ async function shrink(file) {
   return canvas.toDataURL("image/webp", 0.88).split(",")[1];
 }
 
-export function mountPictures(root, { secrets = () => false } = {}) {
+export function mountPictures(root, { secrets = () => false, campaign = () => undefined } = {}) {
+  const ask = (path, data) => request(path, data, campaign());
   let latest = 0;
   let styleSaved = "";
 
@@ -132,19 +139,21 @@ export function mountPictures(root, { secrets = () => false } = {}) {
 
   const style = el("textarea", { rows: 3, maxLength: 500 });
   const auto = el("input", { type: "checkbox" });
+  const turns = el("input", { type: "checkbox" });
   const atOnce = el("input", { type: "checkbox" });
   const saveStyle = el("button", { type: "button", textContent: "Save style" });
   saveStyle.addEventListener("click", () => run(saveStyle, async () => {
     const saved = await ask("/settings", { style: style.value });
     style.value = styleSaved = saved.settings.style;
   }, "Saved. It counts for new pictures."));
-  for (const [box, key] of [[auto, "auto"], [atOnce, "show_at_once"]]) {
+  for (const [box, key] of [[turns, "turns"], [auto, "auto"], [atOnce, "show_at_once"]]) {
     box.addEventListener("change", () => run(box, () => ask("/settings", { [key]: box.checked })));
   }
   const settings = el("details", { className: "pic-settings" },
     el("summary", { textContent: "Style and switches" }),
     el("label", {}, "Style of every picture in this campaign", style),
     saveStyle,
+    el("label", { className: "pic-check" }, turns, "Draw a picture for each turn"),
     el("label", { className: "pic-check" }, auto, "Draw each new place by itself"),
     el("label", { className: "pic-check" }, atOnce,
       "Show a first picture to the players at once, if it was made from public text only"));
@@ -152,8 +161,19 @@ export function mountPictures(root, { secrets = () => false } = {}) {
   const jobs = el("ul", { className: "pic-jobs" });
   const gallery = el("ul", { className: "pic-gallery" });
   const withheld = el("p", { className: "pic-note", hidden: true });
+  const earlierTitle = el("summary");
+  const earlierGallery = el("ul", { className: "pic-gallery" });
+  const earlierMore = el("button", { type: "button", textContent: "Show more" });
+  const earlier = el("details", { className: "pic-settings", hidden: true },
+    earlierTitle, earlierGallery, earlierMore);
+  let wanted = 0;
+  earlier.addEventListener("toggle", () => {
+    wanted = earlier.open ? EARLIER : 0;
+    refresh();
+  });
+  earlierMore.addEventListener("click", () => { wanted += EARLIER; refresh(); });
   root.classList.add("pictures");
-  root.replaceChildren(form, noKey, message, jobs, gallery, withheld, settings);
+  root.replaceChildren(form, noKey, message, jobs, gallery, earlier, withheld, settings);
 
   function jobRow(job) {
     const text = {
@@ -197,7 +217,7 @@ export function mountPictures(root, { secrets = () => false } = {}) {
       el("div", { className: "pic-buttons" }, show, remove));
   }
 
-  let shownList = "";
+  const shownLists = new Map();
   let shownThings = "";
   let lastThings = [];
   let showsSecrets = false;
@@ -220,11 +240,18 @@ export function mountPictures(root, { secrets = () => false } = {}) {
     thing.value = things.some((entry) => entry.object === chosen) ? chosen : "";
   }
 
+  /** Left alone when nothing changed, so that an open description stays open. */
+  function renderGallery(list, pictures) {
+    const now = JSON.stringify(pictures);
+    if (now !== shownLists.get(list)) list.replaceChildren(...pictures.map(card));
+    shownLists.set(list, now);
+  }
+
   function forgetSecrets() {
     showsSecrets = false;
     useSecrets.checked = false;
-    shownList = "";
-    gallery.replaceChildren();
+    renderGallery(gallery, []);
+    renderGallery(earlierGallery, []);
     jobs.replaceChildren();
     renderThings(lastThings.filter((entry) => entry.known));
   }
@@ -236,20 +263,78 @@ export function mountPictures(root, { secrets = () => false } = {}) {
     drawButton.disabled = !data.can_draw;
     noKey.hidden = data.can_draw;
     if (style.value === styleSaved) style.value = styleSaved = data.settings.style;
+    turns.checked = data.settings.turns;
     auto.checked = data.settings.auto;
     atOnce.checked = data.settings.show_at_once;
     const waiting = data.jobs.map(jobRow);
     if (data.trouble) {
       waiting.push(el("li", {}, `The picture of the new place has to wait. ${data.trouble}`));
     }
+    if (data.turn_trouble) {
+      waiting.push(el("li", {}, `The last turn has no picture yet. ${data.turn_trouble}`));
+    }
     jobs.replaceChildren(...waiting);
-    // Left alone when nothing changed, so that an open description stays open.
-    const list = JSON.stringify(data.pictures);
-    if (list !== shownList) gallery.replaceChildren(...data.pictures.map(card));
-    shownList = list;
+    earlier.hidden = !data.earlier_turns;
+    earlierTitle.textContent = `Pictures of earlier turns: ${data.earlier_turns}`;
+    earlierMore.hidden = data.earlier_turns <= wanted;
+    renderGallery(earlierGallery, data.earlier);
+    renderGallery(gallery, data.pictures);
     withheld.hidden = !data.withheld;
     withheld.textContent = data.withheld
       ? `${data.withheld} more behind “Show secrets”.` : "";
+  }
+
+  const large = el("dialog", { className: "pic-large" });
+  document.body.append(large);
+
+  /** The picture of a turn, larger, with what can be done about it. */
+  function enlarge(picture) {
+    const problem = el("p", { className: "pic-message bad", hidden: true });
+    const act = (label, path, data, question) => {
+      const button = el("button", { type: "button", textContent: label });
+      button.addEventListener("click", async () => {
+        if (question && !window.confirm(question)) return;
+        button.disabled = true;
+        try {
+          await ask(path, { id: picture.id, ...data });
+          large.close();
+        } catch (error) {
+          problem.textContent = error.message;
+          problem.hidden = button.disabled = false;
+        }
+      });
+      return button;
+    };
+    const close = el("button", { type: "button", className: "main", textContent: "Close" });
+    close.addEventListener("click", () => large.close());
+    large.setAttribute("aria-label", picture.alt);
+    large.replaceChildren(el("img", { src: picture.address, alt: picture.alt }), problem,
+      el("div", { className: "pic-buttons" },
+        act(picture.shown ? "Hide from players" : "Show to players", "/show", { shown: !picture.shown }),
+        act("Remove", "/remove", {}, "Remove this picture for good?"), close));
+    large.showModal();
+    close.focus();
+  }
+
+  // The story is drawn again and again. The same element does not load its picture anew.
+  const inLog = new Map();
+  function inStory(picture) {
+    const key = JSON.stringify(picture);
+    if (inLog.has(key)) return inLog.get(key);
+    // Afterwards, when the new story with its new elements is on the page.
+    queueMicrotask(() => {
+      for (const [old, node] of inLog) if (!node.isConnected) inLog.delete(old);
+    });
+    const { address, alt, width, height, shown } = picture;
+    const button = el("button", { type: "button", className: "pic-story" },
+      el("img", { loading: "lazy", alt: "", width, height, src: address }),
+      shown ? null : el("span", { textContent: "Players do not see this yet" }));
+    button.dataset.key = `Picture|${address}`;
+    button.setAttribute("aria-label",
+      `${alt}: show the picture larger${shown ? "" : ". Players do not see it yet"}`);
+    button.addEventListener("click", () => enlarge(picture));
+    inLog.set(key, button);
+    return button;
   }
 
   async function refresh() {
@@ -257,7 +342,7 @@ export function mountPictures(root, { secrets = () => false } = {}) {
     const withSecrets = secrets();
     if (showsSecrets && !withSecrets) forgetSecrets();
     try {
-      const data = await ask(`?secrets=${withSecrets ? 1 : 0}`);
+      const data = await ask(`?secrets=${withSecrets ? 1 : 0}&earlier=${wanted}`);
       if (mine === latest && withSecrets === secrets()) render(data);
     } catch (error) {
       if (mine === latest) say(error.message, true);
@@ -265,5 +350,5 @@ export function mountPictures(root, { secrets = () => false } = {}) {
   }
 
   refresh();
-  return { refresh };
+  return { refresh, inStory };
 }

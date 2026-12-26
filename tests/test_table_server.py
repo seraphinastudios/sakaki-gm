@@ -6,10 +6,11 @@ import threading
 import time
 
 import pytest
-from table_campaign import SECRET, Dice, Script, attack, campaign, check, verdict
+from table_campaign import SECRET, Dice, Pair, Script, attack, campaign, check, sees, verdict
 
-from sakaki_gm.table import host, server, store
-from sakaki_gm.table.__main__ import _is_public_url, _seat_link, _write_links, main
+from sakaki_gm.table import engine, host, server, store
+from sakaki_gm.table.__main__ import _is_public_url, _seat_link, _wanted_seat, _write_links, main
+from sakaki_gm.table.helper import Helper
 from sakaki_gm.table.host import Busy, Table
 from sakaki_gm.table.seats import SeatError, Seats
 from sakaki_gm.table.server import make_server
@@ -134,7 +135,7 @@ def test_two_players_play_a_turn(play):
 
 
 def test_players_never_receive_secrets(play):
-    script = Script([verdict(ruling="Snikket hides", possible=False, reason="not possible here")])
+    script = Script([verdict(ruling="Snikket hides")])
     table, ids, gm, player = play(script)
     page, _ = player("Zoey", ids.tess)
     streams = {"player": page.events(), "gm": gm.events("/api/gm/events"),
@@ -276,7 +277,7 @@ def test_a_refused_action_tells_only_that_player(play):
 
 
 def test_undo_and_retell(play):
-    script = Script([verdict(checks=[attack(target="Odile")])], ["First.", "Second."])
+    script = Script([verdict(checks=[attack(target="Odile")])], ["Odile falls.", "Down she goes, Odile."])
     table, ids, gm, player = play(script, 15, 2)
     page, _ = player("Zoey", ids.tess)
     act(page, ids.tess, "I stab.")
@@ -284,7 +285,7 @@ def test_undo_and_retell(play):
     ready(table)
     assert gm.ask("POST", "/api/gm/retell")[0] == 200
     wait_for(lambda: page.ask("GET", "/api/state")[1]["log"][-1:] and
-             page.ask("GET", "/api/state")[1]["log"][-1]["text"] == "Second.")
+             page.ask("GET", "/api/state")[1]["log"][-1]["text"] == "Down she goes, Odile.")
     ready(table)
     state = page.ask("GET", "/api/state")[1]
     assert len(state["log"]) == 3 and state["here"][0]["condition"] == "down"
@@ -340,7 +341,7 @@ def test_pictures_reach_the_page(play, monkeypatch):
         {"title": "Plot", "text": "A torn map.", "picture": None}]
     fake = SimpleNamespace(for_state=lambda _table: {
         "scene": "/pictures/a", "people": {ids.odile: "/pictures/b"},
-        "handouts": {1: "/pictures/c"}})
+        "handouts": {1: "/pictures/c"}}, put_in_log=lambda _table, _db, _lines: None)
     monkeypatch.setattr(page_state, "part", lambda name: fake if name == "pictures" else None)
     state = page.ask("GET", "/api/state")[1]
     assert (state["scene_picture"], state["here"][0]["picture"], state["handouts"][0]["picture"]
@@ -387,6 +388,17 @@ def test_half_an_emoji_harms_nobody(play):
     assert avery.ask("POST", "/api/join", {"token": "\ud83d"})[0] == 400
 
 
+def test_a_code_can_be_typed_at_the_join_page(play):
+    table, ids, gm, _player = play(Script([]))
+    assert gm.ask("GET", "/join") == gm.ask("GET", "/join/K7QM-2XWD-9HTR")
+    made = gm.ask("POST", "/api/gm/seats", {"name": "Zoey", "characters": [ids.tess]})[1]
+    assert made["link"].endswith(f"/join/{made['code']}")
+    page = Page(gm.port)
+    typed = made["code"].lower().replace("-", " ")
+    assert page.ask("POST", "/api/join", {"token": typed})[0] == 200
+    assert page.ask("GET", "/api/state")[1]["campaign"] == table.number == 1
+
+
 def test_cookies_of_other_programs_and_tables_do_not_matter(play):
     _table, ids, _gm, player = play(Script([]))
     page, _ = player("Zoey", ids.tess)
@@ -396,12 +408,12 @@ def test_cookies_of_other_programs_and_tables_do_not_matter(play):
         assert page.ask("GET", "/api/state")[0] == 200
 
 
-def test_a_restart_ends_the_game_masters_session(tmp_path):
-    seats = Seats(tmp_path / "seats.json")
-    seats.add("Zoey", [1])
-    session = seats.gm_join(seats.gm_secret)
-    assert seats.is_gm(session) and not Seats(tmp_path / "seats.json").is_gm(session)
-    assert Seats(tmp_path / "seats.json").all()[0].name == "Zoey"
+def test_a_restart_ends_the_game_masters_session(play):
+    table, _ids, _gm, _player = play(Script([]))
+    app = server.App(table, ["127.0.0.1"], 1)
+    session = app.gm_join(app.gm_secret)
+    assert app.is_gm(session) and not app.is_gm("") and not app.is_gm("guess")
+    assert not server.App(table, ["127.0.0.1"], 1).is_gm(session)
 
 
 def test_a_seat_that_cannot_be_stored_is_not_changed(tmp_path, monkeypatch):
@@ -512,7 +524,7 @@ def test_nobody_waits_for_the_recap(play, monkeypatch):
 
     monkeypatch.setattr(turns, "RECAP_AFTER_LINES", 1)
     recapper = Slow([], ["They met Odile."])
-    table, ids, _gm, player = play(Script([verdict(), verdict()]), recapper=recapper)
+    table, ids, _gm, player = play(Script([verdict(), verdict()]), helper=Helper(recapper))
     page, _ = player("Zoey", ids.tess)
     act(page, ids.tess)
     wait_for(lambda: len(page.ask("GET", "/api/state")[1]["log"]) == 2)
@@ -521,7 +533,7 @@ def test_nobody_waits_for_the_recap(play, monkeypatch):
     table.undo()
     assert time.monotonic() - start < 2
     recapper.go.set()
-    wait_for(lambda: not table._recap_runs.is_set())
+    wait_for(lambda: not table.helper.find("recap", (1, None)).runs)
     # The story it was made from is gone, so this recap is thrown away.
     assert table.call(lambda engine: store.load_scene(engine.db).recap) == ""
     act(page, ids.tess, request="r2")
@@ -588,6 +600,39 @@ def test_events_are_numbered_and_a_page_can_join_in_the_middle(play):
     assert stream.queue.get(timeout=1)[1] == "status"
 
 
+@pytest.mark.parametrize("late", [False, True])
+def test_a_correction_reaches_the_pages_and_the_log(play, monkeypatch, late):
+    go = threading.Event()
+
+    def checked():
+        go.wait(5)
+        return ({"sentences": {"2": {"who": "", "gets": "golden key", "is": "invented"}}},
+                {"2": {"wrong": True, "better": "He nods."}})
+
+    monkeypatch.setattr(engine, "CHECK_SECONDS", 0.05 if late else 5)
+    script = Pair([verdict()], ["Tess waits. He gives her a golden key."], views=[sees("I wait.")], checks=[checked])
+    table, ids, _gm, player = play(script)
+    page, _ = player("Zoey", ids.tess)
+    stream = table.open_stream(None, secrets=False)
+    act(page, ids.tess)
+    if late:
+        ready(table)
+        assert page.ask("GET", "/api/state")[1]["log"][-1]["text"].endswith("golden key.")
+    go.set()
+    wait_for(lambda: (log := page.ask("GET", "/api/state")[1]["log"]) and log[-1]["text"] == "Tess waits. He nods.")
+    ready(table)
+    seen = []
+    while not stream.queue.empty():
+        seen.append(stream.queue.get()[1:])
+    kinds = [kind for kind, _data in seen]
+    if late:  # the pages may show the next turn already, so they only load the log again
+        assert "corrected" not in kinds
+    else:
+        assert json.loads(dict(seen)["corrected"])["changed"] == ["He nods."]
+        assert kinds.index("told") < kinds.index("corrected")
+    assert kinds[-1] == "changed"
+
+
 def test_looking_changes_nothing(play):
     table, ids, _gm, _player = play(Script([]))
 
@@ -601,14 +646,15 @@ def test_looking_changes_nothing(play):
 
 def test_seats_from_the_start_command(play, tmp_path, capsys):
     table, ids, _gm, _player = play(Script([]))
-    app = server.App(table, ["lyra"], 80)
-    assert {"lyra", "lyra:80"} == app.hosts
+    app = server.App(table, ["tablehost"], 80)
+    assert {"tablehost", "tablehost:80"} == app.hosts
     for text, characters in (("Zoey", []), ("zoey = tess", [ids.tess]), ("Zoey", [ids.tess]),
                              ("Zoey=Bram, Tess", [ids.tess, ids.bram])):
-        assert _seat_link(table, app, text).startswith("http://lyra:80/join/")
+        link, trouble = _seat_link(table, app, *_wanted_seat(text))
+        assert link.startswith("http://tablehost:80/join/") and not trouble
         assert [s.characters for s in table.seats.all()] == [characters]
-    with pytest.raises(SeatError, match="Odile"):
-        _seat_link(table, app, "Zoey=Odile")
+    with pytest.raises(SeatError, match="needs a name"):
+        _wanted_seat("=Tess")
     (tmp_path / "no.db").write_text("not a campaign, but long enough to look like a file")
     for arguments in ([str(tmp_path / "gone.db")], [str(tmp_path / "no.db")],
                       [str(table.campaign)], [str(table.campaign), "--port", "70000"],
@@ -669,6 +715,25 @@ def test_a_seat_gets_other_characters_and_keeps_its_page(play):
     assert [c["id"] for c in page.ask("GET", "/api/state")[1]["mine"]] == [ids.bram]
     assert act(page, ids.bram)[0] == 202
     ready(table)
+
+
+@pytest.mark.parametrize("change", ["remove", "link", "characters"])
+def test_a_request_that_was_held_open_counts_as_of_its_end(play, change):
+    script = Script([verdict()])
+    table, ids, gm, player = play(script)
+    page, _ = player("Zoey", ids.tess)
+    home = f"127.0.0.1:{page.port}"
+    body = json.dumps({"character": ids.tess, "text": "I burn the inn.", "request": "r1"}).encode()
+    head = (f"POST /api/act HTTP/1.1\r\nHost: {home}\r\nOrigin: http://{home}\r\nCookie: {page.cookie}\r\n"
+            f"Content-Length: {len(body)}\r\n\r\n").encode()
+    with socket.create_connection(("127.0.0.1", page.port), timeout=10) as line:
+        line.sendall(head + body[:-1])
+        time.sleep(0.3)  # until the server waits for the last byte
+        what = {"seat": 1, "characters": [ids.bram]} if change == "characters" else {"seat": 1}
+        assert gm.ask("POST", f"/api/gm/seats/{change}", what)[0] == 200
+        line.sendall(body[-1:])
+        status = int(line.recv(100).split()[1])
+    assert status == (403 if change == "characters" else 401) and script.referee == []
 
 
 def test_an_undone_character_leaves_its_seat(play):
