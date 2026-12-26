@@ -276,29 +276,39 @@ def test_a_story_is_told_again_when_the_game_master_changed_what_it_tells_of(tmp
     assert ("silver bell" in [i["name"] for i in store.load_scene(db).by_id(ids.tess).items]) is not matters
 
 
-@pytest.mark.parametrize("action, reason", [
-    ("I throw my dagger at the wall.", "not theirs"),
-    ("I quickly draw my dagger!", "not theirs"),
-    ("I hand Bram my dagger.", "not theirs"),
-    ("I cut the rope with my dagger.", "not theirs"),
-    ("I ask Odile for my dagger.", ""),
-    ("I grab my dagger and throw it.", ""),
-    ("I throw my mug at the dagger.", ""),
-    ("I raise my hand to the dagger.", ""),
-    ("I throw Odile's dagger at the wall.", ""),
-    ('I say: "I throw my dagger."', ""),
+@pytest.mark.parametrize("action, refused", [
+    ("I throw my dagger at the wall.", True),
+    ("I quickly draw my trusty dagger!", True),
+    ("I hand Bram my dagger.", True),
+    ("I cut the rope with my dagger.", True),
+    ("I ask Odile for my dagger.", False),
+    ("I grab my dagger and throw it.", False),
+    ("I throw my knife at the target.", False),
+    ("I raise my mug and drink.", False),
+    ("I raise my hand to the dagger.", False),
+    ("I show my friends the dagger on the wall.", False),
+    ("I throw Odile's dagger at the wall.", False),
+    ('I say: "I throw my dagger."', False),
 ])
-def test_only_what_the_list_gives_a_hero_is_theirs(tmp_path, action, reason):
-    game, db, ids, _rng = table(tmp_path, 1)
+def test_what_a_hero_gave_away_is_gone(tmp_path, action, refused):
+    _game, db, ids, _rng = table(tmp_path, 1)
     scene = store.load_scene(db)
     tess, odile = scene.by_id(ids.tess), scene.by_id(ids.odile)
-    names = store.known_names(db, scene)
-    assert prompts.not_there(scene, tess, {"Tess"}, action, names) is None
-    odile.items, tess.items = tess.items, []
-    refused = prompts.not_there(scene, tess, {"Tess"}, action, names)
-    assert (refused or {"reason": ""})["reason"] == reason
-    if refused:
-        assert "Odile" not in str(rules.refusal(refused, "Tess"))
+    dagger = next(item for item in tess.items if item["name"] == "Dagger")
+
+    def answer(given):
+        return prompts.uses_what_is_gone(scene, tess, {"Tess"}, action, given)
+
+    assert answer({dagger["id"]}) is None  # it came back
+    tess.items.remove(dagger)
+    odile.items.append(dagger)
+    assert answer(set()) is None  # never theirs, as far as anybody knows
+    said = answer({dagger["id"]})
+    assert bool(said) == refused
+    if said:
+        assert str(rules.refusal(said, "Tess")) == "Tess does not have that now."
+        tess.items.append({**dagger, "name": "Silver dagger", "id": "another"})
+        assert answer({dagger["id"]}) is None
 
 
 @pytest.mark.parametrize("action, refused", [
@@ -307,27 +317,39 @@ def test_only_what_the_list_gives_a_hero_is_theirs(tmp_path, action, reason):
     ('"Odile, what do you think?"', True),
     ("I whisper to Odile that it is cold.", True),
     ("I ask Bram about Odile.", False),
-    ("I ask Bram whether we should ask Odile.", False),
-    ("I walk to the inn and ask Odile for a room.", False),
-    ("I talk to Odile's horse.", False),
-    ("I shout for Odile.", False),
+    ("I ask Bram and Odile what they think.", False),
+    ("I look for Odile.", False),
     ("Where is Odile?", False),
 ])
-def test_nobody_talks_to_somebody_at_another_place(tmp_path, action, refused):
-    game, db, ids, _rng = table(tmp_path, 1)
+def test_nobody_answers_from_another_place(tmp_path, action, refused):
+    _game, db, ids, _rng = table(tmp_path, 1)
     names = store.known_names(db, store.load_scene(db))
+    reacts = {**prompts.no_verdict(""), "reaction": {"character": "Odile"}}
 
-    def answer(known, **changes):
+    def answer(verdict=reacts, known=names, **changes):
         scene = store.load_scene(db)
-        odile = scene.by_id(ids.odile)
-        for key, value in changes.items():
-            setattr(odile, key, value)
-        return prompts.not_there(scene, scene.by_id(ids.tess), {"Tess"}, action, known)
+        scene.location = "The inn"
+        for key, value in {"visible": False, "here": False, "place": "The far mill", **changes}.items():
+            setattr(scene.by_id(ids.odile), key, value)
+        return prompts.answered_from_afar(scene, action, verdict, known)
 
-    gone = {"visible": False, "here": False, "place": "The far mill"}
-    assert answer(names) is None
-    said = answer(names, **gone)
+    said = answer()
     assert (str(rules.refusal(said, "Tess")) if said else "") == ("Odile is not here." if refused else "")
-    # Hidden here, or never met: that is not for the players to learn.
-    assert answer(names, visible=False, lurks=True) is None
-    assert answer({}, **gone) is None
+    assert answer(place="The inn, common room") is answer(place="The inn entrance") is answer(place="") is None
+    assert answer(here=True) is answer(lurks=True) is answer(known={}) is None  # not for the players to learn
+    assert answer({**reacts, "reaction": None}) is answer({**reacts, "move": {"place": "The far mill"}}) is None
+
+
+def test_a_refused_turn_leaves_nothing_behind(tmp_path):
+    game, db, ids, _rng = table(tmp_path, 1)
+    scene = store.load_scene(db)
+    dagger = next(item["id"] for item in scene.by_id(ids.tess).items if item["name"] == "Dagger")
+    game._verdict = lambda *_args: {**prompts.no_verdict(""), "item": {
+        "change": "gives", "when": "always", "check": None, "name": "Dagger", "who": "Tess", "id": dagger, "to": "Odile"}}
+    game.take_turn(ids.tess, {ids.tess}, "I give Odile my dagger.")
+    assert store.given_away(db, ids.tess) == {dagger} and not store.given_away(db, ids.bram)
+    asked, before = [], list(db.iterdump())
+    game._verdict = lambda *_args: asked.append(1)
+    with pytest.raises(rules.TurnRefused, match="Tess does not have that now."):
+        game.take_turn(ids.tess, {ids.tess}, "I throw my dagger at the wall.")
+    assert not asked and list(db.iterdump()) == before

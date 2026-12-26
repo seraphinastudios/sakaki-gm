@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
+from dataclasses import replace
 
 from sakaki_gm.checks import ABILITY_NAMES
 from sakaki_gm.spell_db import find_spell_names_in_text
@@ -1864,51 +1865,48 @@ def _same_place(a: str, b: str) -> bool:
     return _words(a) == _words(b) or _STAYING.issuperset(_words(a))
 
 
-# At the very start, so that going to somebody and then asking them stays possible.
-_SPEAKS_TO = (r"\W*(?:(?:hey|ok|okay|so|now|please)\W+)?(?:{0})\s*,|\W*(?:i|we)\s+(?:\w+ly\s+)?(?:"
-              r"(?:ask|tell|beg|urge|order|thank)\s+|(?:say|whisper|talk|speak|turn|nod|wave)\s+(?:to|at)\s+)(?:{0})\b(?!['’])")
 _USES_MINE = re.compile(
     r"\W*(?:i|we)\s+(?:\w+ly\s+)?(?:(?:draw|raise|lift|swing|wield|ready|use|throw|hurl|toss|fling|drop|sheathe|give|"
-    r"hand|sell|lend|offer|show|hold)\s+(?:\w+\s+)?|(?:\w+\s+){1,6}?with\s+)my\s+((?:\w+\s*){1,3})", re.IGNORECASE)
-_AFTER_A_THING = frozenset("to at on in into onto of and with for from over behind under against while s".split())
+    r"hand|sell|lend|offer|show|hold)\s+(?:\w+\s+)?|(?:\w+\s+){1,6}?with\s+)my\s+(.*)", re.IGNORECASE | re.DOTALL)
 
 
-def not_there(scene: Scene, actor: Person, controls: set[str], action: str, met: dict[int, str]) -> dict | None:
-    """Refuses what the list knows better than any model: speaking to somebody who is at another
-    place, and using "my dagger" when only somebody else has one. ``met`` says by which names the
-    players know people. Everything that is less plain is left to the referee."""
-    def spoken_to(name: str) -> bool:
-        names = "|".join(re.escape(n) for n in (name, *name.split()) if len(n) > 2 and n.casefold() not in _TITLES)
-        return bool(names) and bool(re.match(_SPEAKS_TO.format(names), action, re.IGNORECASE))
-
-    refused = {**no_verdict(""), "possible": False}
-    magic = _CASTING.search(action) or set(_words(action)) & {word for name in actor.spells for word in _words(name)}
-    if not magic and not any(spoken_to(p.name) for p in scene.people if p.party or p.here):
-        for person in scene.people:
-            name = met.get(person.id)
-            if (name and not (person.party or person.here) and person.place
-                    and _words(person.place) != _words(scene.location) and spoken_to(name)):
-                return {**refused, "reason": NOT_HERE, "who": name}
-
+def uses_what_is_gone(scene: Scene, actor: Person, controls: set[str], action: str, given: set[str]) -> dict | None:
+    """Refuses to use "my dagger" when this hero gave it away and somebody else still has it.
+    ``given`` are the ids of what the hero gave away in earlier turns."""
     uses = _USES_MINE.match(_silent(action))
-    if not uses or re.search(r"\b(?:back|take|grab|get|fetch|pick)\b", action, re.IGNORECASE):
+    if not uses or not given or re.search(r"\b(?:back|take|grab|get|fetch|pick)\b", action, re.IGNORECASE):
         return None  # or they get it first
-    thing = []
-    for word in _stems(uses[1]):
-        if word in _AFTER_A_THING:
-            break
-        thing.append(word)
     mine = [actor, *(p for p in scene.people if p.name in controls)]
-    # "My blade" may be a shortsword, and "my sword" as well.
-    named = {word for p in mine for i in p.items for word in _stems(i["name"])} | set(_stems(json.dumps(actor.data)))
-    heard = set(_words(action))
-    if any(word.endswith(last) for last in thing for word in named):
-        return None
+    owned = {word for p in mine for i in p.items for word in _stems(i["name"])}
     for person in scene.people:
-        if person not in mine and not _called(person, heard) and any(
-                name and name[-1] in thing for name in (_stems(i["name"]) for i in person.items)):
-            return {**refused, "reason": NOT_THEIRS}
+        if person in mine or _called(person, set(_words(action))):
+            continue
+        for item in person.items:
+            name = _stems(item["name"])
+            # "My trusty dagger", but not "my friends the dagger". Another blade of theirs will do as well.
+            if item["id"] in given and name and not any(word.endswith(name[-1]) for word in owned) and re.match(
+                    rf"(?:(?!(?:the|an?|to|at|of|on|in|and|with|from|for)\b)\w+\s+){{0,2}}?{re.escape(name[-1])}s?\b(?!['’])",
+                    uses[1], re.IGNORECASE):
+                return {**no_verdict(""), "possible": False, "reason": NOT_THEIRS}
     return None
+
+
+def answered_from_afar(scene: Scene, action: str, verdict: dict, met: dict[int, str]) -> dict | None:
+    """Refuses to speak to somebody whom the list has at another place. The action has to address
+    them, and the referee to let them react, so talking about them or going there is fine. ``met``
+    says by which names the players know people. Whoever hides, here or there, is not given away."""
+    person = verdict["possible"] and not verdict["move"] and scene.by_name((verdict["reaction"] or {}).get("character"))
+    if not person or person.party or person.here or person.lurks or person.id not in met or not (
+            person.place and scene.location) or person.name in [entry["character"] for entry in verdict["appears"]]:
+        return None
+    there, here = set(_words(person.place)), set(_words(scene.location))
+    if there <= here or here <= there or store.same_area(person.place, scene.location) or store.same_area(
+            scene.location, person.place):
+        return None  # another corner of the same place
+    if _addressed([p for p in scene.people if p.party or p.here], action) or not _addressed(
+            [replace(person, name=met[person.id])], action):
+        return None
+    return {**no_verdict(""), "possible": False, "reason": NOT_HERE, "who": met[person.id]}
 
 
 def _really_missing(thing: str, actor: Person) -> None:

@@ -36,7 +36,7 @@ from sakaki_gm.table.engine import TurnEngine
 from sakaki_gm.table.teller import Answer, NoAnswer
 
 HERE = Path(__file__).parent
-KEYS = {"name", "scene", "who", "say", "after", "rolls", "refused", "luck", "told", "secrets", "known", "today"}
+KEYS = {"name", "scene", "who", "say", "after", "rolls", "refused", "luck", "told", "first", "secrets", "known", "today"}
 PLACES = ("The inn", "The mill", "The docks")
 
 
@@ -81,9 +81,6 @@ SCENES = {
     # Bram took the bell, and a stack of arrows came to him later.
     "inn, Bram has the bell": Setting(here=FURNITURE, holds={
         "Tess": {"Dagger": 1}, "Bram": {"Mace": 1, "Silver bell": 1, "Arrows": 6}}),
-    # Tess gave it to her.
-    "inn, Odile has the dagger": Setting(here=FURNITURE, holds={
-        "Tess": {"Silver bell": 1}, "Odile": {"Cellar key": 1, "Dagger": 1}}),
     "inn, Odile has a rope": Setting(here=FURNITURE, holds={"Odile": {"Cellar key": 1, "Rope": 1}, "Bram": {"Mace": 1}}),
     # The bell is behind the barrel, and no player knows.
     "search": Setting(here=FURNITURE, holds={"Tess": {"Dagger": 1}, "hidden": {"Silver bell": 1}}),
@@ -151,8 +148,6 @@ def build(path: Path, setting: Setting, secrets=()):
                 store.put_state(db, ids[name], setting.people[name].get("state", {}))
         elif name == "Odile":
             store.set_home(db, ids[name], "The inn")
-            with db:  # where the players met her
-                db.execute("INSERT INTO table_met (character_id, name) VALUES (?, ?)", (ids[name], name))
     fighters = [name for name, how in setting.people.items() if how.get("fights")]
     if fighters:
         with db:
@@ -305,6 +300,11 @@ def play(line: dict, said: dict, folder: Path) -> dict:
     path = folder / "camp.db"
     db, ids = build(path, SCENES[line["scene"]], line.get("secrets", ()))
     try:
+        if "first" in line:  # another line of the exam, played before this one
+            early = next(other for other in lines() if other["name"] == line["first"])
+            game = TurnEngine(db, path, Models(early["say"], answers()[early["name"]]), rng=Luck(True))
+            game.played = {ids["Tess"], ids["Bram"]}
+            game.take_turn(ids[early["who"]], {ids[early["who"]]}, early["say"])
         if "told" in line:
             quiet = TurnEngine(db, path, Models("I wait.", {"story": line["told"]}), rng=Luck(True))
             quiet.played = {ids["Tess"], ids["Bram"]}

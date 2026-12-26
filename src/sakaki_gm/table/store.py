@@ -287,6 +287,13 @@ def known_names(db, scene) -> dict[int, str]:
             **{person.id: person.name for person in scene.people if person.seen}}
 
 
+def given_away(db, character_id: int) -> set[str]:
+    """The ids of all things that this hero ever gave to somebody."""
+    return {row[0] for row in db.execute(
+        "SELECT json_extract(outcome, '$.item.id') FROM table_turns WHERE status='done' "
+        "AND json_extract(outcome, '$.item.change')='gives' AND json_extract(outcome, '$.item.holder')=?", (character_id,))}
+
+
 def travel(db, place: str, along=()) -> None:
     """The party goes there, with whom it takes along. The others stay where they are and
     can be met again. Part of a larger transaction."""

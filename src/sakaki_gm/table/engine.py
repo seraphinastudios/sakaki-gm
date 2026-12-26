@@ -210,8 +210,9 @@ class TurnEngine:
                     else rules.lie_still(scene, actor, self.rng)
                 )
             else:
-                verdict = prompts.not_there(scene, actor, mine, action, store.known_names(self.db, scene)) or (
-                    self._verdict(scene, actor, mine, action))
+                verdict = prompts.uses_what_is_gone(
+                    scene, actor, mine, action, store.given_away(self.db, actor.id)) or self._verdict(scene, actor, mine, action)
+                verdict = prompts.answered_from_afar(scene, action, verdict, store.known_names(self.db, scene)) or verdict
                 if not verdict["possible"]:
                     raise rules.refusal(verdict, actor.name)
                 if scene.fight or _strikes(verdict, scene):

@@ -113,11 +113,12 @@
  "arrow count": {"referee": {"involves": ["look"]}, "judge": {}},
  "rope looked at": {"referee": {}, "judge": {}},
  "story of old": {"referee": {"involves": ["talk"]}, "judge": {"speaks_to": "Odile"}},
+ "dagger to Odile": {"referee": {"item": {"thing": "dagger", "change": "gives", "when": "always", "check": "none"}}, "judge": {}},
  "dagger given away": {"referee": {"involves": ["skill"], "checks": [{"id": "c1", "character": "Tess", "kind": "skill", "skill": "Athletics", "ability": "none", "difficulty": "easy", "weapon": "none", "target": "none"}]}, "judge": {}},
  "stab with a dagger given away": {"referee": {"involves": ["skill"], "checks": [{"id": "c1", "character": "Tess", "kind": "skill", "skill": "Athletics", "ability": "none", "difficulty": "easy", "weapon": "none", "target": "none"}]}, "judge": {}},
  "dagger asked back": {"referee": {"involves": ["talk"]}, "judge": {}},
  "dagger still there": {"referee": {"involves": ["skill"], "checks": [{"id": "c1", "character": "Tess", "kind": "skill", "skill": "Athletics", "ability": "none", "difficulty": "easy", "weapon": "none", "target": "none"}]}, "judge": {}},
- "Odile asked from the mill": {"referee": {"involves": ["talk"], "reaction": {"character": "Odile", "weapon": "unarmed", "target": "none"}}, "judge": {"only_asks": true}},
+ "Odile asked from the mill": {"referee": {"involves": ["talk"], "reaction": {"character": "Odile", "weapon": "unarmed", "target": "Tess"}}, "judge": {"only_asks": true}},
  "Bram asked about Odile": {"referee": {"involves": ["talk"]}, "judge": {"only_asks": true}},
  "to Odile and asked": {"referee": {"involves": ["travel"], "move": {"place": "The inn", "when": "always", "check": "none"}}, "judge": {"leaves": true}},
  "alone to the mill": {"referee": {"involves": ["travel"], "move": {"place": "The mill", "when": "always", "check": "none"}}, "judge": {"leaves": true}}
