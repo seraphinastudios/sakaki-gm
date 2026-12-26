@@ -116,7 +116,7 @@ def play(tmp_path):
         db.close()
         table = Table(path, script or Script([]), rng=Dice(*dice), helper=Helper(world))
         web, app = make_server(table, "127.0.0.1", 0, ["127.0.0.1"])
-        threading.Thread(target=web.serve_forever, daemon=True).start()
+        threading.Thread(target=web.serve_forever, args=(0.01,), daemon=True).start()
         running.append((web, app))
         gm = Browser(web.server_address[1])
         gm.campaign = 1

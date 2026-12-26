@@ -19,7 +19,8 @@ with every part it touches.
 | Pictures | `table/pictures.py`, `table/web/pictures.js`, `pictures.css` |
 | Fights and magic | `table/rules.py`, `prompts.py`, `engine.py`, `store.py`, `combat.py` |
 
-Tests are named `tests/test_table_<part>.py`. A part that needs something from
+Tests are named `tests/test_table_<part>.py`. Those of the [list of the world](world-list.md) are named
+`tests/test_world_<part>.py`: the name decides which job on GitHub runs a file. A part that needs something from
 another part's file asks for it instead of editing there.
 
 ## Threads

@@ -10,22 +10,48 @@ permissions:
   contents: read
 
 jobs:
-  tests:
-    name: Tests
+  part:
+    name: ${{ matrix.part }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # Every test file belongs to exactly one part: Desk takes what the others leave.
+        include:
+          - part: World
+            files: tests/test_world_*.py
+          - part: Table
+            files: tests/test_table_*.py
+          - part: Desk
+            files: --ignore-glob=*/test_world_*.py --ignore-glob=*/test_table_*.py
+            packages: python3-tk xvfb
+            screen: xvfb-run --auto-servernum
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install Python, Tk and a virtual display
+      - name: Install Python, and for the desk Tk and a virtual display
         run: |
           sudo apt-get update
-          sudo apt-get install --yes --no-install-recommends python3-venv python3-tk xvfb
+          sudo apt-get install --yes --no-install-recommends python3-venv ${{ matrix.packages }}
       - name: Install the package
         run: |
           python3 -m venv .venv
           .venv/bin/python -m pip install --disable-pip-version-check --editable '.[dev]'
       - name: Run the tests
-        run: xvfb-run --auto-servernum .venv/bin/python -m pytest -q
+        # In memory: on the runner's disk every saved turn waits for the disk.
+        env:
+          TMPDIR: /dev/shm
+        run: ${{ matrix.screen }} .venv/bin/python -m pytest -q --durations=10 --basetemp=/dev/shm/tests ${{ matrix.files }}
+
+  tests:
+    name: Tests
+    if: always()
+    needs: part
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: All parts passed
+        run: test "${{ needs.part.result }}" = success

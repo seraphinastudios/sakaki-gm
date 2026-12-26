@@ -72,7 +72,7 @@ def two(tmp_path):
         db.close()
         table = Table(path, script, rng=Dice(), **options)
         web, app = make_server(table, "127.0.0.1", 0, ["127.0.0.1"])
-        threading.Thread(target=web.serve_forever, daemon=True).start()
+        threading.Thread(target=web.serve_forever, args=(0.01,), daemon=True).start()
         running.append((web, app))
         assert second_campaign(tmp_path, app.shelf) == 2
         gm = Browser(web.server_address[1])

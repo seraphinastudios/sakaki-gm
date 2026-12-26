@@ -60,7 +60,7 @@ def server():
             pass
 
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    threading.Thread(target=httpd.serve_forever, args=(0.01,), daemon=True).start()
     settings = {"base_url": f"http://127.0.0.1:{httpd.server_port}/v1", "api_key": "k"}
     yield replies, asked, settings
     httpd.shutdown()

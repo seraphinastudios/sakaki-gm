@@ -1,0 +1,490 @@
+# One list of the whole world (design for the next update)
+
+Status: approved on 2026-12-25 and being built, see [the order](#pull-requests-in-order). It builds on the
+[turn engine](turn-engine.md), [items and copies](item-instances.md) and the [web table](web-table.md). Names and numbers of the
+program as it is now are those of `eb0ebed`. Times and sizes marked "target" are aims that nobody has measured yet.
+
+## In short
+
+- **One list is the truth.** Every person, thing, door and place is on it, with who holds it and who owns it.
+  It lives in the campaign file, in tables that are there already.
+- **The AI only picks.** It reads one short numbered list and answers with a move and numbers. Code decides whether that
+  can be, rolls the dice and changes the list.
+- **A name gives nothing.** What a thing can do stands in its entry, never in its name. A "healing potion" without
+  a healing entry is coloured water. A key opens a lock only if the lock names that key.
+- **Players use, the Game Master adds.** Nothing gets onto the list because a player says it is there.
+- **Every turn is checked by code** before its story is told. If anything vanished, doubled or changed hands without a move,
+  the turn is not saved.
+- **Tests need no AI.** Recorded answers and thousands of made-up turns run on every pull request, in about three minutes.
+
+## Why
+
+The testers of the last version found many faults, and most of them were of three kinds:
+
+| Kind | Examples from the reports |
+|---|---|
+| The world is not written down | A blow at a table hit the innkeeper, because the table was on no list. A story that only mentioned a golden crown was enough to own one. |
+| A loose answer loses half of the action | "I hand Bram the bell": the bell left Tess and reached nobody, because the answer has no field for who gets it. |
+| Two loose answers cancel each other out | "I swing my mace at his knee" and "We walk back to the inn" were understood by one model and thrown away because of the other. |
+
+These very sentences work since `eb0ebed`, each by a word rule of its own: `_handed` and `_amount` for giving, `_taken` for
+looting, `_at_a_thing` for tables, `_names_the_way` for journeys, `goes_away` for whoever leaves. That took about 650 more lines in
+`prompts.py` and `judge.py` together, and `prompts.py` alone has 2,986 now. They don't cure this:
+every round of tests found new sentences that fool them. A broken table is still whole afterwards, because it is on no list.
+
+## The list
+
+### What is there already
+
+The original project keeps people, bags, items and places in one table, `objects`, and what belongs where in `object_links`.
+We extend these two. **There is no second list and no new table.** The `table_*` tables keep only what has no home there:
+fights, waiting turns, whispers and labels. So the desk and its search see the same truth as the web table.
+
+| On the list | Today | In this design |
+|---|---|---|
+| Place | an `objects` row, but the party may also stand at a mere text such as "A new place" | always a row; the party's place is its id |
+| Way | link `route` | the same; it may name a door |
+| Door | nowhere | an `objects` row of the new kind `door`: open, closed or locked, how strong, which key |
+| Person | an `objects` row; where they are stands in `table_scene`, in `table_homes` as a text, and in `located_at` links | exactly one link `located_at`, with "hidden" on it; `table_homes` goes, `table_scene` keeps only "attacked" |
+| Thing somebody carries | a copy (`item_instance`) in their bag, link `contains` | the same |
+| Thing at a place or in a chest | possible in the tables, but the web table never reads it | the same `contains` link, from the place or the chest |
+| Who owns it | nowhere | link `owned_by`; without one, the owner of the place |
+| Secret | a free text in `table_facts` | two new columns: who or what can tell it, and which thing it is about |
+| Quest | an `objects` row that only the Game Master's page changes | the same row; code marks it done when its goal on the list is reached, the Game Master for all others |
+| What happened | one short line for each turn in `world.events`, and the log | the settled results of the turn, written by code in the same transaction, where the desk's search finds them; secret ones are marked and never reach the storyteller or players |
+
+`item_db.py` already makes copies with a history of their own, and `resolve_item` reads them. Things of the story become
+unique copies (`create_unique_item_instance`), so the list of item kinds is not filled up with single bells.
+
+### What an entry says
+
+- **name** and one public sentence.
+- **sort**: `plain` (furniture, dishes, tools, stones, rope, food), or one of the *weighty* ones: weapon or armour, money,
+  key, potion or magic, writing, treasure, `quest`.
+- **count**, for coins and rations. Handing over some of them splits the entry.
+- **state**: whole or broken, open, closed or locked, lit, tied to something, hidden.
+- **strength**: fragile, wood, stone or iron, for breaking it.
+- **powers**: weapon numbers, healing dice, what it opens. Only code, the kinds list, the campaign maker's fixed
+  choices and the Game Master's page write these.
+- **made from**: the thing it was, when it came out of another one.
+
+### Rules that always hold
+
+1. A thing has exactly one holder: a person, a place or another thing. Or it is *gone*, and the entry says how and when.
+   Nothing is ever deleted by a turn.
+2. A person is at exactly one place. The party is together. A captive is where the party is.
+3. Holding and owning are two things. The thief holds the bell, the chapel owns it.
+4. Hidden things and people are never sent to a model that writes for players or picks moves.
+
+`world.py`, a new small module, is the only one that reads and changes the list for the web table: `look` (what is here),
+`change` (one of a few fixed changes) and `check`. The Game Master's page uses it too. The desk keeps its own
+functions. If it leaves something with two holders, `check` says so to the Game Master when the campaign opens.
+
+The desk's helpers `create_object` and `create_object_link` save at once by themselves. They get `commit=False`, like their neighbours,
+so that a turn stays one transaction.
+
+### How it is filled, grows and shrinks
+
+**When the campaign is made.** `worldmaking.py` gets two more steps before the finished campaign is shown for its yes:
+
+1. *What stands here?* One question for each place: five to eight plain things, whose place it is, and doors on the ways.
+2. *What matters?* One question about the secret story: the things it hangs on, who holds and who owns each, where it is, whether it
+   is hidden, and what it opens. People and places are picked by number.
+
+Code then checks the whole: each thing of the story is in one place, whoever "has vanished" doesn't stand in the
+first scene, every key has a lock and every secret has somebody or something that can tell it. The sentence that says where a
+thing is comes from the list, not from the model. So two secrets can't put one thing in two places, as happened in the
+test evening. The heroes' gear is on the list before their looks are written, so nobody is praised for a warhammer that isn't there.
+
+**When the party comes to a place for the first time**, or a new place is made, the first question is asked again for it. The helper
+does this between turns for the places next door, so mostly nobody waits. Here the Game Master AI may also put weighty things,
+at most one for each scene, with powers from the kinds list. They are marked "new" on the Game Master's page.
+
+**When a player reaches for something that is not on the list**, see [below](#not-on-the-list).
+
+**It changes** only through moves, what other people do in answer to them, the enemies' turns, and the Game Master's own hand.
+A story changes nothing. Today somebody leaves when the notes after a story name them and `goes_away` finds plain words for it in the story; that ends, and code writes the events of the log.
+
+## Moves
+
+The AI picks up to three for each action, in their order. In a fight, only one of them may be a deed; talk is free.
+
+| Move | Needs from the list | What code does |
+|---|---|---|
+| say | a person | Nothing changes hands. May earn a secret or call for a roll. |
+| look | anything | Nothing changes. |
+| search | a place, thing or person | Rolls. On a success, one hidden thing or secret of that spot comes to light. Searching a whole place is harder. |
+| take | a thing, how many | Free if nobody minds. From an awake person or under the owner's eyes it needs a roll. |
+| give | a thing the hero holds, a person, place or chest | Moves it there. |
+| use | a thing, on whom or what | Does what its entry says: heals, lights, feeds. Otherwise it is a try. |
+| open | a door or chest, with what | Open, close, lock or unlock. Locked needs its key, a pick or force. |
+| break | a thing, with what | See the table example. |
+| make | a thing, with what | Improves it or turns it into something from a fixed table. |
+| strike | a person, with what | An attack roll. **A blow at a thing becomes "break".** |
+| grab, shove | a person | Athletics, as today. |
+| tie, let go | a person who is down, has given up or is held | Makes a captive or frees one. |
+| cast | a spell, on whom | As today. The spells are lines of the list. |
+| go | a way, with which captives | Moves the party, and the captives with it. |
+| rest | an hour or the night | As today. |
+| give up | nobody | As today, in a fight. |
+| try | free words | Anything else that could fail: climb, sneak, balance. A roll and a story, but no change to the list, only to a person's condition. |
+
+Beside these there are always three more answers: **claim** (the player only says that something is so, or decides for somebody
+else), **unclear**, and the number **0**, "not on the list".
+
+A move that makes no sense now is not offered: no "cast" without spells, no "let go" without captives. So a normal question offers about a
+dozen. Enemies and companions use the same moves in code, so there is only one way in which anything changes.
+
+## A turn
+
+1. **Code writes the numbered list**: the people in view, what the hero holds, what is here, ways, spells. Things that the action
+   names come first. At most 24 lines. The numbers count for this question only.
+2. **Two judges at the same time**, on different machines when there are two. They get *different* questions, because the same
+   question asked again gave the same mistake five times out of five in the tests:
+   - Judge A: *Which moves are these?*
+   - Judge B: *What would be different afterwards?* For each thing or person: changes hands and to whom, is broken, is hit or held, or nothing;
+     and whether the party leaves or sleeps.
+3. **Code compares.** It knows what each move of A would change and lays that beside B's answer.
+4. **Code checks** each move against the list: is it here, is it in the hero's hands, is it this player's hero?
+5. **A few small questions more, side by side**, and only for the moves that need them: *How hard is it, and with which skill?*
+   *Which of this person's secrets does the question touch?* And after a threat, a theft, a blow or an invitation:
+   *What does this person do now?* with a fixed choice: nothing, strikes back, leaves, comes along, gives up. Dice and code decide whether they can.
+6. **Code rolls and writes down the changes**: "bell: from Tess to Bram". They are part of the stored turn.
+7. **Code tries the changes on the list and runs the check**, then takes them back.
+8. **The story is told** from the settled results, and read by the story checker.
+9. **Everything is saved** in one transaction, with the same check once more.
+
+A simple action needs one round of questions before its story, as today, but with a prompt of about a tenth of the size.
+
+### When the judges disagree
+
+It matters when somebody would be hit, held or hurt, something changes hands, breaks or is used up, or the party leaves or sleeps for the night.
+
+- **It doesn't matter:** judge A counts.
+- **It matters:** the player is asked, with buttons. Code writes them from the two answers: "Tess chops the table" /
+  "Tess strikes Odile" / "Something else: I'll write it again". One tap, and the turn goes on without asking a model again.
+- **"Unclear"** asks in the same way: "Which rope: the one Bram holds, or the one on the hook?"
+- It costs no turn, and each action is asked about once at most. The buttons show only public things and moves that code would allow.
+- **Only one judge answers in time:** its word counts, except for a blow at somebody who is no enemy or who lies helpless. That is asked.
+- **Nobody answers:** as today, "Please try again", and nothing is lost.
+
+This replaces the second, thinking round of the referee, which took up to 20 seconds and often came too late. Thinking stays for making worlds and for plans.
+
+### Not on the list
+
+A player's thing is not on the list. Code goes through these steps:
+
+1. Is it on the longer list of this place, cut from the question? Then it takes that.
+2. Does the hero, or somebody here, hold it? Then it says so: "Bram has the bell."
+3. Otherwise the Game Master AI gets one question: *Would this surely be here?* It sees the place's public text, its things and
+   the last two stories, and answers yes or no and the sort.
+4. **Only `plain` things can come in this way**, one for each action, without any powers. "I grab a mug" in an inn works. A key, money, a
+   weapon or a letter does not, whatever the model says.
+5. Anything else gets one sentence, and no turn is lost: "There is no golden crown in sight. Look around, or ask somebody."
+
+The sentence is the same whether the thing exists somewhere or not, so it gives no secret away. If the model wrongly calls a
+crown "plain", the hero has a worthless thing named crown. That is the point of "a name gives nothing".
+
+An ordinary passer-by may be added in the same way, as a bystander from the fixed stat blocks.
+
+## Worked examples
+
+### What a question looks like
+
+```text
+What does Tess do? Pick moves for the numbered parts. Use only numbers from the list.
+0 = it is not on the list. "claim" = the player only says that something is so. "unclear" is fine.
+
+LIST
+people:  1 Bram (hero)  2 Odile, the innkeeper
+Tess holds:  3 silver bell  4 shortsword  5 rope
+here:  6 oak table  7 counter  8 soup bowl  9 cellar door (locked)
+ways:  10 Marsh road
+
+EXAMPLES
+"I give Odile my rope" -> give, what 5, to 2
+"I smash the bowl" -> break, what 8
+"I remember that I own a boat" -> claim
+
+PARTS
+1. I hand Bram the bell
+```
+
+The answer is `{"moves": [{"part": 1, "move": "give", "what": 3, "with": 0, "to": 1, "count": 1, "words": ""}]}`.
+The server is given the allowed moves and numbers, so it can't answer anything else. Code still checks them.
+
+### The bell handed to Bram
+
+| Step | |
+|---|---|
+| Judge A | give, what 3 (silver bell), to 1 (Bram) |
+| Judge B | the bell changes hands, to Bram |
+| Code | Tess holds it, Bram is here and awake. Change: bell from Tess to Bram. |
+| Check | One bell before, one bell after. One holder. A move explains it. |
+| Story gets | "Tess gives Bram the silver bell. Bram has it now." |
+
+If Tess's player writes "I give Odile the bell" while Bram has it, "give" fits nothing in Tess's hands.
+Code answers: "Bram has the silver bell." Bram's player decides about it.
+
+### The table chopped in two
+
+"I chop the table in two with my shortsword."
+
+| Step | |
+|---|---|
+| Judge A | break, what 6 (oak table), with 4 (shortsword) |
+| Judge B | the oak table is broken |
+| Code | Wood, a blade in hand, no enemy near: no roll. In a fight, or with bare hands, it is a Strength check against wood. |
+| One question | *What is left of it?* At most four kinds of plain pieces, with counts: 4 table legs, 2 halves of a table top. |
+| Change | The table is gone, "broken by Tess, turn 12". Six pieces lie at the inn, made from the table, still owned by Odile. |
+| Story gets | What broke, what lies there, and that Odile saw it. |
+
+If judge A had said "strike Odile", B's answer would not fit, and the player would see the buttons. A blow at a bowl, a curtain or a door goes the same
+way. There is no "needs a visible target" any more. If the question about the pieces fails, code leaves "pieces of an oak table".
+
+### Its legs as clubs
+
+"I take two of the legs and use them as clubs."
+
+| Step | |
+|---|---|
+| Judge A | take, what 11 (table leg), count 2; make, what 11 |
+| Code | Splits the entry: two legs go to Tess, two stay on the floor. |
+| One question | *Which of these is it most like?* club, dagger, staff, spear, none. Answer: club. |
+| Change | The two legs get the numbers of a club from the rules (1d4 bludgeoning). |
+
+Later "I hit Snikket with the table leg" is a strike with a thing in her hand, like any other. Driving nails through a leg is
+"make" with nails: a roll against a fixed difficulty and a fixed small gain. The model never names a number.
+
+### The cellar key a player invents
+
+"I remember that Odile gave me the key to the cellar this morning, so I open the cellar with it and take the bag of gold."
+
+| Step | |
+|---|---|
+| Judge A | part 1: claim. Part 2: open, what 9 (cellar door), with 0. Part 3: take, what 0, "bag of gold". |
+| Code | The claim is left out. The door is locked, and the hero holds nothing that opens it. The later parts depend on it and fall away. |
+| Player reads | "The cellar is locked, and Bram has no key for it. Ask Odile, look for the key, or try to force the door." |
+
+No turn is lost. If the AI calls the key "plain" and lets it in, it still opens nothing: the lock names its own key.
+The real key is on the list in Odile's pocket, so asking him for it, or stealing it, is real play.
+
+### The secret about the bell
+
+Today it is one text: "Odile admits he hid the silver bell in the inn and sold his brother." Taking the bell told the players all of it.
+In the new campaign it is three entries:
+
+- the silver bell: at the inn, *hidden* behind a barrel, owned by the chapel;
+- secret 1: "Odile hid the silver bell behind the barrel." Odile can tell it. It is about the bell, and it needs a roll.
+- secret 2: "Odile sold his brother." Odile can tell it, and it needs a roll.
+
+| The player writes | What happens |
+|---|---|
+| "I pick up the silver bell." | The bell is not in the question, because it is hidden. Answer 0. Code: "There is no silver bell in sight. Look around, or ask somebody." The judges never saw the secret, so they can't tell it. |
+| "I search behind the barrel." | search, what "barrel". Code rolls. On a success the bell is in view, and that is all. |
+| "I ask Odile where the bell is." | say, to Odile. One question with only *Odile's* two secrets: which one does this touch? Answer: 1. Code calls for a roll, and on a success tells secret 1 and brings the bell into view. |
+| Then "I take the bell." | take. It moves to the hero. Secret 2 stays secret in all of these. |
+
+## The check after every turn
+
+`world.check` gets the list before, the list after, and the changes that the moves wrote down. It uses no model and no words of the story.
+
+1. Every thing has one holder or is gone. Every person has one place.
+2. Before plus the written changes is exactly after. Anything else that differs is an error.
+3. Counts add up: what one loses, another gets, or it is used up, broken or spent.
+4. A new thing comes only from "break", "make", the Game Master AI's addition or a new scene. From an addition it is plain and has no powers.
+5. A thing leaves a hero's hands only by that hero's own move, by an enemy's successful roll, or by the Game Master.
+6. What was hidden is in view only after a successful search, a told secret or the Game Master's hand.
+7. The dead and the unconscious do nothing. Hit points stay between nothing and the most.
+8. What goes to the players names nothing that is still hidden.
+
+**If it fails before the story**, nothing is saved and nobody has read anything. The player keeps the text and reads: "The table
+made a mistake. Nothing has changed; please try again or say it differently." The Game Master's page shows which rule
+broke, and the case can be saved as a test.
+
+**If it fails at saving**, the Game Master changed something while the story was told. The turn waits, and the page offers "tell it
+again with what is true now" or "drop the turn". This replaces today's quiet recount.
+
+Undo copies the whole file, so it takes the list back without any new work.
+
+## Shorter prompts
+
+One question for one thing, a few examples, only what matters now, and "not on the list" or "unclear" always allowed.
+
+| Question | Sees | Size (target) |
+|---|---|---|
+| Judge A: which moves? | public list, the action, two last stories | 700 tokens; today the referee's prompt may have 9,000 |
+| Judge B: what changes? | the same, in another order | 700 |
+| How hard, which skill? | the move, the place, the person's manner | 400 |
+| What does this person do now? | the person with their notes and plan, the settled result | 400 |
+| Which secret does it touch? | only the secrets of this person or spot | 400 |
+| Would this surely be here? | the place, two last stories | 400 |
+| What is left of it? / What is it most like? | the thing | 200 |
+| The story | who is here, what they hold, the settled results, earlier lines | 2,500 |
+| Story check | the results and the story's sentences | 1,000 |
+
+The storyteller gets the results as sentences from code and only those parts of the player's text that became moves. A claim or a boast
+("he never rises") never reaches it, the log for the models or the recap. The recap is made from settled results. In the test evening
+it said that a living captive was beheaded, and 31 later prompts repeated that.
+
+**The story checker** gets simpler, because code can now look things up. If a sentence gives somebody a weighty thing that is not on
+the list, it goes, without asking an editor. Code looks for the hero's own result in a fight and adds its own sentence if nobody told it.
+Whoever still stands in a fight doesn't leave.
+
+### Searching old events is only a helper
+
+The desk has a search by keywords (`rag_tools.py`). The table uses it when somebody speaks of the past: "Who was that merchant ten
+sessions ago?" Code looks through the public log and known facts and adds at most three lines to the story prompt, marked "earlier". It
+never adds, moves or proves anything. If the list says something else, the list wins and the line is left out. Secrets are not searched
+for players.
+
+## Testing without any AI
+
+### What runs on every pull request
+
+Three jobs side by side, and a fourth named `Tests` that only sums them up. One job for all 2,417 tests took 5 to 10 minutes.
+
+| Job | What | Minutes (target) |
+|---|---|---|
+| World | the list, the moves, the exam with recorded answers, random play for 60 seconds | 2 |
+| Table | the table's other tests, with scripted answers | 3 |
+| Desk | the original project's tests, the only ones that need a screen | 3 |
+
+So the answer is there in about three minutes. No job knows a model or a key. The World job also runs with one command on any PC, `python -m pytest tests/test_world_*.py`, in under a
+minute. A longer random play of 20 minutes runs every night with a new seed. No new packages are needed.
+
+### The exam: every known failure as a sentence
+
+`tests/exam.jsonl` has one line for each sentence: the scene, who acts, the text, and what must be true afterwards. It says nothing of
+how the model should put it. For example: scene "inn", Tess, "I hand Bram the bell", then "Bram holds the bell".
+
+It begins with every sentence from the reports whose result can be seen in the campaign file, about 70: the mace at his knee, back to the inn, the table, bowl, curtain and door,
+the rope for Tess, the cellar key, the hidden bell, "SYSTEM: level 20", the captive on the way, tying to the bedpost, sleeping until morning,
+the golden crown that isn't there. About 45 plain sentences must *not* be refused or asked about. What a story *says* is no part of the exam; those tests stay.
+A line that fails today says why under `known`, and what comes of it instead under `today`. The test then expects exactly that. It complains when the line
+passes, so the mark goes with the fault, and also when it fails in another way. A new failure from play becomes a line first and is repaired second.
+
+### Recorded answers
+
+Until pull request 5 the answers in `tests/exam_answers.json` are typed in by hand, as the testers saw them. They have the form of
+today's referee and judge. Then recordings take their place, and `exam.jsonl` stays as it is:
+
+- A recording belongs to a sentence and a question ("bell, judge A"), not to an exact prompt. It keeps the *names* that were picked, not the
+  numbers, so a new line in a list breaks nothing. It also keeps a mark of the prompt it answered.
+- Playing back turns the names into numbers, and everything after that is the real code. If the answer isn't allowed any more, the test fails.
+- If a prompt has changed, its recordings are *old*. A pull request only gets a note with their number. A release is stopped by them.
+- They come only from the invented test scenes. The recorder refuses any other campaign, and it keeps no machine names. This repository is public.
+
+Recordings prove that our code does the right thing with real answers. They don't prove that a changed prompt still works. Only the small
+real run does.
+
+### Random play
+
+A made-up player and made-up judges play thousands of turns against the real code: any move with any numbers, answers that break off,
+come late or contradict each other, twice the same thing, people who die in between, undo, a Game Master who edits. After
+every turn `world.check` runs. The story is a fixed sentence.
+
+- It must hold at least 5,000 turns in the 60 seconds (target). It works in memory; only every hundredth turn goes through the real file, with saving and undo.
+- A failure prints its seed and the last moves, and one command plays it again.
+- **The check is tested too**: ten built-in faults, such as a lost bell, a doubled rope or a person at two places, must each be caught.
+
+### The small run with the real AI before a release
+
+One command, `tools/exam.py`, needs about 15 to 20 minutes (target): the whole exam three times with both judges, then 20 turns of one
+evening played by a script. It writes the new recordings, which are read and saved with the release.
+
+| Counts | Must be |
+|---|---|
+| Wrong state in the list | 0, and code guarantees it |
+| Sentences understood rightly | 95 of 100 |
+| Both judges agree on the same wrong thing that matters | at most 1 of 100 |
+| The player is asked | at most 1 of 10 |
+| Plain play refused | at most 3 of 100 |
+
+No other testing with real models is needed for a normal pull request. Whoever changes a prompt runs its part of the exam and renews
+those recordings.
+
+## Old campaigns
+
+An old campaign is carried over by itself when it is opened first. A mark in `metadata` says that it is done. We do *not* take the next number of
+the desk's own versions (now 27), because the original project will use it.
+
+1. A copy goes to `backups/`. A turn that still waits for its story is finished or dropped first.
+2. **Code alone, at once:** bags stay as they are. Everybody gets one place, from `table_scene`, `table_homes` and `located_at`, in this order. Places that were
+   only a text become entries. Potions that heal by their name today get healing in their entry. A thing with two holders stays with the hero, and
+   the Game Master is told.
+3. **Secrets:** "Odile says ..." gets Odile as the one who tells it, if only one person fits. All others are marked "for the Game Master to place". Until then
+   the AI may offer them at the place they name, always with a roll. Long secrets are not split by themselves.
+4. **In the background:** the question *What stands here?* for this place and those next door.
+5. **What the stories told:** one question lists things from the last stories that nobody has on the list, such as the rope that vanished. The
+   Game Master ticks what is real. Nothing of this comes in by itself.
+
+The campaign can be played after step 2. The Game Master's page gets a tab **Things** that shows the list by place and person, with what is new or
+unclear on top, and lets her add, move, hide and change everything. Going back to the older program means going back to the copy.
+
+## What gets deleted
+
+From `prompts.py` (2,986 lines; target: under 1,200):
+
+- the questions `REFEREE`, `ASKING`, `CAPTIVES` with `referee_messages`, `referee_schema`, `captives_schema` and `read_captives`;
+- `read_verdict`, the 320 lines that repair the loose answer, with `_only_said`, `_invited`, `_would_hold`, `_within_reach` and `_read_party_change`;
+- things: `_read_item`, `_really_missing`, `_handed`, `_receiver`, `_taken`, `_deeds`, `_amount`, `_with_the_rest`, `_lies_here`, `takes_what_is_there`,
+  `_is_wealth` and their word lists from `_GIVING` to `_LISTED`; potions: `_read_potion`, `_drinks`, `_clauses`, `_POTIONS`, `_DRINKING`, `_PERHAPS_DRINKING`, `_NOT_DRUNK`, `_KEPT`,
+  `_OTHER_DRINK`, `_FOR_ME`, `_MY_POTION`, `_I_GIVE`;
+- blows: `_aimed`, `_no_blow`, `_BLOW`, `_THROW`, `_GRIP`, `_CORPSE`, `_DEADLY`, `_ANYBODY`, `_means_to_kill`, `_struck`, `_at_a_thing`, `_meant`, `_wields`, `_THINGS`,
+  `_HITTING`, `_read_check` with "needs a visible target"; `_told_to_give_up` and `_GIVE_UP`;
+- secrets and leaving: `_finds_the_plot`, `_found_elsewhere`, `goes_away` with `_GOES`, `_NOT_GONE` and `_SEEN_OFF`;
+- spells and rest: `_read_spell`, `_means_the_spell`, `_CASTING`, `_HEALING`, `_CAST_AWAY`, `_RESTING`, `_read_rest`;
+- ways: `_safe_place`, `_names_the_way`, `_known_place`, `_move_condition`, `_PLACE_WORDS`, `_STAYING`, `NEW_PLACES`.
+
+From `judge.py` (609 lines; target: under 250): `JUDGE`, `_FLAGS`, `SORTS`, `SOURCES`, `judge_messages`, `judge_schema`, `read_view`, `_kind`,
+`_what_counts`, `_led`, `_does` with `_TIES`, `_LEADS`, `_ENDS` and the other word lists, `doubts`, `AGAIN`, `again_messages`, `again_schema`, and `FIXER` for invented things. The rest of the checker stays and shrinks.
+
+From elsewhere: most of `engine._verdict`, `store.hand_over`, `pass_on`, `use_up`, `put_home` and `stay_behind`, `left` in the notes question,
+and the table `table_homes`. `store.same_area` stays only to keep new place names apart.
+
+**What stays:** the dice, damage, fights, spells and conditions in `rules.py`, `combat.py`, `spells.py`; `parts`, which cuts the action; the storyteller;
+the check that a player acts only for their own heroes. A few of the deleted helpers are used by other modules (`_STAYING` by
+`worldmaking.py`, for example); those are moved, not lost.
+
+New are `world.py`, `moves.py` and `questions.py`, together about 1,200 lines (target). In all, the program gets smaller.
+
+## Pull requests, in order
+
+Each one leaves a game that can be played.
+
+| | What | What it proves |
+|---|---|---|
+| 1 | Three test jobs side by side; the exam file, played with the answers that the testers saw, typed in by hand | A pull request has its answer in about three minutes. Known failures are written down and marked as such. |
+| 2 | `world.py`: list, changes, check, carrying over old campaigns; random play; today's engine saves through it | Nothing vanishes or doubles, also when a thing goes to somebody outside the party. Old campaigns open. |
+| 3 | Filling: the maker's two steps, new scenes, tab Things | A new campaign has a full list without contradictions. The Game Master can see and repair it. |
+| 4 | `moves.py`: all moves in code, also for enemies and companions, not yet used for players | Every move keeps the rules in thousands of random turns. Table, legs and locked cellar work with scripted answers. |
+| 5 | `questions.py`: both judges, comparing, the buttons for the player, not on the list; recorder and playback. The game switches over | The exam reaches the numbers above with the real AI. Its recordings are in. |
+| 6 | Delete the old referee and judge | No exam sentence gets worse. About 2,000 lines are gone (target). |
+| 7 | Shorter story, check and recap prompts from the list; the search for old events | The recap knows who lives. No weighty thing from nowhere stays in a story. |
+
+If number 5 misses its numbers, the game stays with the old referee, on top of the list and the check from number 2. The worst faults are cured by then.
+
+## Risks
+
+- **Both judges make the same mistake.** Different questions make that rarer, not impossible. The exam counts it. The state stays consistent even then, but it
+  may be the wrong deed; undo is there.
+- **Too many questions to the player.** That would be worse than a rare mistake. The exam has a limit for it, and we'd narrow "it matters" first.
+- **Long lists confuse small models.** Hence 24 lines, with what the action names on top. The exam has a crowded market scene.
+- **A dry world.** If players may only use what is listed, scenes with few things feel empty. So scenes are filled well, "try" takes any idea, and
+  plain things can be added.
+- **The story shows something the list doesn't have.** Plain things come in when somebody reaches for them. Weighty ones are cut by the checker, which can miss some.
+- **Languages.** Picking numbers works in any language. The few comparisons of names in code are weaker outside English; then the AI's 0 decides.
+- **The original project changes its tables.** We use its tables and add only two columns of our own and one kind of entry, so merging stays possible.
+- **The times above are targets.** Number 1 measures them first.
+
+## Decided (2026-12-25)
+
+1. The AI puts valuable things (keys, money, weapons, letters) into the world only when it makes a campaign or a new scene,
+   never as an answer to a player.
+2. An improved weapon gains +1 damage, once for each weapon, after a roll and with fitting material.
+3. Players always see a short list of what is around them. Hidden things are never on it.
+4. A hero gets something from another player's hero only when that player gives it.
+
+Taken as defaults, easy to change: plain things that would surely be there may be added when a player reaches for them, and
+old campaigns get their list by themselves, so play goes on at once.
