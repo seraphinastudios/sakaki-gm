@@ -296,7 +296,9 @@ def test_the_desk_does_not_take_things_for_ways(tmp_path):
 
 @pytest.mark.parametrize("listed, said, meant", [
     ("Bell", "bell rope", False), ("Bell rope", "bell", False), ("Oak table", "oak table leg", False),
-    ("Bell", "old silver bell", True), ("Old silver bell", "bell", True), ("Bell", "bell on the counter", True)])
+    ("Bell", "old silver bell", True), ("Old silver bell", "bell", True), ("Bell", "bell on the counter", True),
+    ("Silver bell", "bell on the counter", True), ("Silver bell", "Bell from the counter", True),
+    ("Knife with a bone handle", "knife", True), ("Flask of water", "flask of oil", False)])
 def test_which_thing_is_meant(listed, said, meant):
     assert bool(prompts._meant_thing([{"name": listed}], said)) is meant
 
@@ -305,6 +307,8 @@ def test_what_everybody_sees_goes_before_what_is_hidden():
     things = [{"name": "Letter", "hidden": True}, {"name": "Sealed letter", "hidden": False}]
     assert prompts._meant_thing(things, "letter")["name"] == "Sealed letter"
     assert prompts._meant_thing(things[:1], "letter")["hidden"]
+    things = [{"name": "Bell", "hidden": False}, {"name": "Silver bell", "hidden": True}]
+    assert prompts._meant_thing(things, "silver bell")["hidden"], "but not when just that one was named"
 
 
 @pytest.mark.parametrize("called", ["sickle", "rusty sickle"])
