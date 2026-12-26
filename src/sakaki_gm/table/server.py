@@ -443,6 +443,8 @@ class Handler(BaseHTTPRequestHandler):
         table = self.app.table  # once, because another campaign may be opened meanwhile
         seat = self._who(route.who, table)
         data = self._body(route.max_body) if method == "POST" else {}
+        if method == "POST":
+            seat = self._who(route.who, table)  # the body may come slowly, and the seat be gone by then
         if method == "GET":
             _fits(table, query.get("campaign", table.number))
         elif route.who != "public":

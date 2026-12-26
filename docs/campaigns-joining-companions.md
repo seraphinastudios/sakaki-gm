@@ -183,7 +183,8 @@ approved at once and arrives by the same path.
 - **One character, one seat.** A claim fails if somebody else was faster.
 - **Taking over** goes through the waiting room or the GM's page and needs no arrival. **Handing back:** "Give Mira
   back" on the player's page, the GM, or removing the seat. A guest who played nobody else
-  is back in the waiting room at once and can choose again.
+  is back in the waiting room at once and can choose again. So is every seat, also one made by hand, whose last character
+  is removed from the campaign or goes with an undo.
 - **Somebody is away in a fight:** on a companion, the GM's Skip reads "Let the AI play this turn". There is
   no timer, because a locked phone also looks like somebody who is gone. When the seat itself lets go of the
   companion in the middle of their turn, the AI plays that turn at once.

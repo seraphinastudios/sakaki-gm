@@ -677,6 +677,32 @@ def test_a_seat_made_by_hand_waits_too_after_giving_its_only_character_back(play
     assert [c["id"] for c in waiting(page)["companions"]] == [ids.odile]
 
 
+@pytest.mark.parametrize("by_undo", [False, True])
+def test_a_seat_made_by_hand_waits_too_when_its_only_character_is_removed(play, by_undo):
+    app, ids, gm = play(Script([verdict()]), prepare=companion)
+    character = ids.odile
+    if by_undo:
+        app.table.play(lambda engine: engine.take_turn(ids.tess, {ids.tess}, "I wait."))
+        ready(app.table)
+
+        def join(engine):
+            with engine.db:
+                return engine.db.execute(
+                    "INSERT INTO characters (name, data, campaign_role) VALUES ('Nell', '{}', 'player')").lastrowid
+        character = app.table.call(join)
+    _status, made = gm.ask("POST", "/api/gm/seats", {"name": "Zoey", "characters": [character]})
+    page = Browser(app.port)
+    page.ask("POST", "/api/join", {"token": made["code"]})
+    assert mine(page) == ["Nell" if by_undo else "Odile"]
+    if by_undo:
+        app.table.undo(lose_edits=True)
+    else:
+        assert gm.ask("POST", "/api/gm/people/remove", {"id": character})[0] == 200
+    state = wait_for(lambda: page.ask("GET", "/api/waiting")[0] == 200 and waiting(page))
+    assert state["state"] == "draft" and page.ask("GET", "/api/state")[0] == 403
+    assert gm.ask("GET", "/api/gm/seats")[1]["seats"][0]["waiting"] is True
+
+
 def test_two_players_cannot_look_like_one(play):
     app, _ids, gm = play(Script([]))
     code = invite(gm)

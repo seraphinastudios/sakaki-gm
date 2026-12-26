@@ -468,8 +468,9 @@ class Room:
 
     def bring_in_line(self, engine) -> None:
         """The campaign says who is in, also after an undo, a dropped turn or a restart."""
-        self.table.seats.keep_characters(
-            {row["id"] for row in engine.db.execute("SELECT id FROM characters")})
+        for seat in self.table.seats.keep_characters(
+                {row["id"] for row in engine.db.execute("SELECT id FROM characters")}):
+            self.choose_again(seat)
         self._tidy()
         self._look_who_is_in(engine)
         for seat in self.table.seats.all():

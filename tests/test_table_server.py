@@ -717,6 +717,25 @@ def test_a_seat_gets_other_characters_and_keeps_its_page(play):
     ready(table)
 
 
+@pytest.mark.parametrize("change", ["remove", "link", "characters"])
+def test_a_request_that_was_held_open_counts_as_of_its_end(play, change):
+    script = Script([verdict()])
+    table, ids, gm, player = play(script)
+    page, _ = player("Zoey", ids.tess)
+    home = f"127.0.0.1:{page.port}"
+    body = json.dumps({"character": ids.tess, "text": "I burn the inn.", "request": "r1"}).encode()
+    head = (f"POST /api/act HTTP/1.1\r\nHost: {home}\r\nOrigin: http://{home}\r\nCookie: {page.cookie}\r\n"
+            f"Content-Length: {len(body)}\r\n\r\n").encode()
+    with socket.create_connection(("127.0.0.1", page.port), timeout=10) as line:
+        line.sendall(head + body[:-1])
+        time.sleep(0.3)  # until the server waits for the last byte
+        what = {"seat": 1, "characters": [ids.bram]} if change == "characters" else {"seat": 1}
+        assert gm.ask("POST", f"/api/gm/seats/{change}", what)[0] == 200
+        line.sendall(body[-1:])
+        status = int(line.recv(100).split()[1])
+    assert status == (403 if change == "characters" else 401) and script.referee == []
+
+
 def test_an_undone_character_leaves_its_seat(play):
     table, ids, _gm, player = play(Script([verdict()]))
     page, _ = player("Zoey", ids.tess)

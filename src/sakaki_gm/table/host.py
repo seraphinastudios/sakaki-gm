@@ -496,8 +496,10 @@ class Table:
     def _forget_undone_people(self, engine) -> None:
         """Their numbers are given out again, and must not reach the old player."""
         try:
-            self.seats.keep_characters(
+            emptied = self.seats.keep_characters(
                 {row["id"] for row in engine.db.execute("SELECT id FROM characters")})
+            for seat in emptied if self.guests else ():
+                self.guests.choose_again(seat)
         except (OSError, sqlite3.Error):
             # The change itself is done. The seats can be set by hand.
             traceback.print_exc()

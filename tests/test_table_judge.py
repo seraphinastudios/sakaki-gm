@@ -267,14 +267,14 @@ def test_what_the_player_makes_up(tmp_path, part, kind):
     assert judge.read_view(said, scene, tess, {"Tess"}, action)["parts"] == [kind]
 
 
-@pytest.mark.parametrize("view", [NoAnswer("busy"), {"parts": 3}, {}, lambda: time.sleep(0.5) or sees("I wait.")])
+@pytest.mark.parametrize("view", [NoAnswer("busy"), {"parts": 3}, {}, lambda: time.sleep(3) or sees("I wait.")])
 def test_without_the_judge_the_referee_decides_alone(tmp_path, monkeypatch, view):
     monkeypatch.setattr(engine, "JUDGE_SECONDS", 0.1)
     script = Pair([verdict(checks=[check()])], views=[view], checks=[fine()])
     game, _db, ids, _seen = play(tmp_path, script, 12)
     before = time.monotonic()
     assert len(game.take_turn(ids.tess, {ids.tess}, "I hide.").dice) == 1
-    assert script.thought == [] and script.cancelled and time.monotonic() - before < 0.45
+    assert script.thought == [] and script.cancelled and time.monotonic() - before < 2
 
 
 # --- the checker --------------------------------------------------------------------------

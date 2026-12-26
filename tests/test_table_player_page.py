@@ -774,21 +774,21 @@ def test_the_gms_pictures_keep_their_elements_and_earlier_turns(tmp_path):
                     "show": False, "all": 20, "end": True}
 
 
-def gm_page(tmp_path, scenario, state="", seconds=8):
+def gm_page(tmp_path, scenario, state="", seconds=8, seat=""):
     """Plays a scenario on the Game Master's page, with a campaign that is empty at first."""
     return browse(tmp_path, scenario, before="""
       const gm = {seq: 1, campaign: 1, status: "ready", acting: "", live: null, paused: false, log: [],
         party: [], here: [], exits: [], known: [], quests: [], handouts: [], conditions: [],
         location: "Inn", place_text: "", world_text: "", turn: null, pending: null, fight: null,
         notice: "", %s};
-      const seats = [{id: 7, name: "Avery", online: true, characters: []}];
+      const seats = [{id: 7, name: "Avery", online: true, characters: []}%s];
       window.fetch = async (address, options) => {
         if (options.method === "POST") { server.posts.push([address, JSON.parse(options.body)]); return reply({}); }
         const path = new URL(address, location.href).pathname;
         return path.endsWith("/state") ? reply(gm) : path.endsWith("/seats") ? reply({seats})
           : path.endsWith("/campaigns") ? reply({campaigns: [], making: null, made: null}) : reply({}, 404);
       };
-    """ % state, page=(WEB / "gm.html").read_text(encoding="utf-8").replace(
+    """ % (state, seat), page=(WEB / "gm.html").read_text(encoding="utf-8").replace(
         '<script src="/static/gm.js"', '<script type="module" src="/test.js"></script><script src="/static/gm.js"'), seconds=seconds)
 
 
@@ -814,6 +814,20 @@ def test_a_new_owner_is_led_to_the_campaigns_and_a_whisper_is_confirmed(tmp_path
     assert seen["post"] == ["/api/gm/whisper", {"seat": 7, "text": "Psst.", "campaign": 1}]
     assert (seen["notice"], seen["shown"], seen["look"]) == ("Avery has your message.", True, "good")
     assert seen["gone"]
+
+
+def test_removing_a_player_says_what_becomes_of_the_character(tmp_path):
+    seen = gm_page(tmp_path, """
+      for (const name of ["Avery", "Nia"]) {
+        const card = [...$("seat-list").querySelectorAll("article")].find((card) => card.textContent.includes(name));
+        [...card.querySelectorAll("button")].find((button) => button.textContent.startsWith("Remove")).click();
+        await later(100);
+        results[name] = document.querySelector("dialog[open]").textContent;
+        document.querySelector("dialog[open]").close();
+      }
+    """, seat=', {id: 8, name: "Nia", waiting: true, characters: []}')
+    assert "at once. The character stays." in seen["Avery"] and "is gone" not in seen["Avery"]
+    assert "at once, and the character is gone." in seen["Nia"] and "stays" not in seen["Nia"]
 
 
 def test_the_gm_reads_whose_story_waits_and_a_dog_carries_no_bite(tmp_path):

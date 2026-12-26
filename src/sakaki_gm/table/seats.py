@@ -172,14 +172,17 @@ class Seats:
             raise SeatError("Somebody else plays this character already.")
         seat.characters = sorted(set(characters))
 
-    def keep_characters(self, existing: set[int]) -> None:
-        """Take away every character that no longer exists."""
+    def keep_characters(self, existing: set[int]) -> list[int]:
+        """Take away every character that no longer exists. Gives the seats that have nobody left."""
         with self._lock:
             if all(existing.issuperset(seat.characters) for seat in self._seats.values()):
-                return
+                return []
+            emptied = [seat.id for seat in self._seats.values()
+                       if seat.characters and existing.isdisjoint(seat.characters)]
             with self._changing():
                 for seat in self._seats.values():
                     seat.characters = [c for c in seat.characters if c in existing]
+            return emptied
 
     def remove(self, seat_id) -> None:
         with self._changing():

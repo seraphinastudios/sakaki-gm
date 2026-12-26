@@ -796,7 +796,8 @@ function drawSeats() {
       button("Characters", () => recast(seat), seat.name),
       button("New link", () => newLink(seat), seat.name),
       button("Remove", () => sure(`Remove ${seat.name}?`,
-        "Their device is cut off at once. The character stays.",
+        seat.waiting ? "Their device is cut off at once, and the character is gone."
+          : "Their device is cut off at once. The character stays.",
         "Remove", "seats/remove", { seat: seat.id }), seat.name))))) : quiet("No players yet."));
 }
 
