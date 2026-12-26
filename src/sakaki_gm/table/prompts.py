@@ -1673,24 +1673,29 @@ def _thing_words(name: str) -> set[str]:
     return set(_words(name)) - {"none", "of", "with", "in", "from"}
 
 
-def _head(name: str) -> str:
-    """What a thing is: "bell" for "old silver bell" and "bell on the counter", "rope" for "bell rope"."""
-    return (_words(re.split(r"\b(?:of|from|in|on|at|with|under)\b", name, flags=re.IGNORECASE)[0]) or [""])[-1]
+def _thing_itself(name: str) -> tuple[set[str], str]:
+    """The words for a thing without where it is or what is on it, and the main one of them: "bell"
+    for "old silver bell" and "bell on the counter", "rope" for "bell rope", "flask" for "flask of oil"."""
+    itself = re.split(r"\b(?:from|in|on|at|with|under)\b", name, flags=re.IGNORECASE)[0]
+    main = _words(re.split(r"\bof\b", itself, flags=re.IGNORECASE)[0])
+    return _thing_words(itself), main[-1] if main else ""
 
 
 def _meant_thing(things: list[dict], name: str) -> dict | None:
     """The one of these things that is meant: "lantern" and "old brass lantern" are the brass
-    lantern, "lantern oil" is not. What everybody sees goes before what is hidden."""
-    words, head = _thing_words(name), _head(name)
-    if not words:
+    lantern, "lantern oil" is not. Of two that fit as well, the one that everybody sees."""
+    words, main = _thing_itself(name)
+    if not words or not main:
         return None
-    for hidden in (False, True):
-        named = [(thing, _thing_words(thing["name"])) for thing in things if bool(thing.get("hidden")) is hidden]
-        near = [(thing, its) for thing, its in named if head and _head(thing["name"]) == head]
-        for found in ([thing for thing, its in named if its == words],
-                      [thing for thing, its in near if words < its], [thing for thing, its in near if its < words]):
-            if found:
-                return found[0] if len({thing["name"].casefold() for thing in found}) == 1 else None
+    named = [(thing, *_thing_itself(thing["name"])) for thing in things]
+    for fits, hidden in (
+            (lambda its: its == words, False), (lambda its: words < its, False),
+            (lambda its: its == words, True), (lambda its: words < its, True),
+            (lambda its: its < words, False), (lambda its: its < words, True)):
+        found = [thing for thing, its, its_main in named
+                 if its_main == main and fits(its) and bool(thing.get("hidden")) is hidden]
+        if found:
+            return found[0] if len({thing["name"].casefold() for thing in found}) == 1 else None
     return None
 
 
