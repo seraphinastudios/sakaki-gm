@@ -37,6 +37,8 @@ def _arguments(argv):
     parser.add_argument("--key-file", type=Path, help="a file with the model server's key")
     parser.add_argument("--model", action="append", required=True,
                         help="may be given several times, best first; NAME@none sends reasoning_effort")
+    parser.add_argument("--by-list", action="store_true",
+                        help="a trial: two judges pick moves over the list of the world, instead of the referee")
     parser.add_argument("--first-words", type=float, default=30,
                         help="seconds to wait for a model before asking the next one")
     parser.add_argument("--seat", action="append", default=[], metavar="PLAYER=CHARACTER[,CHARACTER]",
@@ -106,13 +108,13 @@ def _seat_link(table: Table, app, player: str, names: list[str]) -> tuple[str, s
     return app.invite(table.seats.new_link(seat.id)), " ".join(trouble)
 
 
-def _open(shelf: Shelf, teller: Teller, helper: Helper) -> tuple[Table, str]:
+def _open(shelf: Shelf, teller: Teller, helper: Helper, by_list: bool = False) -> tuple[Table, str]:
     """The campaign that was played last, or else the first one and the reason."""
     if shelf.current != 1:
         try:
             path = shelf.path(shelf.current)
             Joining.of(path)  # a damaged one is found before anything is opened
-            return Table(path, teller, number=shelf.current, helper=helper), shelf.trouble
+            return Table(path, teller, number=shelf.current, helper=helper, by_list=by_list), shelf.trouble
         except Exception as exc:  # noqa: BLE001 - whatever is wrong with it
             traceback.print_exc()
             why = f" {exc}" if isinstance(exc, TOLD) else ""
@@ -120,7 +122,7 @@ def _open(shelf: Shelf, teller: Teller, helper: Helper) -> tuple[Table, str]:
                 f"Campaign {shelf.current} could not be opened, so the first one was opened.{why}")
             shelf.choose(1)
     Joining.of(shelf.first)
-    return Table(shelf.first, teller, helper=helper), shelf.trouble
+    return Table(shelf.first, teller, helper=helper, by_list=by_list), shelf.trouble
 
 
 def main(argv=None) -> int:
@@ -161,7 +163,7 @@ def main(argv=None) -> int:
         shelf.file.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         # Another server may have opened another campaign of this shelf.
         _only_one = _hold(shelf.file.with_suffix(".lock"))
-        table, notice = _open(shelf, teller, Helper(second))
+        table, notice = _open(shelf, teller, Helper(second), args.by_list)
     except (Busy, SeatError) as exc:
         parser.error(str(exc))
     except sqlite3.DatabaseError as exc:

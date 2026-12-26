@@ -14,11 +14,13 @@ from sakaki_gm.table.teller import Answer, NoAnswer
 
 # A question is known by one key of its answer.
 KINDS = {"moves": "moves", "parts": "changes", "how_hard": "hard", "secret": "secret", "surely": "here",
-         "made_of": "left", "like": "like", "meant": "meant", "does": "now"}
+         "made_of": "left", "like": "like", "meant": "meant", "does": "now", "deed": "deed"}
 
 
 def kind(schema: dict) -> str:
     keys = schema["properties"]
+    if "moves" in keys and "say" not in keys["moves"]["items"]["properties"]["do"]["enum"]:
+        return "again"  # judge A once more, when it said "just talk"
     return next((KINDS[key] for key in keys if key in KINDS), "")
 
 

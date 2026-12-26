@@ -100,7 +100,7 @@ def test_a_thing_is_handed_over(inn):
     outcome = play(db, ids.tess, {"move": "give", "what": ids.rope, "to": ids.bram, "count": 2})
     assert has(db, ids.tess)["rope"] == 1 and has(db, ids.bram)["rope"] == 2
     assert moves.told(store.load_scene(db), outcome) == ["Tess gives Bram 2 × rope."]
-    assert refused(db, ids.tess, {"move": "give", "what": ids.nails, "to": ids.odile}) == "Bram has the nails."
+    assert refused(db, ids.tess, {"move": "give", "what": ids.nails, "to": ids.odile}) == "Bram has the nails, not Tess."
     # Only Bram's player decides about it.
     assert "Bram decides" in refused(db, ids.tess, {"move": "take", "what": ids.nails})
 
@@ -191,7 +191,9 @@ def test_a_lock_is_picked_or_the_door_is_broken(inn):
     assert not play(db, ids.tess, {"move": "open", "what": ids.door, "with": ids.dagger, "check": {"difficulty": "hard"}}, dice=(4,))["deeds"]
     play(db, ids.tess, {"move": "open", "what": ids.door, "with": ids.dagger, "check": {"difficulty": "hard"}}, dice=(18,))
     assert store.load_scene(db).doors[0]["state"] == "open"
-    play(db, ids.tess, {"move": "break", "what": ids.door, "with": ids.dagger})
+    play(db, ids.tess, {"move": "break", "what": ids.door, "with": ids.dagger, "strength": "fragile"}, dice=(2,))
+    assert store.load_scene(db).doors
+    play(db, ids.tess, {"move": "break", "what": ids.door, "with": ids.dagger}, dice=(18,))  # a door is no table
     assert store.load_scene(db).doors == [] and lying(db)["pieces of the cellar door"] == 1
 
 

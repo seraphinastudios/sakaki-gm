@@ -260,14 +260,16 @@ class TurnEngine:
             found = options[choice][1]
             if who is not actor:
                 decider = deciding.Decider(self.db, scene, who, action, self.teller, self.asks_twice)
-            decider.does = does
-        else:
-            try:
+            # The story follows the button, not the unclear text. For talk and tries it needs the words.
+            deed = any(move["move"] not in (*moves.FREE, "try") for move in found)
+            decider.does = f"{options[choice][0]}." if deed else does
+        try:
+            if choice is None:
                 found = decider.decide()
-            except deciding.Ask as ask:
-                self._choices[actor.id] = action, ask.options, decider.actor.id, decider.does
-                raise
-        done = decider.finish(found)
+            done = decider.finish(found, sure=choice is not None)
+        except deciding.Ask as ask:
+            self._choices[actor.id] = action, ask.options, decider.actor.id, decider.does
+            raise
         return decider.actor, {**prompts.no_verdict(""), "moves": done, "does": decider.does, "lost": decider.lost}
 
     def _as_if_here(self, actor, who, action: str) -> bool:
@@ -548,7 +550,7 @@ class TurnEngine:
             now = world.look(self.db, scene.people)
             if outcome.get("item") and not _still_there(now, scene.people, outcome["item"]):
                 outcome["item"] = None
-            if outcome.get("deeds"):
+            if "deeds" in outcome:
                 outcome["deeds"] = moves.still(self.db, outcome["deeds"])
                 outcome["told"] = moves.told(scene, outcome)
             outcome["changes"] = turn_changes(now, scene.people, outcome, tally)
@@ -710,6 +712,8 @@ class TurnEngine:
         names = [] if outcome.get("arrivals") or outcome["move_to"] else outcome["appears"] + [
             p.name for p in scene.visible if not p.party and p.id != change.get("id")
         ]
+        if "deeds" in outcome:
+            names = []  # who leaves is on the list already. The story never decides it
         # Whoever lies unconscious or is led by the party goes nowhere alone.
         tally = rules.replay(scene, outcome)
         lying = {p.name for p in scene.people if tally.down(p)} | set(outcome.get("along", ()))

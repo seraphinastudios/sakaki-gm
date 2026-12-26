@@ -68,7 +68,7 @@ class Table:
     """One campaign that is being played. See docs/table-parts.md, "Threads"."""
 
     def __init__(self, campaign, teller, *, number=1, helper=None, rng=None,
-                 retry_after=RETRY_AFTER):
+                 retry_after=RETRY_AFTER, by_list=False):
         self.number = number  # on the shelf
         self.campaign = Path(campaign).resolve()
         self.data_dir = self.campaign.parent / f"{self.campaign.stem}-table"
@@ -76,7 +76,7 @@ class Table:
         self._only_one = _hold(self.data_dir / "lock")
         self.seats = Seats(self.data_dir / "seats.json")
         self._teller, self.helper, self._rng = teller, helper, rng
-        self._retry_after = retry_after
+        self._retry_after, self._by_list = retry_after, by_list  # see ``TurnEngine.by_list``
         self._work: queue.Queue = queue.Queue()
         self._lock = threading.RLock()
         self._streams: list[Stream] = []
@@ -118,7 +118,7 @@ class Table:
     def open_other(self, campaign, number: int) -> Table:
         """Another campaign with the same models."""
         return Table(campaign, self._teller, number=number, helper=self.helper, rng=self._rng,
-                     retry_after=self._retry_after)
+                     retry_after=self._retry_after, by_list=self._by_list)
 
     # -- the campaign's thread --
 
@@ -129,6 +129,7 @@ class Table:
                 db, self.campaign, self._teller, recapper=self.helper and self.helper.teller,
                 emit=self._from_engine, rng=self._rng,
             )
+            engine.by_list = self._by_list
             engine.later = lambda work: self._later(lambda _engine: work())
             self.is_checking = lambda: engine.is_checking
             self._look_for_waiting_turn(engine)

@@ -2662,6 +2662,9 @@ def what_happened(outcome: dict, facts: list[str]) -> list[str]:
     lines.extend(f"The table learns: {fact}" for fact in facts)
     if not lines:
         lines.append("The action simply happens. Nothing else changes.")
+    if "deeds" in outcome and not (outcome["deeds"] or outcome["move_to"]):
+        lines.append("Whatever the player wrote: beyond what stands above, nothing is taken, given, used up, drunk or broken, "
+                     "and the party stays in this place.")
     if not outcome["damage"] and not outcome.get("said") and not any(
         r["kind"] in _EVENTS for r in outcome["rolls"]
     ):

@@ -87,14 +87,14 @@ def test_what_the_action_names_comes_first_when_there_is_no_room(at, monkeypatch
 
 def test_the_prompts_are_short(at):
     t = at("fight", "Bram", "I smash the soup bowl.")
-    for ask, most in ((q.which, 1200), (q.different, 900)):
+    for ask, most in ((q.which, 1300), (q.different, 900)):
         messages, schema, _ = ask(t.scene, t.sheet, t.say)
         assert sum(prompts.estimate_tokens(m["content"]) for m in messages) < most and json.dumps(schema)
 
 
 def test_only_moves_that_make_sense_are_offered(at):
     t = at("inn")
-    assert not {"cast", "let go", "give up"} & set(q.offered(t.scene, t.sheet))
+    assert not {"let go", "give up"} & set(q.offered(t.scene, t.sheet))
     assert "rest an hour" in q.offered(t.scene, t.sheet)
 
 

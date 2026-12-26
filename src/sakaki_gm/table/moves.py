@@ -210,7 +210,7 @@ class _Hand(Sight):
         """A thing in this person's own hands."""
         held = self.thing(person, thing)
         if (who := self.holder(held)) is not person:
-            raise Cannot(f"{who.name} has the {held.name}." if who else f"{person.name} does not have the {held.name}.")
+            raise Cannot(f"{who.name} has the {held.name}, not {person.name}." if who else f"{person.name} does not have the {held.name}.")
         return held
 
     def someone(self, person: Person, who) -> Person:
@@ -403,7 +403,9 @@ class _Hand(Sight):
             if self.now.states.get(chest.thing, "") not in ("open", ""):
                 raise Cannot(f"The {chest.name} is {self.now.states[chest.thing]}.")
             if chest.thing not in self.now.states:
-                raise Cannot(f"Nothing can be put into the {chest.name}.")
+                if self.holder(chest):
+                    raise Cannot(f"Nothing can be put into the {chest.name}.")
+                return self.give(person, {**move, "to": None})  # onto the counter, so it lies here
             self.pass_on(person, held, move.get("count"), {"id": chest.thing}, [person.id, f" puts into the {chest.name}"])
         else:
             self.pass_on(person, held, move.get("count"), {"place": self.now.place}, [person.id, " puts down"])
@@ -452,7 +454,7 @@ class _Hand(Sight):
         return True
 
     def smash(self, person: Person, move: dict) -> bool | None:
-        """No roll for wood with a weapon in hand and no enemy near. Its pieces are plain."""
+        """No roll for wood with a weapon in hand and no enemy near, but for a door. Its pieces are plain."""
         what = move.get("what")
         held = None if (door := self.door(what)) else self.thing(person, what)
         what = held.thing if held else what
@@ -466,7 +468,7 @@ class _Hand(Sight):
         strength = next((s for s in (strength, move.get("strength")) if s in STRENGTHS),
                         "wood" if door or held.sort == world.PLAIN else "iron")
         guarded = bool(who and who is not person and self.awake(who)) or bool(held and self.in_the_way(held))
-        easy = strength == "fragile" or strength == "wood" and tool and tool.powers.get("weapon")
+        easy = not door and (strength == "fragile" or strength == "wood" and tool and tool.powers.get("weapon"))
         if guarded or not easy or self.scene.fight or self.now.states.get(what) == "locked":
             if not self.roll(person, {"check": {}}, "Athletics", STRENGTHS[strength]):
                 return False
@@ -646,4 +648,5 @@ def told(scene: Scene, outcome: dict) -> list[str]:
     def name(part) -> str:
         person = scene.by_id(part) if isinstance(part, int) else None
         return person.name if person else "somebody" if isinstance(part, int) else part
-    return ["".join(map(name, deed["told"])) for deed in outcome.get("deeds", ()) if deed["told"]]
+    return ["".join(map(name, deed["told"])) for deed in outcome.get("deeds", ()) if deed["told"]] + [
+        f"{name(who)} leaves." for who in outcome.get("leaves", ())]
