@@ -620,3 +620,40 @@ def test_a_missing_column_is_never_taken_for_a_busy_file():
     db.execute("CREATE TABLE table_facts (id INTEGER PRIMARY KEY, text TEXT, needs_roll INTEGER, revealed_turn INTEGER)")
     with pytest.raises(sqlite3.OperationalError, match="locked"):
         store.ensure_tables(db)
+
+
+def test_fifty_of_twenty_are_never_given(play):
+    t = play()
+    gives, sees = {"do": "give", "it": "Gold pieces", "to": "Odile", "number": "some"}, [("gives", "Gold pieces", "Odile", "50")]
+    say = "I give Odile 50 gold pieces."
+    assert "only 20" in str(t.refused(Judges([gives], sees), say))
+    assert "only 20" in str(t.refused(Judges(None, sees), say))
+    t.do(Judges([{"do": "say", "to": "Odile"}], sees, meant={"meant": "Tess gives all 20 Gold pieces to Odile"}), say)
+    assert t.has("Tess", "Gold pieces") == 20
+
+
+def test_two_and_then_three_more_are_five(play):
+    t = play()
+    gives = [{"do": "give", "at": n, "it": "Gold pieces", "to": "Bram", "number": many} for n, many in ((1, "2"), (2, "3"))]
+    sees = [("gives", "Gold pieces", "Bram", many) for many in "23"]
+    say = "I give Bram 2 gold pieces. Then I give Bram 3 gold pieces more."
+    t.do(Judges(gives, sees), say)
+    assert t.has("Bram", "Gold pieces") == 5
+    t.do(Judges(None, sees), say)
+    assert t.has("Bram", "Gold pieces") == 10
+
+
+def test_a_door_is_unlocked_and_then_opened(play):
+    t = play()
+    decider = deciding.Decider(t.db, scene := store.load_scene(t.db), scene.by_id(t.ids["Tess"]), "x", Judges([]))
+    chest = next(line.name for line in decider.sheet.lines if line.kind in ("door", "here"))
+    found = Judges([{"do": "unlock", "it": chest}, {"do": "open", "it": chest}]).ask_json(
+        *questions.which(scene, decider.sheet, "x", ())).value
+    assert [move["how"] for move in found] == ["unlock", "open"]
+
+
+def test_a_party_that_wants_to_split_is_told_so(play):
+    t = play()
+    goes = [{"by": "Tess", "do": "go", "to": "The mill"}, {"by": "Bram", "do": "go", "at": 2, "to": "", "words": "the docks"}]
+    assert "One after the other" in str(t.refused(Judges(goes, [("leaves", ""), ("leaves", "")]),
+                                                  "Tess goes to the mill. Bram goes to the docks.", plays=("Bram",)))

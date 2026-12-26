@@ -98,7 +98,8 @@ class Decider:
     def who_acts(self, first: list[dict]) -> Person:
         """One hero of this player in one action: the first who does more than talk. The party travels and rests together."""
         by = [other if (other := self.scene.by_id(move.get("by"))) and other.id in self.heroes else self.actor for move in first]
-        doing = [other for other, move in zip(by, first) if move["move"] not in (*moves.FREE, "go", "rest")]
+        ways = {(move["move"], move.get("to"), move["how"]) for move in first if move["move"] in ("go", "rest")}
+        doing = [other for other, move in zip(by, first) if move["move"] not in (*moves.FREE, *(("go", "rest") if len(ways) == 1 else ()))]
         if any(other is not doing[0] for other in doing):
             raise TurnRefused(f"One after the other, please: first what {doing[0].name} does, and then the rest.")
         return (doing or by)[0]

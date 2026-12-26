@@ -259,7 +259,7 @@ def read_moves(raw, listed: Sheet, offer=tuple(_MEANS)) -> list[dict]:
         if found and kind == "let go" and found[-1]["move"] == "tie" and found[-1]["what"] == move["what"]:
             found.pop()  # to untie somebody
         # A mug and a plate are two things, and two blows are two for somebody who has them.
-        same = ("move", "for", "what", "to", "with", *(("words",) if move["move"] in ("missing", "try") else ()))
+        same = ("move", "for", "what", "to", "with", *(() if move["move"] in moves.FREE else ("how", "count")), *(("words",) if move["move"] in ("missing", "try") else ()))
         said = found and not (kind == "strike" and blows_at_once(listed.actor) > 1) and all(
             found[-1].get(key) == move.get(key) for key in same)
         if not said:  # one speech in two parts is one speech
@@ -388,14 +388,14 @@ def seen(parts: dict[int, tuple]) -> set[tuple]:
 
 
 def amounts(said: list[tuple], now: world.List) -> dict[tuple, int | str]:
-    """How many of a thing go to whom, from pairs of an effect and a number. "?" when that isn't clear."""
+    """How many of a thing go to whom, from pairs of an effect and a number. "?" when that isn't
+    clear. Two and then three are five, but five said twice are five. More than there is stays so: nobody can give that."""
     many = {}
     for effect, count in said:
         if effect and effect[0] == "goes to" and count is not None and (held := now.find(effect[1])):
             count = {"all": held.amount, "half": max(held.amount // 2, 1)}.get(count, count)
-            count = 1 if held.amount == 1 else count if count == "?" else min(count, held.amount)
-            many[effect] = count if many.get(effect, count) == count else "?"
-    return many
+            many.setdefault(effect, set()).add(1 if held.amount == 1 and count == "?" else count)
+    return {effect: "?" if "?" in counts else sum(counts) for effect, counts in many.items()}
 
 
 def of_moves(found: list[dict], actor: Person, now: world.List) -> dict[tuple, int | str]:
