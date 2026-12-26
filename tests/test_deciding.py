@@ -16,7 +16,7 @@ class Judges:
     def __init__(self, moves, changes=(), **small):
         self.said = {"moves": moves if moves is None else {"moves": [
             {"at": 1, "it": "", "using": "", "to": "", "number": "1", "words": "", **move} for move in moves]},
-            "changes": changes if changes is None else [(does, it, to[0] if to else "") for does, it, *to in changes], **small}
+            "thought": None, "changes": changes if changes is None else [(does, it, to[0] if to else "") for does, it, *to in changes], **small}
         self.asked, self.seen = [], []
 
     def aside(self, patience=1):
@@ -25,8 +25,10 @@ class Judges:
     def cancel(self):
         pass
 
-    def ask_json(self, messages, schema, read, **_options):
+    def ask_json(self, messages, schema, read, *, think=False, **_options):
         what = kind(schema)
+        if think:
+            what = "thought"
         self.asked.append(what)
         self.seen.append(str(messages))
         said = self.said.get(what)
@@ -294,7 +296,7 @@ def test_what_the_second_judge_calls_a_claim_is_not_played_as_talk(play):
 
 def test_who_wants_to_go_alone_is_asked_whether_all_go(play):
     t = play()
-    judges = Judges([{"do": "go", "to": "The mill"}], [("goes alone", "The mill")])
+    judges = Judges([{"do": "go alone", "to": "The mill"}], [("leaves", "The mill")])
     ask = t.refused(judges, "I walk to the mill, alone.")
     assert "travels together" in str(ask) and [label for label, _ in ask.options] == ["Tess leaves for The mill"]
     t.do(judges, "I walk to the mill, alone.", choice=0)
@@ -316,3 +318,53 @@ def test_the_spell_is_enough_for_both_judges(play):
     t.game.teller = Judges([{"do": "cast", "it": "Sacred Flame", "to": "Snikket"}], [("casts", "Snikket")])
     decider = deciding.Decider(t.db, store.load_scene(t.db), store.load_scene(t.db).by_id(t.ids["Bram"]), "I cast it.", t.game.teller)
     assert decider.decide()[0]["move"] == "cast"
+
+
+def thought(*moves):
+    return {"moves": [{"at": 1, "it": "nothing", "using": "nothing", "to": "nothing", "number": "1", "words": "", **move} for move in moves]}
+
+
+TALK = {"do": "say", "to": "Bram"}
+
+
+@pytest.mark.parametrize("thinks, bells", [(GIVE, 1), (TALK, 0), (None, None)])
+def test_judges_who_disagree_let_one_think_and_two_of_three_decide(play, thinks, bells):
+    t = play()
+    judges = Judges([TALK], [("gives", "Silver bell", "Bram")], thought=thinks and thought(thinks))
+    if thinks:
+        t.do(judges, "Bram, here is the silver bell.")
+        assert t.has("Bram", "Silver bell") == bells
+    else:
+        assert len(t.refused(judges, "Bram, here is the silver bell.").options) == 2
+
+
+def test_what_another_one_is_told_to_do_is_thought_over(play):
+    t = play()
+    both = [{"do": "say", "to": "Odile"}, {"do": "give", "it": "Dagger", "to": "Bram"}]
+    judges = Judges(both, [("words", ""), ("gives", "Dagger", "Bram")], thought=thought(both[0]))
+    t.do(judges, "I tell Odile that she should go and give Bram my dagger.")
+    assert t.has("Tess", "Dagger") == 1 and "thought" in judges.asked
+
+
+def test_a_thing_that_nobody_named_is_not_broken_unasked(play):
+    t = play()
+    judges = Judges([{"do": "break", "it": "Oak table", "using": "Dagger"}], [("breaks", "Oak table")])
+    ask = t.refused(judges, "I throw my dagger at the wall.")
+    assert [label for label, _ in ask.options] == ["Tess breaks the Oak table"]
+    t.do(Judges([{"do": "break", "it": "Oak table", "using": "Dagger"}], [("breaks", "Oak table")], left={"made_of": "wood", "pieces": []}),
+         "I chop the table with my dagger.")
+    assert t.has("The inn", "Oak table") == 0
+
+
+def test_the_number_counts_for_a_thing_that_was_only_named_too(play):
+    t = play()
+    t.do(Judges([{"do": "give", "number": "5", "to": "Odile", "words": "gold pieces"}], [("gives", "Gold pieces", "Odile")]),
+         "I give Odile five gold pieces.")
+    assert t.has("Odile", "Gold pieces") == 5
+
+
+def test_nobody_strikes_back_at_mere_words(play):
+    t = play()
+    t.do(Judges([{"do": "say", "to": "Odile"}], [("words", "Odile")], now={"asked_for": "nothing", "does": "strikes back", "thing": "nothing"}),
+         "I tell Odile that the inn burns.")
+    assert not store.load_scene(t.db).fight

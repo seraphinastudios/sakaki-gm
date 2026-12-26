@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tests")]
 
 import exam  # noqa: E402
-from recorded import Recorder  # noqa: E402
+from recorded import AsNow, Recorder  # noqa: E402
 
 from sakaki_gm.table.teller import Model, NoAnswer, Teller  # noqa: E402
 
@@ -36,7 +36,10 @@ def main():
     parser.add_argument("--first-words", type=float, default=20)
     parser.add_argument("--write", action="store_true")
     parser.add_argument("--show", action="store_true", help="print the answers to what went wrong")
+    parser.add_argument("--as-now", action="store_true", help="the game without the list, to compare; nothing is written")
     args = parser.parse_args()
+    if args.as_now and args.write:
+        parser.error("the answers of the old questions are not kept")
     models = []
     for text in args.model:
         name, _, effort = text.partition("@")
@@ -48,11 +51,11 @@ def main():
     def one(job):
         line, number = job
         teller = Teller({"base_url": args.url, "api_key": key}, models, first_words=args.first_words)
-        asker = Recorder(teller, seconds=seconds)
+        asker = (AsNow if args.as_now else Recorder)(teller, seconds=seconds)
         with tempfile.TemporaryDirectory() as folder:
             began = time.monotonic()
             try:
-                came = exam.play_by_list(line, asker, Path(folder))
+                came = exam.play_by_list(line, asker, Path(folder), not args.as_now)
             except NoAnswer as exc:
                 came = {"after": [f"no answer: {str(exc)[:120]}"], "rolls": [], "refused": False}
             took = time.monotonic() - began
@@ -64,12 +67,14 @@ def main():
     with ThreadPoolExecutor(args.side) as pool:
         played = list(pool.map(one, jobs))
 
-    counts, wrong = Counter(), defaultdict(list)
+    counts, wrong, harm = Counter(), defaultdict(list), []
     for line, came, _took, kept in played:
         want = exam.wanted(line, came)
         kind = ("asked" if came.get("asked") else "right" if came == want else
                 "refused" if came["refused"] else "no answer" if "no answer" in str(came["after"]) else "wrong")
         counts[kind] += 1
+        if kind == "wrong" and came["after"] != want["after"]:
+            harm.append(line["name"])  # something is so that shouldn't be, or the other way round
         if kind != "right":
             wrong[line["name"]].append((kind, line, came, kept))
     for name, slips in wrong.items():
@@ -81,6 +86,7 @@ def main():
             for asked, answer in kept.items():
                 print(f"      {asked} -> {json.dumps(answer['said'], ensure_ascii=False)}")
     print(f"\n{len(played)} sentences: " + ", ".join(f"{count} {kind}" for kind, count in counts.most_common()))
+    print(f"   {len(harm)} left the world other than it should be: {', '.join(sorted(set(harm)))}")
     for what in sorted({what for what, _ in seconds}):
         took = sorted(value for kind, value in seconds if kind == what)
         print(f"   {what}: {len(took)} times, {took[len(took) // 2]:.1f} s in the middle, {took[-1]:.1f} s at most")

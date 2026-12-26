@@ -337,8 +337,9 @@ def _before(db, ids: dict, first: str) -> None:
             world.hand(db, ids["Tess"], dagger, {"person": ids["Odile"]})
 
 
-def play_by_list(line: dict, models, folder: Path) -> dict:
-    """The same with the questions over the list, asked of ``models``."""
+def play_by_list(line: dict, models, folder: Path, by_list: bool = True) -> dict:
+    """The same with the questions over the list, asked of ``models``. Without ``by_list`` the game is
+    asked as it was before the list."""
     path = folder / "camp.db"
     db, ids = build(path, SCENES[line["scene"]], line.get("secrets", ()))
     try:
@@ -348,7 +349,7 @@ def play_by_list(line: dict, models, folder: Path) -> dict:
         game.by_list, game.played = True, {ids["Tess"], ids["Bram"]}
         if "told" in line:
             game.take_turn(ids[line["who"]], {ids[line["who"]]}, "I wait.")
-        game.teller, game.rng = models, Luck(line.get("luck", "good") == "good")
+        game.by_list, game.teller, game.rng = by_list, models, Luck(line.get("luck", "good") == "good")
         return _played(line, db, ids, game)
     finally:
         db.close()
@@ -398,7 +399,7 @@ def _played(line: dict, db, ids: dict, game: TurnEngine) -> dict:
                  for roll in rolls if roll["kind"] == "rest"}
     return {"after": sorted(happened), "refused": refused,
             "rolls": sorted([rules.dice_line(roll).split(" — ")[0] for roll in rolls
-                             if roll["kind"] not in ("initiative", "fight over")]), **(more if game.by_list else {})}
+                             if roll["kind"] not in ("initiative", "fight over")]), **(more if not isinstance(game.teller, Models) else {})}
 
 
 def wanted(line: dict, came: dict) -> dict:

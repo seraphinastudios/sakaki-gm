@@ -14,14 +14,18 @@ from sakaki_gm.table.rules import NOT_HERE, Tally, TurnRefused, refusal
 from sakaki_gm.table.store import Person, Scene
 from sakaki_gm.table.teller import NoAnswer, Question
 
-# How long the first judge may take, the second once the first has answered, and a small question.
-FIRST, SECOND, SMALL = 15, 6, 8
+# How long the first judge may take, the second once the first has answered, a small question,
+# and the first judge when it thinks an answer over.
+FIRST, SECOND, SMALL, THINK = 15, 6, 8, 20
 TOGETHER = "The party travels together. Shall all of them go?"
 SURE = "That could mean two things. Which one is it?"
 ELSE = "Something else: I'll write it again"
 UNCLEAR = "That could mean two different things. Please say it a little more exactly."
 # What somebody does only when they are won over or scared.
 _EARNED = {"comes along": "Persuasion", "gives up": "Intimidation"}
+
+
+_IT = {"it", "them", "this", "that", "these", "those", "both", "everything", "all"}
 
 
 class Ask(TurnRefused):
@@ -72,19 +76,55 @@ class Decider:
                 second.drop()
         if first is None:
             return self.second_alone(parts)
+        found = self.ready(first, parts or {})
+        if parts is None:
+            if self.harsh(found) or any(self.unnamed(move) for move in found):
+                raise self.choose(found)
+            return found
+        try:
+            self.compare(found, parts)
+            # What NAME tells somebody else to do is easily taken for what NAME does.
+            if not (found[0]["move"] == "say" and len(q.effects(found, self.actor, self.now)) > 0):
+                return found
+            ask = None
+        except Ask as why:
+            ask = why
+        return self.thought_over(found, parts, ask)
+
+    def ready(self, first: list[dict], parts: dict[int, tuple]) -> list[dict]:
+        """The answer of judge A without its small slips. Raises when it is about somebody who is elsewhere."""
         if gone := next((move for move in first if move["move"] == "away"), None):
             raise not_here(self.scene.by_id(gone["to"] or gone["what"]).known_as)
-        found = self.tidy(q.settle_counts(self.on_the_list(first), self.now), parts or {})
-        done = {kind for kind, _effect in (parts or {}).values()}
-        if done == {"claim"} and all(move["move"] in ("say", "look") for move in found):
+        found = self.tidy(q.settle_counts(self.on_the_list(first), self.now), parts)
+        if parts and {kind for kind, _effect in parts.values()} == {"claim"} and all(move["move"] in ("say", "look") for move in found):
             return [{**move, "move": "claim"} for move in found]
-        if "goes alone" in done and any(move["move"] == "go" for move in found) and sum(p.party for p in self.scene.visible) > 1:
-            raise Ask(self.choose(found).options, TOGETHER)
-        if any(self.named_otherwise(move) for move in found) or parts is None and self.harsh(found):
-            raise self.choose(found)
-        if parts is not None:
-            self.compare(found, parts)
         return found
+
+    def thought_over(self, found: list[dict], parts: dict[int, tuple], ask: Ask | None) -> list[dict]:
+        """Judge A takes its time. What two of three answers say is done. So is less than what was
+        said before: words that change nothing can't be taken back, but they do no harm."""
+        try:
+            thought = self.ready(self.teller.ask_json(
+                *q.which(self.scene, self.sheet, self.action), max_tokens=500, deadline=THINK, think=True).value, parts)
+        except NoAnswer:
+            if ask:
+                raise ask from None
+            return found
+        if any(self.unnamed(move) for move in thought) or any(move["move"] == "unclear" for move in thought):
+            raise ask or self.choose(found)
+        now, before = (q.effects(one, self.actor, self.now) for one in (thought, found))
+        if now == before or not ask and now < before:
+            self.together(thought)
+            return thought
+        try:
+            self.compare(thought, parts)
+        except Ask as why:
+            raise why from None
+        return thought
+
+    def together(self, found: list[dict]) -> None:
+        if any(move["move"] == "go" and move["how"] == "alone" for move in found):
+            raise Ask(self.choose(found).options, TOGETHER)
 
     def second_alone(self, parts: dict | None) -> list[dict]:
         """Only judge B answered in time. Its word counts when it says what is done."""
@@ -102,7 +142,8 @@ class Decider:
     def compare(self, found: list[dict], parts: dict[int, tuple]) -> None:
         """Whether both judges saw the same change. If not, the player is asked."""
         # The second judge can say nothing of what had no room on the list.
-        shown, seen = {line.ref for line in self.sheet.lines}, self.matter(q.seen(parts))
+        shown = {line.ref for line in self.sheet.lines}
+        seen = {one for one in self.matter(q.seen(parts)) if not self.is_unnamed(one[1] if one[1:] else None)}
         lost = [move for move in found if move["move"] == "missing"]
         before = found[:found.index(lost[0])] if lost else found  # what follows a missing thing falls away
         if any(kind == "casts" for kind, _effect in parts.values()):  # what a spell does is for the rules to say
@@ -112,6 +153,9 @@ class Decider:
             raise self.choose(q.as_moves(seen, found, self.actor, self.now))
         if any(move["move"] == "unclear" for move in found):
             raise TurnRefused(UNCLEAR)
+        if any(self.unnamed(move) for move in found):
+            raise self.choose(found, q.as_moves(seen, found, self.actor, self.now))
+        self.together(found)
         only_first, only_second = q.compare(mine, seen)
         if not only_first and (lost or not only_second):
             return
@@ -140,18 +184,43 @@ class Decider:
                 or move["move"] == "missing" and len(found) > 1 and (
                     kind in ("words", "looks", "plan", "other") or self.scene.fight and any(one["move"] == "strike" for one in found))
                 # In a fight there is time for one thing, and the blow is what counts.
-                or move["move"] == "try" and deeds and self.scene.fight
+                or (move["move"] == "try" or move["move"] == "say" and kind != "words") and deeds and self.scene.fight
+                or move["move"] == "break" and self.scene.fight and self.unnamed(move) and any(one["move"] == "strike" for one in found)
                 # Bram has the rope already.
                 or move["move"] == "give" and held and move["to"] is not None and self.now.root(held.holder) == f"person {move['to']}")
             if not idle:
                 kept.append(move)
         return kept or [{"move": "look", "part": 1}]
 
-    def named_otherwise(self, move: dict) -> bool:
-        """The judge took a thing for another one: a chest of gold for the gold pieces."""
-        held = self.now.find(move["what"]) if move["move"] in ("take", "give", "break") else None
-        return bool(held and move.get("words") and set(prompts._words(move["words"])) - set(prompts._words(held.name)) and not
-                    prompts._meant_thing([{"name": held.name}], move["words"]))
+    def is_unnamed(self, ref) -> bool:
+        """The action names something else on the list, but not this thing or place. A model that finds
+        no line for a wall takes the oak table. When nothing at all is named, code can't tell."""
+        line = next((one for one in self.sheet.lines if one.ref == ref), None)
+        if not line or line.kind in ("person", "away", "spell"):
+            return False
+        said = set(prompts._words(self.action))
+
+        def named(name: str) -> bool:
+            return any(word in said or len(word) > 3 and any(len(one) > 3 and (one in word or word in one) for one in said)
+                       for word in prompts._words(name))
+
+        if named(line.name) or line.kind != "way" and said & _IT:
+            return False
+        held = self.now.find(ref) if line.kind != "way" else None
+        if held and held.sort == "money":
+            return False
+        return any(named(one.name) for one in self.sheet.lines)
+
+    def unnamed(self, move: dict) -> bool:
+        """Judge A took one thing for another: the oak table for a wall, or the gold pieces for a chest of gold."""
+        if move["move"] == "go":
+            return self.is_unnamed(move["to"])
+        if move["move"] not in ("take", "give", "break", "strike") or not isinstance(move.get("what"), str):
+            return False
+        held = self.now.find(move["what"])
+        other = held and held.sort == "money" and move.get("words") and (
+            set(prompts._words(move["words"])) - set(prompts._words(held.name)) and not prompts._meant_thing([{"name": held.name}], move["words"]))
+        return bool(other) or self.is_unnamed(move["what"])
 
     def as_other(self, other: Person) -> list[dict]:
         """Another hero of this player acts, so the list and both questions are about them."""
@@ -260,7 +329,7 @@ class Decider:
             free = other and not other.party and not self.tally.helpless(other)
         if free and kind in ("say", "take", "grab", "shove", "strike"):
             things = [(held.thing, held.name) for held in self.now.things if self.sight.holder(held) is other]
-            ask(q.what_now(self.actor.name, other, f"{self.actor.name}: {self.action}", things), lambda found: self.answers(move, other, found))
+            ask(q.what_now(self.actor.name, other, f"{self.actor.name}: {self.action}", things, kind == "say"), lambda found: self.answers(move, other, found))
         if kind in ("break", "strike") and isinstance(what, str):
             ask(q.what_is_left(self.name(what)), lambda left: move.update(left or {}))
         if kind == "make" and (held := self.now.find(what)) and not held.powers.get("weapon"):
@@ -301,9 +370,11 @@ class Decider:
             ask(q.which_secret(self.action, listed), touches)
 
     def answers(self, move: dict, other: Person, found) -> None:
-        does, thing = found or ("nothing", None)
+        does, thing, asked = found or ("nothing", None, False)
         if does == "hands it over" and move.get("facts"):
-            return  # they were asked for what they know
+            if not asked:
+                return  # they were asked for what they know
+            move["facts"] = []
         if does != "nothing":
             move["does"] = [(other.id, does)]
             move["asks"] = thing

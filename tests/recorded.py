@@ -71,7 +71,7 @@ class Recorder:
 
     def ask_json(self, messages, schema, read, **options):
         what = kind(schema)
-        if not what or "sentences" in schema["properties"]:
+        if not what:
             raise NoAnswer("no part of the exam")
         said = []
 
@@ -82,8 +82,8 @@ class Recorder:
         began = time.monotonic()
         answer = self.teller.ask_json(messages, schema, reads, **options)
         with self.lock:
-            self.seconds.append((what, time.monotonic() - began))
-            self.kept[about(messages, what)] = {"mark": mark(messages), "said": to_names(said[-1], messages, what)}
+            self.seconds.append((what + ", thinking" * options.get("think", False), time.monotonic() - began))
+            self.kept[about(messages, what) + ", thinking" * options.get("think", False)] = {"mark": mark(messages), "said": to_names(said[-1], messages, what)}
         return answer
 
     def tell(self, _messages, on_text=lambda _t: None, on_withdrawn=lambda: None, **_options):
@@ -102,9 +102,9 @@ class Playback:
     def cancel(self):
         pass
 
-    def ask_json(self, messages, schema, read, **_options):
+    def ask_json(self, messages, schema, read, **options):
         what = kind(schema)
-        key = about(messages, what) if what else ""
+        key = about(messages, what) + ", thinking" * options.get("think", False) if what else ""
         if key not in self.kept:
             raise NoAnswer(f"nothing was recorded for {key or 'this question'}")
         if self.kept[key]["mark"] != mark(messages):
@@ -112,3 +112,24 @@ class Playback:
         return Answer(read(to_numbers(self.kept[key]["said"], messages, what)), "recorded", "here")
 
     tell = Recorder.tell
+
+
+class AsNow(Recorder):
+    """For the game as it is without the list: every question goes on, but the story isn't told or checked."""
+
+    def aside(self, patience: float = 1):
+        return AsNow(self.teller.aside(patience), self.kept, self.seconds)
+
+    def go_on(self):
+        self.teller.go_on()
+
+    def ask_json(self, messages, schema, read, **options):
+        if "sentences" in schema["properties"]:
+            raise NoAnswer("no part of the exam")
+        what = ", ".join(list(schema["properties"])[:2]) + ", thinking" * options.get("think", False)
+        said, began = [], time.monotonic()
+        answer = self.teller.ask_json(messages, schema, lambda raw: (said.append(raw), read(raw))[1], **options)
+        with self.lock:
+            self.seconds.append((what, time.monotonic() - began))
+            self.kept[what] = {"said": said[-1]}
+        return answer
