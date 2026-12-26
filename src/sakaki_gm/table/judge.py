@@ -426,6 +426,11 @@ def check_facts(scene: Scene, actor: Person, action: str, outcome: dict, facts: 
     for person in here:
         if (person.player or person.id in new) and not tally.dead(person) and person.items:
             lines.append(f"{person.name} carries: {', '.join(i['name'] for i in person.items[:15])}.")
+    # The storyteller read these too, so what they name is not invented.
+    remembered = scene.looked_up.get("players", {})
+    lines += [f"Known for long: {record['known']}" for record in remembered.get("records", ())]
+    lines += [f"Told long ago, may be different now, and nobody finds or gets it again: {event['part']}" for event in remembered.get("earlier", ())
+              if not prompts.told_dead(event["told"], scene)]
     return lines
 
 

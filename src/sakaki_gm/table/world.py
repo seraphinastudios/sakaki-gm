@@ -381,25 +381,30 @@ class List:
     # What has two holders. A turn may not add to these.
     doubled: set[str] = field(default_factory=set)
 
-    def root(self, holder: str) -> str:
+    def above(self) -> dict[str, str]:
+        """What each thing is in, for asking ``root`` about many of them."""
+        return {held.thing: held.holder for held in self.things}
+
+    def root(self, holder: str, above: dict[str, str] | None = None) -> str:
         """The person or place that has it in the end."""
-        above, seen = {held.thing: held.holder for held in self.things}, set()
+        above, seen = self.above() if above is None else above, set()
         while holder in above and holder not in seen:
             seen.add(holder)
             holder = above[holder]
         return holder
 
     def counts(self) -> Counter:
-        found = Counter()
+        found, above = Counter(), self.above()
         for held in self.things:
-            found[self.root(held.holder), _same(held.name)] += held.amount
+            found[self.root(held.holder, above), _same(held.name)] += held.amount
         return found
 
     def has(self, person_id: int, thing: str) -> bool:
         return any(held.thing == thing and self.root(held.holder) == f"person {person_id}" for held in self.things)
 
     def lying(self, place: str) -> list[Held]:
-        return [held for held in self.things if self.root(held.holder) == f"at {_same(place)}"]
+        above = self.above()
+        return [held for held in self.things if self.root(held.holder, above) == f"at {_same(place)}"]
 
 
 def look(db, people) -> List:

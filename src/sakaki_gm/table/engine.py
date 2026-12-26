@@ -18,7 +18,7 @@ from dataclasses import dataclass, replace
 
 from sakaki_gm.character_db import delete_character, update_character
 from sakaki_gm.gm import _write_events
-from sakaki_gm.table import combat, companions, judge, plans, prompts, rules, spells, store, world
+from sakaki_gm.table import combat, companions, judge, plans, prompts, rules, search, spells, store, world
 from sakaki_gm.table.rules import TurnRefused
 from sakaki_gm.table.teller import Answer, NoAnswer, Question, Teller, _clean
 
@@ -210,9 +210,12 @@ class TurnEngine:
                     else rules.lie_still(scene, actor, self.rng)
                 )
             else:
-                verdict = prompts.uses_what_is_gone(
-                    scene, actor, mine, action, store.given_away(self.db, actor.id)) or self._verdict(scene, actor, mine, action)
-                verdict = prompts.answered_from_afar(scene, action, verdict, store.known_names(self.db, scene)) or verdict
+                verdict = prompts.uses_what_is_gone(scene, actor, mine, action, store.given_away(self.db, actor.id))
+                if not verdict:
+                    search.remember(self.db, scene, action)
+                    verdict = self._verdict(scene, actor, mine, action)
+                    verdict = prompts.answered_from_afar(
+                        scene, action, verdict, store.known_names(self.db, scene)) or verdict
                 if not verdict["possible"]:
                     raise rules.refusal(verdict, actor.name)
                 if scene.fight or _strikes(verdict, scene):
@@ -447,6 +450,7 @@ class TurnEngine:
         actor = scene.by_id(row["actor_id"])
         if actor is None:
             raise TurnRefused("The acting character no longer exists. Drop this turn.")
+        search.remember(self.db, scene, row["action"])
         dice = [rules.dice_line(roll) for roll in outcome["rolls"]]
         self.emit("dice", {"turn": turn_id, "lines": dice})
         self.emit("gm", {"turn": turn_id, "verdict": verdict, "outcome": outcome})
@@ -508,12 +512,13 @@ class TurnEngine:
             told = tell(scene)
         except NoAnswer as exc:
             raise StoryWaiting(str(exc)) from exc
-        earlier = [line["message"] for line in scene.lines if line["speaker"] == "GM"]
+        earlier = [line["message"] for line in scene.lines if line["speaker"] == "GM"] + [
+            event["told"] for event in scene.looked_up.get("players", {}).get("earlier", ())]
         if copied := prompts.repeated(told.value, earlier):
             # Small models sometimes tell an old story again. Without it in sight they can't.
             self.emit("withdrawn", None)
             try:
-                told = tell(replace(scene, lines=[
+                told = tell(replace(scene, looked_up={}, lines=[
                     {**line, "message": "(something else)"} if line["message"] in copied else line for line in scene.lines]))
             except NoAnswer:
                 self.emit("story", told.value)
@@ -603,6 +608,7 @@ class TurnEngine:
                 "UPDATE log SET message=? WHERE message=? AND id=("
                 "SELECT log_id FROM table_tellings WHERE turn_id=? ORDER BY rowid DESC LIMIT 1)",
                 (new, story, turn_id))
+            search.refresh(self.db)
         if edited is not None:  # this was the turn itself, and nobody's edit
             self.snapshots.mark_done(turn_id, edited, self.snapshots.fingerprint())
         self._tell_correction(turn_id, story, new, late=True)
@@ -709,6 +715,7 @@ class TurnEngine:
                 "UPDATE table_turns SET status='done', story=?, model=?, machine=? WHERE id=?",
                 (story, told.model, told.machine, row["id"]),
             )
+            search.refresh(db)
             after = self.snapshots.fingerprint()
         self.snapshots.mark_done(row["id"], edited, after)
 
