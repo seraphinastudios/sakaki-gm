@@ -1138,6 +1138,28 @@ def test_a_potion_and_a_rest_drink_one_potion(play):
     assert t.has("Tess", "Healing potion") == 2
 
 
+def test_a_potion_that_is_there_is_on_the_buttons(play):
+    t = play("inn, heroes hurt")
+    with t.db:
+        world.add(t.db, {"person": t.ids["Tess"]}, "Healing potion", "", "potion")
+    with pytest.raises(deciding.Ask) as ask:
+        t.do(Judges([REST], [("drinks", "Healing potion")], meant={"meant": "neither"}), POTION)
+    assert [label for label, _moves in ask.value.options] == ["Tess rests for an hour", "Tess uses the Healing potion"]
+
+
+def test_a_rest_before_a_journey_is_asked_about_and_one_after_it_is_not(play):
+    t, goes = play("inn, heroes hurt"), {"do": "go", "to": "The mill"}
+    ask = t.refused(Judges([REST, {**goes, "at": 2}], [("drinks", ""), ("leaves", "")]), "I drink my healing potion and go to the mill.")
+    assert [label for label, _moves in ask.options] == ["Tess rests for an hour and leaves for The mill", "Tess leaves for The mill"]
+    done = t.do(Judges([goes, {**REST, "at": 2}], [("leaves", ""), ("looks", "")]), "We go to the mill and sit down there.")
+    assert "short rest" not in str(done.outcome["rolls"])
+
+
+def test_a_rest_next_to_an_enemy_says_why_not(play):
+    t = play("Snikket stands there")
+    assert "enemies" in str(t.refused(Judges([REST], None), "We rest for an hour."))
+
+
 def test_a_rest_that_only_the_second_judge_sees_changes_nothing(play):
     t = play("fight")
     done = t.do(Judges([{"do": "strike", "it": "Snikket", "using": "Dagger", "at": 2}], [("rests", ""), ("hits", "Snikket")]),
