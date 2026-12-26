@@ -397,8 +397,9 @@ def add_door(db, here: str, there: str, name: str, state: str = "closed") -> str
 
 def _unseen(link: dict, place: bool = True) -> bool:
     """Whether players do not see what lies there. The desk writes a link without this, and what the
-    Game Master prepared there comes into view only when they say so."""
-    return bool(link.get("hidden", place))
+    Game Master prepared there comes into view only when they say so. What heroes put down before
+    there was a list has "attuned" in its link, and everybody saw it."""
+    return bool(link.get("hidden", place and "attuned" not in link))
 
 
 def things_at(db, place: str) -> list[dict]:

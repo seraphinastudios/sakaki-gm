@@ -184,7 +184,7 @@ def test_what_lies_here_is_shown_and_hidden_things_only_to_the_game_master(tmp_p
     assert "Brass lantern" in asked[1] and "Purse" not in asked[1]
 
     def lies(name, **more):
-        return prompts._lies_here(scene, set(prompts._words(name)), **more)
+        return prompts._lies_here(scene, name, **more)
 
     assert lies("lantern") == "free", "the one lantern that is here"
     assert lies("silver ring") == "held", "its owner stands beside it"
@@ -241,6 +241,7 @@ def takes(db, ids, thing, action, told, when="always"):
     """What the referee's words for a thing come to."""
     scene = store.load_scene(db)
     scene.told_here = [told]
+    scene.lines.append({"speaker": "GM", "message": told})
     tess = scene.by_id(ids.tess)
     verdict = {"checks": [], "does": None, "dropped": [], "potion": None, "reveals": []}
     item = prompts._read_item({"item": {"thing": thing, "change": "gets", "when": when, "check": "none"}},
@@ -291,3 +292,50 @@ def test_the_desk_does_not_take_things_for_ways(tmp_path):
     with db:
         world.add(db, {"place": "The inn"}, "Hidden bell", hidden=True)
     assert "Hidden bell" not in str(gm.build_scene_pack(db, "I look around.")["routes"])
+
+
+@pytest.mark.parametrize("listed, said, meant", [
+    ("Bell", "bell rope", False), ("Bell rope", "bell", False), ("Oak table", "oak table leg", False),
+    ("Bell", "old silver bell", True), ("Old silver bell", "bell", True), ("Bell", "bell on the counter", True)])
+def test_which_thing_is_meant(listed, said, meant):
+    assert bool(prompts._meant_thing([{"name": listed}], said)) is meant
+
+
+def test_what_everybody_sees_goes_before_what_is_hidden():
+    things = [{"name": "Letter", "hidden": True}, {"name": "Sealed letter", "hidden": False}]
+    assert prompts._meant_thing(things, "letter")["name"] == "Sealed letter"
+    assert prompts._meant_thing(things[:1], "letter")["hidden"]
+
+
+@pytest.mark.parametrize("called", ["sickle", "rusty sickle"])
+def test_what_lies_on_the_floor_is_not_taken_out_of_a_hand(tmp_path, called):
+    db, _path, ids = campaign(tmp_path)
+    with db:
+        world.add(db, {"person": ids.odile}, "Sickle", "", "weapon")
+    assert takes(db, ids, called, "I take the rusty sickle.", "A rusty sickle lies under the bench.") == "get"
+
+
+def test_a_waiting_turn_does_not_double_what_went_elsewhere(tmp_path):
+    db, _path, ids = campaign(tmp_path)
+    with db:
+        bell = world.add(db, {"place": "The inn"}, "Silver bell", "Old.", "quest")
+    outcome = {"item": {"change": "gets", "name": "Silver bell", "id": bell, "holder": ids.tess, "to_id": None},
+               "ids": {}, "appears": [], "move_to": ""}
+
+    def changes():
+        people = store.load_scene(db).people
+        return [c["do"] for c in engine.turn_changes(world.look(db, people), people, outcome, rules.Tally(people))]
+
+    assert changes() == ["pick up"]
+    with db:
+        world.pick_up(db, ids.bram, "The inn", bell)
+    assert changes() == []
+
+
+def test_what_heroes_put_down_long_ago_is_still_seen(tmp_path):
+    db, _path, _ids = campaign(tmp_path)
+    with db:
+        rope = world.add(db, {"place": "The inn"}, "Rope")
+        db.execute("UPDATE object_links SET properties=? WHERE relation='contains' AND to_object_id=?", (
+            json.dumps({"quantity": 1, "attuned": False, "equipment_location": "carried"}), rope))
+    assert [thing["hidden"] for thing in store.load_scene(db).things if thing["name"] == "Rope"] == [False]
