@@ -48,7 +48,7 @@ First "verb": the words that say what NAME does with WHO. Then "how":
 "later": NAME means to do it another time. "Tomorrow I will tell WHO." "When we see WHO, I ask for bread."
 "goes there first": "I walk home and ask WHO for bread." "I return to WHO and tell the story."
 "letter or magic": "I send WHO a note." "I cast Sending and tell WHO that we live."
-"only about them": "I ask Cole where WHO is." "I think of WHO." "What would WHO do?" "I look for WHO."
+"only about them": "I ask Cole where WHO is." "I think of WHO." "What would WHO do?" "I look for WHO." "I look at the picture of WHO: I miss you, WHO."
 "shouts far": "I yell as loud as I can, so that WHO hears it in the village."
 "somebody else": another one who is only called alike, such as the guard or the innkeeper of this place. "I ask the guard here for the way."
 """
@@ -530,16 +530,13 @@ def _asleep(told: list[str], who: list[str], scene: Scene, outcome: dict) -> dic
 def _elsewhere(told: list[str], scene: Scene, outcome: dict) -> dict[int, tuple]:
     """Sentences that name somebody who is at another place. The reader misses that, and to think or
     speak of them is fine, so the editor decides."""
-    away = [p for p in prompts.elsewhere(scene, outcome["move_to"] or scene.location)
-            if p.id not in {here.id for here in _here(scene, outcome)}]
     found = {}
     for n, one in enumerate(told, 1):
-        words = set(prompts._words(_outside(one)))
-        # Somebody here may be called alike.
-        if (person := next((p for p in away if prompts._called(p, words)), None)) and not any(
-                prompts._called(p, words) for p in _here(scene, outcome) if prompts._called(p, set(prompts._words(person.name)))):
-            found[n] = (f"{person.name} is not there but at another place, that is certain. Nobody sees, hears, touches or meets "
-                        "them in this part. To think or speak of them is fine", set())
+        if any(_open_quotes("".join(told[:n - 1]))):  # somebody is still speaking
+            one = re.split("[”\"]", one, maxsplit=1)[1] if re.search("[”\"]", one) else ""
+        if (away := prompts.absent(scene, outcome, _outside(one))) and len(found) < MAX_SLIPS:
+            found[n] = (f"{away[0].name} is not there but at another place, that is certain. Nobody sees, hears, touches or "
+                        "meets them in this part. To think or speak of them is fine", set())
     return found
 
 

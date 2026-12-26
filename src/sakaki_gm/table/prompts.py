@@ -1940,6 +1940,23 @@ def elsewhere(scene: Scene, place: str) -> list[Person]:
     return found
 
 
+def absent(scene: Scene, outcome: dict, text: str) -> list[Person]:
+    """Whom a text names and who is not there in this part of the story. "Odile" is Odile Marsh, but only
+    all of "Man with the scar" is him. Whoever is called like somebody here is not meant."""
+    said, found = set(_words(text)), []
+    new = {person["id"] for person in outcome.get("arrivals", ())}
+    here = [p for p in scene.people if p.party or p.visible or p.id in new
+            or p.name in outcome["appears"] or p.name in outcome.get("along", ())]
+    taken = {word for p in here for word in _words(p.name)}
+    for person in elsewhere(scene, outcome["move_to"] or scene.location):
+        names = person.name.split()
+        known = {word for name in names if name[:1].isupper() and len(name) > 2 for word in _words(name)} - _TITLES
+        named = known & said if all(name[:1].isupper() for name in names) else set(_words(person.name)) <= said
+        if named and not taken & set(_words(person.name)) and person.id not in {p.id for p in here}:
+            found.append(person)
+    return found
+
+
 def addressed_from_afar(scene: Scene, action: str) -> Person | None:
     """Somebody at another place whom the action may address. Whether it does, a model says."""
     if _addressed([p for p in scene.people if p.party or p.here], action):
@@ -2338,7 +2355,7 @@ def _public_scene(scene: Scene, actor: Person, outcome: dict, place: dict | None
              or person.id in appeared)
     ]
     others = [person for person in scene.people if travels(person) and person is not actor]
-    spoken_of = set(_words(" ".join([action, *(line["message"] for line in scene.lines[-4:])])))
+    spoken_of = " ".join([action, *(line["message"] for line in scene.lines[-4:])])
     return {
         "acting_character": {
             **{key: value for key, value in _sheet(actor, data=actor.open_data).items()
@@ -2360,8 +2377,8 @@ def _public_scene(scene: Scene, actor: Person, outcome: dict, place: dict | None
             "exits": [] if moved else _limited(scene.exits, 200),
         },
         # Only whom somebody just spoke of: small models take every name for an invitation.
-        **({"not_here": _limited(gone, 100)} if (gone := [
-            p.known_as for p in elsewhere(scene, outcome["move_to"] or scene.location) if _called(p, spoken_of)]) else {}),
+        **({"not_here": _limited(gone, 100)} if (
+            gone := [p.name for p in absent(scene, outcome, spoken_of)]) else {}),
         "the_party_already_knows": _limited(scene.known, 500),
         "quests": _limited([
             {"name": q["name"], "known": _cut(q["public"], 400)}

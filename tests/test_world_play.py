@@ -394,6 +394,26 @@ def test_a_story_that_shows_somebody_who_is_elsewhere_goes_to_the_editor(tmp_pat
     named = prompts._public_scene(scene, tess, full, None, "I think of Odile.")
     assert named["not_here"] == ["Odile"]
     assert "not_here" not in prompts._public_scene(scene, tess, full, None, "I sit down.")
+    comes = {**full, "appears": ["Odile"], "ids": {"Odile": odile.id}}
+    assert "not_here" not in prompts._public_scene(scene, tess, comes, None, "I whistle for Odile."), "she comes in"
+    speech = ["“I saw Odile. ", "She went. ", "Odile is at the mill now,” says Bram. ", "Odile nods."]
+    assert list(judge._elsewhere(speech, scene, outcome)) == [4], "speech goes on over several sentences"
+    assert len(judge._elsewhere(["Odile nods. "] * 9, scene, outcome)) == judge.MAX_SLIPS
+
+
+@pytest.mark.parametrize("known_as, text, named", [
+    ("Man with the scar", "Rain falls with a hiss, and a man laughs.", False),
+    ("Man with the scar", "The man with the scar nods.", True),
+    ("Odile Marsh", "Odile nods.", True), ("Goblin", "The goblin grins.", False)])
+def test_who_a_text_means(tmp_path, known_as, text, named):
+    _game, db, ids, _rng = table(tmp_path, 1)
+    scene = store.load_scene(db)
+    scene.location = "The inn"
+    odile, snikket = scene.by_id(ids.odile), scene.by_id(ids.snikket)
+    odile.visible, odile.here, odile.place, odile.known_as = False, False, "The far mill", known_as
+    snikket.visible, snikket.here, snikket.name = True, True, "Goblin"
+    found = prompts.absent(scene, {"move_to": "", "appears": []}, text)
+    assert bool(found) == named, "a goblin who stands here is meant, and not the one from the mill"
 
 
 def test_a_refused_turn_leaves_nothing_behind(tmp_path):
