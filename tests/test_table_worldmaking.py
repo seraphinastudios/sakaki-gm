@@ -11,7 +11,7 @@ from test_table_gm import FirstHits
 from test_table_server import ready, wait_for
 
 from sakaki_gm.db import get_db
-from sakaki_gm.table import gm_actions, making, store, worldmaking
+from sakaki_gm.table import gm_actions, making, prompts, store, worldmaking
 from sakaki_gm.table.demo import STARTER, build
 from sakaki_gm.table.engine import TurnEngine
 from sakaki_gm.table.helper import FAILED, Helper
@@ -68,8 +68,17 @@ FINDS = {
 }
 FACTS = {"facts": [{"text": "ZZfact one, in the cave.", "needs_roll": True},
                    {"text": "ZZfact two, from Brin.", "needs_roll": False}]}
+THINGS = {"things": [
+    {"name": "Oak table", "text": "Old and scratched.", "owner": "nobody"},
+    {"name": "Tar bucket", "text": "Half full.", "owner": "Brin"},
+    {"name": "Fishing net", "text": "Full of holes.", "owner": "nobody"},
+], "doors": []}
+MATTERS = {"things": [
+    {"name": "Brass lens", "text": "A disc of glass in a brass ring.", "sort": "quest", "where": "Smugglers' Cave",
+     "hidden": True, "spot": "ZZspot under the nets", "owner": "Brin", "opens": "nothing", "lost": True},
+]}
 # The question by a word that only its answer has.
-STEPS = {"language": "language", "intro": "places", "opening": "opening", "class": "hero",
+STEPS = {"doors": "things", "things": "matters", "language": "language", "intro": "places", "opening": "opening", "class": "hero",
          "behind": "story", "best": "best", "facts": "facts", "quests": "finds", "people": "people"}
 
 
@@ -88,7 +97,7 @@ class World(Script):
         self.answers = {
             "language": {"language": "English"}, "places": PLACES, "people": PEOPLE,
             "opening": OPENING, "hero": HERO, "story": STORY, "best": BEST, "secrets": SECRETS,
-            "finds": FINDS, "facts": FACTS, **answers}
+            "finds": FINDS, "facts": FACTS, "things": THINGS, "matters": MATTERS, **answers}
         self.asked = []
 
     def ask_json(self, messages, schema, read, **options):
@@ -205,6 +214,7 @@ def test_a_made_campaign_is_played_travelled_and_undone(play):
     state = turn("I walk to the pier.", "b")
     assert state["location"] == "Long Pier" and state["place_text"] == "Wet planks."
     assert state["exits"] == ["Gull's Rest", "Smugglers' Cave"]
+    assert state["things"] == ["Oak table", "Tar bucket", "Fishing net"]
     assert state["here"] == [], "the rat waits out of sight"
     assert "ZZ" not in json.dumps(state)
     assert gm.ask("POST", "/api/gm/undo", {"campaign": 2})[0] == 200
@@ -265,9 +275,9 @@ def test_the_demo_is_the_same_adventure_with_two_players(tmp_path):
 def test_everything_public_is_asked_before_everything_secret():
     world, teller = made_world(heroes=2)
     steps = [step for step, _text in teller.asked]
-    assert steps == ["language", "places", "people", "opening", "hero", "hero", "story", "story",
-                     "story", "best", "secrets", "finds", "facts"]
-    for step, text in teller.asked[:6]:
+    assert steps == ["language", "places", "people", "opening", *["things"] * 4, "hero", "hero", "story", "story",
+                     "story", "best", "matters", "secrets", "finds", "facts"]
+    for step, text in teller.asked[:10]:
         assert "ZZ" not in text and "secret" not in text.casefold().replace("no secret", "").replace(
             "secret knowledge", ""), step
     # The opening is only about what is in view there.
@@ -297,7 +307,7 @@ def test_trying_again_goes_on_at_the_failed_step(play, capsys):
     _app, gm = play(world)
     post(gm, "make", wish=WISH, level=1, heroes=0)
     failed = wait_for(lambda: (seen(gm)["making"] or {}).get("failed") and seen(gm)["making"])
-    assert failed == {"failed": True, "error": FAILED, "number": 11, "of": 12,
+    assert failed == {"failed": True, "error": FAILED, "number": 16, "of": 17,
                       "step": "What everybody hides and what can be found out"}
     world.answers["facts"] = FACTS
     assert post(gm, "again")[0] == 200
@@ -422,10 +432,10 @@ def test_three_stories_are_written_at_once_and_the_best_wins(play):
     app, gm = play(world)
     post(gm, "make", wish="", level=1, heroes=0)
     wait_for(lambda: world.now == 3)
-    assert seen(gm)["making"] == {"failed": False, "error": "", "number": 4, "of": 11,
+    assert seen(gm)["making"] == {"failed": False, "error": "", "number": 8, "of": 16,
                                   "step": "Thinking up what is behind it"}
     world.go.release()
-    wait_for(lambda: (seen(gm)["making"] or {}).get("number") == 5)
+    wait_for(lambda: (seen(gm)["making"] or {}).get("number") == 9)
     world.go.release(2)
     finished(gm)
     assert world.most == 3
@@ -439,7 +449,7 @@ def test_a_turn_stops_all_writers_and_what_they_finished_is_kept(play):
     world = Thinks(may_answer=1)
     app, gm = play(world)
     post(gm, "make", wish="", level=1, heroes=0)
-    wait_for(lambda: (seen(gm)["making"] or {}).get("number") == 5)
+    wait_for(lambda: (seen(gm)["making"] or {}).get("number") == 9)
     app.helper.turn_begins()
     wait_for(lambda: world.now == 0)
     assert world.begun == 3
@@ -557,7 +567,7 @@ def test_a_fact_says_who_or_where():
         {"where": "nowhere", "text": "He is lost."}]})
     assert [fact["text"] for fact in world["facts"]] == [
         "Sela puts the light out.", "A key hangs under the planks. (Long Pier)",
-        "Brin sells lamp oil.", "He is lost."]
+        "Brin sells lamp oil.", "He is lost. (Sela)"], "without a source it belongs to the clue in the same place"
 
 
 def test_the_opening_does_not_say_the_introduction_again():
@@ -614,11 +624,109 @@ def test_nobody_who_is_gone_stands_in_the_first_scene(tmp_path):
 
 
 def test_all_secrets_are_written_from_one_place_for_what_is_lost():
-    hidden = "ZZnow: the lamp hangs in the cave behind the tar barrels."
-    world, teller = made_world(story={**STORY, "where_now": hidden})
-    asked = dict(teller.asked)
-    assert all(hidden in asked[step] for step in ("secrets", "finds", "facts"))
-    assert hidden in world["truth"] and hidden not in asked["opening"]
+    world, teller = made_world(story={**STORY, "where_now": "ZZwrong: the lens lies on the pier."})
+    asked, listed = dict(teller.asked), "Brass lens: it is at Smugglers' Cave, hidden (ZZspot under the nets)."
+    assert "ZZwrong" in asked["matters"]
+    for step in ("secrets", "finds", "facts"):
+        assert listed in asked[step] and "ZZwrong" not in asked[step], "the list says where it is"
+    assert listed in world["truth"] and "ZZspot" not in asked["opening"] + asked["things"]
+
+
+def matter(name, where, **more):
+    return {"name": name, "text": "Seen.", "sort": "quest", "where": where, "hidden": False, "spot": "",
+            "owner": "nobody", "opens": "nothing", "lost": False, **more}
+
+
+def checked(world, *things):
+    return worldmaking.read_matters(world, {"things": list(things)})
+
+
+def test_the_first_scene_does_not_show_what_everybody_seeks():
+    world = made_world()[0]
+    found = checked(world, matter("Bell", "The Gull's Rest", lost=True), matter("Letter", "Marta Finn", lost=True))
+    bell, letter = found["matters"]
+    assert (bell["hidden"], bell["lost"], letter["lost"]) == (True, True, False), "one thing is lost"
+    assert found["story"]["where_now"] == "Bell: it is at Gull's Rest, hidden." and found["story"]["where_now"] in found["truth"]
+    held = checked(world, matter("Bell", "Marta Finn", lost=True))["matters"][0]
+    assert held["person"] == "Marta Finn" and held["hidden"], "she does not carry it openly"
+
+
+def test_where_somebody_missing_is_stays_in_the_truth():
+    world = made_world()[0]
+    world["people"][-1]["gone"] = "Missing when the story begins."
+    name = world["people"][-1]["name"]
+    world["story"] = {**world["story"], "where_now": f"{name} sits tied up in the cave."}
+    found = checked(world, matter("Red cap", "Long Pier", lost=True))["story"]["where_now"]
+    assert found == f"Red cap: it is at Long Pier. {name} sits tied up in the cave."
+
+
+def test_a_key_and_its_door_belong_together_and_can_be_reached():
+    world = made_world()[0]
+    cave = {"name": "Iron gate", "ways": ["Long Pier", "Smugglers' Cave"], "state": "locked"}
+    world["doors"] = [cave]
+    opens = "Iron gate (Long Pier - Smugglers' Cave)"
+
+    def state(*things):
+        found = checked(world, *things)
+        return found["doors"][0]["state"], [thing["sort"] for thing in found["matters"]]
+
+    key = matter("Rusty key", "Lighthouse", sort="key", opens=opens)
+    assert state(key) == ("locked", ["key"])
+    assert state(key, {**key, "name": "Second key"}) == ("locked", ["key", "quest"]), "one door, one key"
+    assert state({**key, "where": "Smugglers' Cave"}) == ("closed", ["key"]), "the key lies behind its own door"
+    assert state({**key, "where": "Sela"}) == ("closed", ["key"]), "and she stands behind it"
+    assert state(matter("Lens", "Long Pier")) == ("closed", ["quest"]), "nothing opens it"
+    assert state({**key, "opens": "Another door"})[1] == ["quest"]
+    assert cave["state"] == "locked", "the draft itself is not changed by a check"
+
+
+def test_a_place_has_plain_things_and_the_story_has_each_thing_once():
+    world = made_world()[0]
+    places = [place["name"] for place in world["places"]]
+    assert [thing["name"] for thing in world["things"] if thing["place"] == places[0]] == [
+        "Oak table", "Tar bucket", "Fishing net"]
+    found = checked(world, matter("oak table", "Sela"))
+    assert not [thing for thing in found["things"] if thing["name"] == "Oak table"], "the story needs this one"
+    read = worldmaking.read_things(world, places[0], {"things": [
+        {"name": name} for name in (
+            "Longsword", "Rusty longsword", "Healing potion", "Gold coins", "Marta Finn", "Marta's mug", "stool", "Stool", "Fishing net")],
+        "doors": [{"to": "Long Pier", "name": "Hatch", "state": "ajar"}, {"to": "Smugglers' Cave", "name": "Gate"}]})
+    assert [thing["name"] for thing in read["things"]] == ["Marta's mug", "stool", "Fishing net"], "nothing dear by its name"
+    assert read["doors"] == [{"name": "Hatch", "ways": ["Gull's Rest", "Long Pier"], "state": "closed"}], "only on a way"
+    one = worldmaking._all_things([read, {"things": [], "doors": [{**read["doors"][0], "name": "Trapdoor"}]}])
+    assert [door["name"] for door in one["doors"]] == ["Hatch"], "seen from both sides it is one door"
+
+
+def test_every_fact_can_be_learned_somewhere():
+    world = made_world()[0]
+    facts = worldmaking.read_facts(world, {"facts": [
+        {"where": "the moon", "text": "The rope is wet."}, {"text": "The oil was sold for silver."}]})["facts"]
+    assert [fact["text"] for fact in facts] == [
+        "The rope is wet. (Gull's Rest)", "The oil was sold for silver. (Long Pier)"]
+
+
+def test_a_finished_campaign_has_the_whole_list(tmp_path):
+    world = made_world(matters={"things": [
+        *MATTERS["things"], matter("Rusted dagger", "Sela", sort="weapon", owner="Marta Finn"),
+        matter("Wondrous blade", "Long Pier", sort="weapon")]})[0]
+    world["doors"] = [{"name": "Tar door", "ways": ["Long Pier", "Smugglers' Cave"], "state": "closed"}]
+    db = get_db(tmp_path / "w.db")
+    worldmaking.fill(db, world)
+    scene = store.load_scene(db)
+    assert [thing["name"] for thing in scene.things] == ["Oak table", "Tar bucket", "Fishing net"]
+    assert scene.things[1]["owner"] == "Brin" and scene.doors == []
+    sela = next(p for p in scene.people if p.name == "Sela")
+    dagger = next(item for item in sela.items if item["name"] == "Rusted dagger")
+    assert "weapon" in dagger["properties"], "it has the numbers of a dagger"
+    gm_actions.set_location(db, {"place": "Smugglers' Cave"})
+    scene = store.load_scene(db)
+    lens = next(thing for thing in scene.things if thing["name"] == "Brass lens")
+    assert (lens["hidden"], lens["spot"], lens["sort"]) == (True, "ZZspot under the nets", "quest")
+    assert scene.doors == [{"name": "Tar door", "to": "Long Pier", "state": "closed"}]
+    assert "Brass lens" not in prompts.around(scene.things)
+    gm_actions.set_location(db, {"place": "Long Pier"})
+    blade = next(t for t in store.load_scene(db).things if t["name"] == "Wondrous blade")
+    assert blade["sort"] == "treasure", "a name gives no powers and no numbers"
 
 
 def test_places_are_never_mistaken_for_one_another(tmp_path):

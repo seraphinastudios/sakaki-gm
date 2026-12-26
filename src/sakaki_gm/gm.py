@@ -456,6 +456,8 @@ def build_scene_pack(db, action: str, *, seat_id: int | None = None) -> dict:
         try:
             for exit_row in get_navigation_exits(db, place["object_id"]):
                 target = exit_row["target"]
+                if exit_row["relation"] == "contains" and target["object_type"] in ("item", "item_instance", "container", "door"):
+                    continue  # it lies here and leads nowhere, and may be hidden
                 routes.append({
                     "relation": exit_row["relation"],
                     "inference": exit_row.get("inference"),
