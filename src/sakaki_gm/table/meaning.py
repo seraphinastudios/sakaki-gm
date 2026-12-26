@@ -16,7 +16,7 @@ from sakaki_gm.table.teller import NoAnswer
 SECONDS = 3
 # After a failure nobody waits for it again for so long.
 REST_SECONDS = 60
-AT_ONCE = 64  # texts in one request
+AT_ONCE = 256  # texts in one request, since each request counts towards the limit of the key
 LONGEST = 2000  # characters of one text
 
 
@@ -53,14 +53,16 @@ class Meaning:
 
     def _ask(self, texts: list[str], patience: float) -> list[list[float]]:
         import openai
+        from openai.types import CreateEmbeddingResponse
 
         try:
             with self._lock:
                 if self._client is None:
                     self._client = local_openai_client(
                         self._settings, before_request=lambda: require_local_url(self._settings["base_url"]))
-            said = self._client.with_options(max_retries=0, timeout=patience).embeddings.create(
-                model=self.model, input=texts, encoding_format="float")
+            # Not ``embeddings.create``: that always names an encoding, and some servers refuse any.
+            said = self._client.with_options(max_retries=0, timeout=patience).post(
+                "/embeddings", body={"model": self.model, "input": texts}, cast_to=CreateEmbeddingResponse)
             rows = sorted(said.data, key=lambda row: row.index)
             if [row.index for row in rows] != list(range(len(texts))):
                 raise ValueError("not one vector for each text")

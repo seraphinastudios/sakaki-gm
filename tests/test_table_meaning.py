@@ -49,6 +49,7 @@ def test_each_text_gets_a_vector_of_length_one(server):
     found = Meaning(settings, "some-model").of(["one  text", "", "another"])
     assert found == [[pytest.approx(0.6), pytest.approx(0.8)]] * 3
     assert asked[0]["path"] == "/v1/embeddings" and asked[0]["model"] == "some-model"
+    assert set(asked[0]) == {"model", "input", "path"}, "some servers refuse a request that names an encoding"
     assert asked[0]["input"] == ["one text", "-", "another"]
     assert Meaning(settings, "some-model").of([]) == [] and len(asked) == 1
 
