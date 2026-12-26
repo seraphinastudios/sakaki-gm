@@ -7,6 +7,7 @@ refuses. So every call streams, and silence is what counts.
 from __future__ import annotations
 
 import json
+import math
 import re
 import socket
 import threading
@@ -25,6 +26,10 @@ STAY_SECONDS = 300
 BUSY_WAITS = (2, 4, 8)
 # Seconds before a server error or a lost connection is tried once more.
 AGAIN_AFTER = 0.5
+# A machine that starts to draw a picture drops its chat model, also in the middle of an answer.
+# The gateway looks at each machine every five seconds, and until then sends the next question
+# there too, where nobody answers it. So after such a loss everybody waits a moment.
+SETTLE_SECONDS = 7
 # One slow start is a model being loaded. Two in a row are a slow machine.
 SLOW_SECONDS = 10
 # Thinking counts against the length of an answer.
@@ -132,7 +137,7 @@ class Teller:
     def __init__(
         self, settings: dict, models: list[Model], *, client=None, clock=time.monotonic,
         first_words: float = FIRST_WORDS_SECONDS, whole_answer: float = WHOLE_ANSWER_SECONDS,
-        stay: float = STAY_SECONDS, busy_waits: tuple = BUSY_WAITS,
+        stay: float = STAY_SECONDS, busy_waits: tuple = BUSY_WAITS, settle: float = SETTLE_SECONDS,
     ):
         if not models:
             raise ValueError("At least one model is needed.")
@@ -141,6 +146,7 @@ class Teller:
         self.whole_answer = whole_answer
         self.stay = stay
         self.busy_waits = busy_waits
+        self.settle = settle
         self._settings = settings
         self._client, self._shared = client, client is not None
         self._clock = clock
@@ -148,6 +154,7 @@ class Teller:
         self._preferred_until = 0.0
         self._first_after = 0.0
         self._slow = 0
+        self._ask_after = [-math.inf]  # shared with the lines beside this one
         self._line = _Line()
 
     def aside(self, patience: float = 1) -> Teller:
@@ -156,7 +163,8 @@ class Teller:
         other = Teller(
             self._settings, self.models, client=self._client if self._shared else None,
             clock=self._clock, first_words=self.first_words * patience, whole_answer=self.whole_answer,
-            stay=self.stay, busy_waits=self.busy_waits)
+            stay=self.stay, busy_waits=self.busy_waits, settle=self.settle)
+        other._ask_after = self._ask_after
         other._preferred, other._preferred_until = self._preferred, self._preferred_until
         return other
 
@@ -226,6 +234,12 @@ class Teller:
             if self._line.stopped.wait(AGAIN_AFTER):
                 raise self._line.reason
 
+    def _lost(self) -> None:
+        """A machine went away in the middle, unless it was this side that hung up. What fails
+        again right after the pause is another trouble, and more pauses would not help."""
+        if not self._line.reason and self._clock() > self._ask_after[0] + self.settle:
+            self._ask_after[0] = self._clock() + self.settle
+
     def _pieces(self, model: Model, messages: list[dict], options: dict, patience: float):
         import openai
 
@@ -235,6 +249,9 @@ class Teller:
                 self._settings, on_request=self._line.watch,
                 before_request=lambda: require_local_url(self._settings["base_url"]))
         client = self._client.with_options(max_retries=0, timeout=patience)
+        pause = self._ask_after[0] - self._clock()
+        if pause > 0 and self._line.stopped.wait(pause):
+            raise _Cut(f"{model.name}: given up")
         started = self._clock()
         stream = None
         try:
@@ -273,6 +290,7 @@ class Teller:
                     # Some models think out loud in a field of its own.
                     raise _Cut(f"{model.name} took too long to begin")
             if finish is None:
+                self._lost()
                 raise _Cut(f"{model.name} broke off")
             if finish == "length":
                 yield machine, None
@@ -281,10 +299,15 @@ class Teller:
         except openai.AuthenticationError as exc:
             raise WrongKey("The model server refuses the key.") from exc
         except openai.APIStatusError as exc:
+            if exc.status_code >= 500:
+                self._lost()
             # The server's own words may name the key.
             raise (_Stumble if exc.status_code >= 500 else _Cut)(f"{model.name}: the model server answered {exc.status_code}") from exc
         except openai.APIError as exc:
-            lost = isinstance(exc, openai.APIConnectionError) and not isinstance(exc, openai.APITimeoutError)
+            late = isinstance(exc, openai.APITimeoutError)
+            lost = isinstance(exc, openai.APIConnectionError) and not late
+            if not late:
+                self._lost()
             raise (_Stumble if lost else _Cut)(f"{model.name}: {type(exc).__name__}") from exc
         except Exception as exc:
             # Also errors of the HTTP library, and pieces that make no sense.
