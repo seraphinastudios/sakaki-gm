@@ -1,5 +1,6 @@
 """What stands at places the party reaches, and the Game Master's list of all things."""
 import json
+from collections import Counter
 
 import pytest
 from table_campaign import Script, campaign, table, verdict
@@ -206,3 +207,86 @@ def test_new_things_are_marked_until_somebody_looked(page):
     assert listed(app, "place:inn")["things"][0]["new"]
     app.post("/api/gm/things/seen")
     assert not listed(app, "place:inn")["things"][0]["new"]
+
+
+def test_the_name_of_a_hidden_thing_is_in_no_question(tmp_path):
+    game, db, _ids = played(tmp_path)
+    with db:
+        world.add(db, {"id": "inn"}, "ZZknife", "Bloody.", hidden=True)
+        world.add(db, {"id": "inn"}, "Bench")
+    assert things.prepare(db)["about"]["on the list"] == ["Bench"]
+
+
+def test_an_answer_to_a_turn_that_was_taken_back_is_not_kept(tmp_path):
+    game, db, ids = played(tmp_path, verdict())
+    work = things.prepare(db)
+    game.undo()
+    game.take_turn(ids.tess, {ids.tess}, "I look out of the window.")
+    assert things.prepare(db)["turn"] == work["turn"], "numbers are used again"
+    assert not things.save(game, work, things.think(Asked(), work))
+
+
+def test_nothing_dear_appears_where_the_party_was_moved(tmp_path):
+    game, db, _ids = played(tmp_path)
+    step(game)
+    work = things.prepare(db)
+    assert work["special"] and work["place"]["name"] == "The mill"
+    with db:
+        world.move_party(db, "The mill")
+    assert not things.save(game, work, things.think(Asked(), work))
+    assert not things.prepare(db)["special"]
+
+
+def test_a_place_without_an_answer_keeps_no_other_waiting(tmp_path):
+    _game, db, _ids = played(tmp_path)
+    inn = things.prepare(db)["key"]
+    mill = things.prepare(db, {inn})["key"]
+    assert (inn[0], mill[0], things.prepare(db, {inn, mill})["key"]) == ("inn", "mill", "maybe")
+    assert things.prepare(db, tries=Counter({inn: 1}))["key"] == mill, "after the next turn, too"
+
+
+def test_a_form_older_than_the_last_turn_moves_nothing(page):
+    app, db, ids = page
+    ref = app.post("/api/gm/things", name="Bell", at="place:inn")["id"]
+    was = listed(app, "place:inn")["things"][0]["was"]
+    with db:
+        world.pick_up(db, ids.tess, "The inn", ref)
+    with pytest.raises(Refused, match="meanwhile"):
+        app.post("/api/gm/things", id=ref, name="Old bell", at="place:inn", was=was)
+    held = next(thing for thing in listed(app, f"person:{ids.tess}")["things"] if thing["name"] == "Bell")
+    app.post("/api/gm/things", id=held["id"], name="Old bell", at=f"person:{ids.tess}", was=held["was"])
+
+
+def test_a_hero_carries_nothing_that_is_hidden_from_who_plays_them(page):
+    app, _db, ids = page
+    with pytest.raises(Refused, match="sees all"):
+        app.post("/api/gm/things", name="Cursed coin", at=f"person:{ids.tess}", hidden=True)
+    app.post("/api/gm/things", name="Cursed coin", at=f"person:{ids.odile}", hidden=True)
+
+
+def test_what_is_in_a_chest_is_on_the_list_as_well(page):
+    app, db, ids = page
+    chest = create_object(db, "chest", "Oak chest", "container")
+    create_object_link(db, "contains", "inn", chest)
+    ruby = app.post("/api/gm/things", name="Ruby", at="in:chest")["id"]
+    assert listed(app, "place:inn")["things"][0]["box"]
+    inside = listed(app, "in:chest")
+    assert inside["name"] == "Oak chest (The inn)" and [thing["id"] for thing in inside["things"]] == [ruby]
+    app.post("/api/gm/things", id=ruby, name="Ruby", at=f"person:{ids.tess}", was=inside["things"][0]["was"])
+    assert not listed(app, "in:chest")["things"]
+
+
+def test_a_plain_thing_becomes_no_weapon_without_numbers(page):
+    app, _db, _ids = page
+    ref = app.post("/api/gm/things", name="Rusty mace", at="place:inn")["id"]
+    with pytest.raises(Refused, match="numbers"):
+        app.post("/api/gm/things", id=ref, name="Rusty mace", at="place:inn", sort="weapon")
+
+
+def test_a_key_opens_no_door_that_is_gone(page):
+    app, db, _ids = page
+    with db:
+        gate = world.add_door(db, "inn", "mill", "Gate", "locked")
+        key = world.add(db, {"id": "inn"}, "Iron key", sort="key", opens=gate)
+    app.post("/api/gm/doors/remove", id=gate)
+    assert "opens" not in things._properties(db, key)

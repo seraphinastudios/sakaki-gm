@@ -8,11 +8,12 @@ to a player's action.
 from __future__ import annotations
 
 import json
+from collections import Counter
 from contextlib import suppress
 from functools import partial
 
 from sakaki_gm.object_graph_db import get_navigation_exits
-from sakaki_gm.table import gm_actions, prompts, store, world, worldmaking
+from sakaki_gm.table import gm_actions, plans, prompts, store, world, worldmaking
 from sakaki_gm.table.prompts import InvalidAnswer, _cut, _dump, _limited
 from sakaki_gm.table.server import Refused
 
@@ -55,48 +56,59 @@ def _set(db, object_id: str, **values) -> None:
                (world._dump({key: value for key, value in said.items() if value is not None}), object_id))
 
 
-def _next_place(db, scene: store.Scene) -> dict | None:
-    """This place, or else one next door, that nobody has asked about yet."""
-    here = world.party_place(db)
+def _new_places(db, scene: store.Scene) -> list[dict]:
+    """This place and those next door that nobody has asked about yet."""
+    here, found = world.party_place(db), []
     if here in (None, world.NOWHERE):
-        return None
+        return []
     ways = [exit_["target"] for exit_ in get_navigation_exits(db, here)
             if exit_["target"]["name"] in scene.exits]
     for ref, name in ((here, scene.location), *((way["object_id"], way["name"]) for way in ways)):
         if not _properties(db, ref).get(FILLED):
             exits = scene.exits if ref == here else [
                 exit_["target"]["name"] for exit_ in get_navigation_exits(db, ref) if exit_["target"]["name"] in scene.places]
-            return {"id": ref, "name": name, "ways": exits, "here": ref == here}
-    return None
+            found.append({"id": ref, "name": name, "ways": exits, "here": ref == here})
+    return found
 
 
-def prepare(db) -> dict | None:
-    """The next question, from nothing but what the players may know, or None when all is asked."""
-    turn = db.execute("SELECT MAX(id) FROM table_turns WHERE status='done'").fetchone()[0]
-    if turn is None:
+def prepare(db, skip=(), tries=None) -> dict | None:
+    """The next question, from nothing but what the players may know, or None when all is asked.
+    ``skip``: what was asked since the last turn. ``tries``: how often each was asked, since a place
+    that no model has an answer for may not keep the others waiting."""
+    told = plans._telling(db)
+    if told is None:
         return None
+    telling, turn = told
     scene = store.load_scene(db)
-    if place := _next_place(db, scene):
+    places = {(place["id"], place["here"]): place for place in _new_places(db, scene)}
+    wanted = [about for about in (*places, "maybe") if about not in skip]
+    if tries:
+        wanted.sort(key=lambda about: tries[about])
+    if db.execute("SELECT 1 FROM metadata WHERE key=?", (MAYBE,)).fetchone():
+        wanted = [about for about in wanted if about != "maybe"]
+    if not wanted:
+        return None
+    work = {"telling": telling, "turn": turn, "key": wanted[0]}
+    if place := places.get(wanted[0]):
         there = [p for p in scene.people if not p.party and (
             p.visible if place["here"] else p.place == place["name"] and not p.lurks and p.seen)]
         about = {
             "THE PLACE": {"name": place["name"], "text": _cut(store.public_text(db, "place", place["id"]), 800)},
             "who is there": _limited([{"name": p.name, "text": _cut(p.public, 150)} for p in there], 400),
             "ways": place["ways"],
-            "on the list": [thing["name"] for thing in world.things_at(db, place["id"])],
+            "on the list": [thing["name"] for thing in world.things_at(db, place["id"]) if not thing["hidden"]],
             "TOLD HERE": _cut(" ".join(scene.told_here), 3000) if place["here"] else "",
         }
-        return {"do": "place", "turn": turn, "place": place, "about": about,
-                "people": [p.name for p in there], "special": place["name"] not in scene.been}
-    if db.execute("SELECT 1 FROM metadata WHERE key=?", (MAYBE,)).fetchone():
-        return None
+        been = {world._same(name) for name in scene.been}
+        return {**work, "do": "place", "place": place, "about": about, "people": [p.name for p in there],
+                "special": not place["here"] and world._same(place["name"]) not in been}
     heroes = [p for p in scene.people if p.party]
     stories = [line["message"] for line in scene.lines if line["speaker"] == "GM"]
     if not heroes or not stories:
         return None
     about = {"on the list": {p.name: [item["name"] for item in p.items] for p in heroes},
              "STORIES": prompts.newest(stories, 8000)}
-    return {"do": "maybe", "turn": turn, "about": about, "people": [p.name for p in heroes]}
+    return {**work, "do": "maybe", "about": about, "people": [p.name for p in heroes]}
 
 
 def think(teller, work: dict) -> dict:
@@ -151,10 +163,9 @@ def read_maybe(work: dict, raw) -> list[dict]:
 
 
 def save(engine, work: dict, found) -> bool:
-    """False when a turn was played or undone meanwhile. Then it is asked anew."""
+    """False when a turn was played or undone meanwhile, or the party moved. Then it is asked anew."""
     db = engine.db
-    if engine.pending() or engine.is_checking or db.execute(
-            "SELECT MAX(id) FROM table_turns WHERE status='done'").fetchone()[0] != work["turn"]:
+    if engine.pending() or engine.is_checking or plans._telling(db) != (work["telling"], work["turn"]):
         return False
     if work["do"] == "maybe":
         def write():
@@ -162,7 +173,7 @@ def save(engine, work: dict, found) -> bool:
     else:
         place = work["place"]
         row = db.execute("SELECT name FROM objects WHERE object_id=?", (place["id"],)).fetchone()
-        if row is None or _properties(db, place["id"]).get(FILLED):
+        if row is None or _properties(db, place["id"]).get(FILLED) or place["here"] != (world.party_place(db) == place["id"]):
             return False
 
         def write():
@@ -186,7 +197,9 @@ def _fill(db, place: str, found: dict) -> None:
             ends = [place if world._same(name) == world._same(_name_of(db, place)) else world.place_id(db, name)
                     for name in door["ways"]]
             taken = {other["to"] for other in world.doors_at(db, place)}
-            if all(ends) and not taken & set(door["ways"]):
+            # Whoever was asked about the other side has said whether there is a door, or removed it.
+            settled = any(end != place and _properties(db, end).get(FILLED) for end in ends if end)
+            if all(ends) and not settled and not taken & set(door["ways"]):
                 world.add_door(db, *ends, door["name"], door["state"])
         _set(db, place, **{FILLED: True})
 
@@ -225,25 +238,36 @@ def watch(table) -> None:
     helper, owner = table.helper, (table.number, None)
     if helper is None:
         return
-    asked = [None]  # nothing is asked twice between two turns
+    told, asked, tries = [None], set(), Counter()  # nothing is asked twice between two turns
+
+    def stop(engine) -> None:
+        """What was asked about a turn that is not the last one any more."""
+        if plans._telling(engine.db) != told[0]:
+            asked.clear()
+            if job := helper.find("things", owner):
+                job.cancel()
 
     def begin(engine) -> None:
         if engine.pending() or engine.is_checking:
             return
         job = helper.find("things", owner)
-        if job and job.runs or (work := prepare(engine.db)) is None:
+        if job and job.runs:
             return
-        about = work["turn"], work["do"], work.get("place", {}).get("id")
-        if about == asked[0]:
+        if (now := plans._telling(engine.db)) != told[0]:
+            asked.clear()
+            told[0] = now
+        if (work := prepare(engine.db, asked, tries)) is None:
             return
-        asked[0] = about
+        asked.add(work["key"])
+        tries[work["key"]] += 1
 
         def keep(found) -> None:
             def write(same) -> None:
+                before = gm_actions._seen_by_players(same.db)
                 if save(same, work, found):
-                    table.publish("changed", {}, to="all" if work["do"] == "place" and work["place"]["here"] else "gm")
+                    table.publish("changed", {}, to="all" if gm_actions._seen_by_players(same.db) != before else "gm")
                 else:
-                    asked[0] = None
+                    asked.discard(work["key"])
 
             with suppress(Busy):
                 table.start(write)
@@ -251,6 +275,7 @@ def watch(table) -> None:
         with suppress(Busy):
             helper.start("things", owner, lambda teller, _job: think(teller, work), keep, yields=True)
 
+    table.after_change(stop)
     table.when_ready(begin)
 
 
@@ -261,8 +286,17 @@ def _shown(db, thing: dict) -> dict:
     said = _properties(db, thing["id"])
     owner = db.execute("SELECT c.id FROM object_links l JOIN characters c ON c.object_id = l.to_object_id "
                        "WHERE l.relation='owned_by' AND l.from_object_id=?", (thing["id"],)).fetchone()
-    return {**thing, "owner": thing["owner"], "owner_id": owner["id"] if owner else None,
-            "state": str(said.get("state") or ""), "new": bool(said.get(NEW))}
+    return {**thing, "box": world._kind(db, thing["id"]) == "container", "owner_id": owner["id"] if owner else None,
+            "state": str(said.get("state") or ""), "new": bool(said.get(NEW)), "was": _where(db, thing["id"])}
+
+
+def _boxes(db, holder: str, seen=()) -> list[dict]:
+    """The chests and bags there, also one within another."""
+    found = []
+    for thing in world.things_at(db, holder):
+        if thing["id"] not in seen and world._kind(db, thing["id"]) == "container":
+            found += [thing, *_boxes(db, thing["id"], (*seen, thing["id"]))]
+    return found
 
 
 def for_gm(db, scene: store.Scene) -> dict:
@@ -276,6 +310,8 @@ def for_gm(db, scene: store.Scene) -> dict:
             "WHERE c.id=? AND l.relation='contains' AND json_valid(l.properties) "
             "AND json_extract(l.properties, '$.role')='inventory'", (person.id,)).fetchone()
         holders.append({"at": f"person:{person.id}", "name": person.name, "ref": bag[0] if bag else ""})
+    holders += [{"at": f"in:{box['id']}", "name": f"{box['name']} ({holder['name']})", "ref": box["id"]}
+                for holder in holders for box in _boxes(db, holder["ref"])]
     row = db.execute("SELECT value FROM metadata WHERE key=?", (world.CARRIED_OVER,)).fetchone()
     return {
         "holders": [{"at": holder["at"], "name": holder["name"],
@@ -292,6 +328,8 @@ def _to(db, data: dict) -> dict:
     if kind == "person" and ref.isdecimal():
         return {"person": gm_actions._person(db, int(ref)).id}
     row = db.execute("SELECT object_type FROM objects WHERE object_id=?", (ref,)).fetchone()
+    if kind == "in" and row and row["object_type"] == "container":
+        return {"id": ref}
     if kind != "place" or row is None or row["object_type"] in ("character", "container", "item", "item_instance", world.DOOR):
         raise Refused("There is no such place.", status=404)
     return {"id": ref}
@@ -320,6 +358,14 @@ def save_thing(db, data):
     to = _to(db, data)
     owner = gm_actions._person(db, gm_actions._id(data, "owner")).id if data.get("owner") else None
     ref = _thing(db, data) if data.get("id") else None
+    if hidden and "person" in to and next(p for p in store.load_scene(db).people if p.id == to["person"]).party:
+        raise Refused("Whoever plays a hero sees all they carry, so it cannot be hidden there.")
+    if ref is not None:
+        if sort == "weapon" and _properties(db, ref).get("sort") != "weapon" and "weapon" not in _numbers(db, ref):
+            raise Refused("This has no numbers of a weapon. Remove it, and add it as a new weapon.")
+        # The form may be older than the last turn.
+        if data.get("was") is not None and data["was"] != _where(db, ref):
+            raise Refused("It changed hands meanwhile. Look at it again.", status=409)
     with db:
         if ref is None:
             ref = _add(db, to, thing, owner)
@@ -330,6 +376,19 @@ def save_thing(db, data):
             world.own(db, ref, owner)
         _set(db, ref, state=state or None, new=None)
     return {"id": ref}
+
+
+def _where(db, ref: str) -> str:
+    """Who has a thing and how many, for a form to say what it was made from."""
+    return " ".join(f"{row['from_object_id']} {world._count(world._read(row['properties']))}" for row in db.execute(
+        "SELECT from_object_id, properties FROM object_links WHERE relation='contains' AND to_object_id=? ORDER BY id", (ref,)))
+
+
+def _numbers(db, ref: str) -> dict:
+    """What the kind of a thing says about it."""
+    row = db.execute("SELECT k.properties FROM object_links l JOIN objects k ON k.object_id = l.to_object_id "
+                     "WHERE l.relation='instance_of' AND l.from_object_id=?", (ref,)).fetchone()
+    return world._read(row["properties"]) if row else {}
 
 
 def remove_thing(db, data):
@@ -399,6 +458,9 @@ def remove_door(db, data):
     with db:
         db.execute("UPDATE object_links SET properties=json_remove(properties, '$.door') "
                    "WHERE relation='route' AND json_valid(properties) AND json_extract(properties, '$.door')=?", (ref,))
+        for row in db.execute("SELECT object_id, properties FROM objects WHERE object_type='item_instance'").fetchall():
+            if world._read(row["properties"]).get("opens") == ref:
+                _set(db, row["object_id"], opens=None)
         db.execute("DELETE FROM objects WHERE object_id=?", (ref,))
 
 

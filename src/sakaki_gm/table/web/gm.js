@@ -931,7 +931,8 @@ const editThing = (list, thing, at) => form({
     { name: "state", label: "Its state, such as broken", value: thing && thing.state },
     { name: "hidden", label: "Hidden: the players do not see it", type: "check", value: thing && thing.hidden },
     { name: "spot", label: "Where exactly it is hidden", most: 200, value: thing && thing.spot }],
-  shape: ({ owner, ...values }) => ({ ...values, owner: owner ? Number(owner) : undefined, id: thing ? thing.id : undefined }),
+  shape: ({ owner, ...values }) => ({ ...values, owner: owner ? Number(owner) : undefined,
+    ...(thing ? { id: thing.id, was: thing.was } : {}) }),
 });
 
 const editDoor = (list, holder, door) => form({
@@ -949,7 +950,7 @@ function thingCard(list, thing, at, where = "") {
   return card(thing.count > 1 ? `${thing.name} (${thing.count})` : thing.name, side.filter(Boolean).join(", "), thing.hidden,
     words(thing.text), thing.spot && words(`Hidden: ${thing.spot}`),
     quiet([where, thing.owner && `Belongs to ${thing.owner}`].filter(Boolean).join(". ")),
-    row(button("Change", () => editThing(list, thing, at), thing.name),
+    !thing.box && row(button("Change", () => editThing(list, thing, at), thing.name),
       button("Remove", () => remove("thing", thing.name, "things/remove", thing.id), thing.name)));
 }
 
