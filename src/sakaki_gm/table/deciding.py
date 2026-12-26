@@ -10,7 +10,7 @@ import time
 
 from sakaki_gm.table import moves, prompts, world
 from sakaki_gm.table import questions as q
-from sakaki_gm.table.rules import NOT_HERE, Tally, TurnRefused, refusal
+from sakaki_gm.table.rules import _SENTENCES, NOT_HERE, UNKNOWN_SPELL, Tally, TurnRefused, refusal
 from sakaki_gm.table.store import Person, Scene
 from sakaki_gm.table.teller import NoAnswer, Question
 
@@ -92,7 +92,11 @@ class Decider:
             return self.settle(ask)
         # What NAME tells somebody else to do is easily taken for what NAME does.
         if found[0]["move"] == "say" and q.effects(found, self.actor, self.now):
-            return self.settle(self.choose([move for move in found if move["move"] == "say"], found))
+            talk = [move for move in found if move["move"] == "say"]
+            ask = self.choose(talk, found)
+            meant = self.meant(ask)
+            if meant is not None and ask.options[meant][1] is talk:
+                return talk  # else both judges saw it
         return found
 
     def who_acts(self, first: list[dict]) -> Person:
@@ -109,6 +113,8 @@ class Decider:
         if gone := next((move for move in first if move["move"] == "away"), None):
             raise not_here(self.scene.by_id(gone["what"]).known_as)
         self.does = q.without_claims(first, self.action)
+        if any(move["move"] == "missing" and move["for"] == "cast" for move in first):
+            raise TurnRefused(_SENTENCES[UNKNOWN_SPELL].format(name=self.actor.name))
         found = self.tidy(q.settle_counts(self.on_the_list(first), self.now), parts)
         for move in found:
             if move.get("count") == "?":
@@ -122,16 +128,19 @@ class Decider:
     def settle(self, ask: Ask) -> list[dict]:
         """One short question more: which of these did the player mean? Only what it can't say is
         left to the player, and a blow at somebody who is no enemy."""
-        question = self.ask(q.which_one(self.scene, self.actor, self.action, [label for label, _moves in ask.options]))
-        try:
-            meant = question.wait(SMALL)
-        finally:
-            question.drop()
+        meant = self.meant(ask)
         # Nor does it say how many "some" are.
         if meant is None or self.harsh(ask.options[meant][1]) or any(move.get("guessed") for move in ask.options[meant][1]):
             raise ask
         self.together(ask.options[meant][1])
         return ask.options[meant][1]
+
+    def meant(self, ask: Ask) -> int | None:
+        question = self.ask(q.which_one(self.scene, self.actor, self.action, [label for label, _moves in ask.options]))
+        try:
+            return question.wait(SMALL)
+        finally:
+            question.drop()
 
     def together(self, found: list[dict]) -> None:
         if any(move["move"] == "go" and move["how"] == "alone" for move in found):
@@ -174,6 +183,8 @@ class Decider:
             thing = any(move["move"] in ("break", "strike") for move in found)  # that isn't on the list
             raise self.choose(found, [{"move": "try", "part": 1, "words": ""}] if thing else self.other(seen, found, parts) or found)
         self.together(found)
+        if any(move["move"] == "cast" and self.other_spell(move) for move in found):
+            raise self.choose(found)
         only_first, only_second = q.compare(mine, seen)
         ours, theirs = q.of_moves(found, self.actor, self.now), q.of_parts(parts, self.now)
         counted = all(ours.get(one, "?") in (many, "?") or many == "?" for one, many in theirs.items())
@@ -193,6 +204,11 @@ class Decider:
         made = q.as_moves(seen, found, self.actor, self.now, parts)
         return [{**move, "count": 1, "guessed": True} if move.get("count") == "?" else move for move in made]
 
+    def other_spell(self, move: dict) -> bool:
+        """The player calls it something else, and it may be a spell that this hero does not have."""
+        called, said = set(prompts._words(move["words"])), set(prompts._words(self.action))
+        return bool(called & said) and not said & set(prompts._words(move["spell"]))
+
     def tidy(self, found: list[dict], parts: dict[int, tuple]) -> list[dict]:
         """Small slips of judge A that code can see."""
         shown = {line.ref for line in self.sheet.lines}
@@ -202,9 +218,19 @@ class Decider:
         for move in found:
             kind = parts.get(move["part"], ("",))[0]
             held = self.now.find(move["what"]) if isinstance(move.get("what"), str) else None
+            tool = self.now.find(move["with"]) if move.get("with") else None
+            theirs = self.sight.holder(tool) if tool else None
+            if theirs and theirs is not self.actor and theirs.party:
+                # Whoever tells Bram to use his mace uses no mace.
+                move = {**move, "move": "say", "what": None, "with": None, "to": theirs.id}
             idle = (
+                # The dagger is in hand already.
+                move["move"] == "take" and held and len(found) > 1 and self.sight.holder(held) is self.actor
+                # To hold somebody is not to tie them up too, unless a rope is named.
+                or move["move"] == "tie" and kept and kept[-1]["move"] == "grab" and kept[-1]["what"] == move["what"] and not (
+                    tool and set(prompts._words(tool.name)) & set(prompts._words(self.action)))
                 # A place that is no way on the list, and nobody leaves: a corner of this one.
-                move["move"] == "go" and move["to"] not in shown and parts and not leaves
+                or move["move"] == "go" and move["to"] not in shown and parts and not leaves
                 # A stool that is in the way: nobody needs to have it.
                 or move["move"] == "missing" and len(found) > 1 and (
                     kind in ("words", "looks", "plan", "other") or self.scene.fight and any(one["move"] == "strike" for one in found))
@@ -322,7 +348,9 @@ class Decider:
 
         try:
             for move in found:
-                self.needs(move, ask)
+                # What somebody says who gives up is no threat and no lie.
+                if move["move"] != "say" or all(one["move"] != "give up" for one in found):
+                    self.needs(move, ask)
             until = time.monotonic() + SMALL
             for question, then in asked:
                 then(question.wait(max(until - time.monotonic(), 0)))

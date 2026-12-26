@@ -9,7 +9,7 @@ import pytest
 from table_campaign import SECRET, Dice, Pair, Script, attack, campaign, check, sees, verdict
 
 from sakaki_gm.table import engine, host, server, store
-from sakaki_gm.table.__main__ import _is_public_url, _seat_link, _wanted_seat, _write_links, main
+from sakaki_gm.table.__main__ import _arguments, _is_public_url, _seat_link, _wanted_seat, _write_links, main
 from sakaki_gm.table.helper import Helper
 from sakaki_gm.table.host import Busy, Table
 from sakaki_gm.table.seats import SeatError, Seats
@@ -1013,3 +1013,15 @@ def test_links_go_into_a_private_file(tmp_path, monkeypatch, capsys):
     assert not (tmp_path / "folder.new").exists()
     assert Seats(joined.path).by_session(session), "the old seat still works"
     assert "Traceback" not in capsys.readouterr().err
+
+
+def test_the_new_way_is_a_trial_that_somebody_asks_for(tmp_path):
+    db, path, _ids = campaign(tmp_path)
+    db.close()
+    for wanted, more in ((False, {}), (True, {"by_list": True})):
+        table = Table(path, Script([]), **more)
+        try:
+            assert table.call(lambda engine: engine.by_list) is wanted
+        finally:
+            table.stop()
+    assert not _arguments([str(path), "--model", "x"])[1].by_list and _arguments([str(path), "--model", "x", "--by-list"])[1].by_list
