@@ -177,7 +177,8 @@ _SMALL_CHANGE = frozenset("gold silver coin money purse".split())
 _WEAPONS = frozenset({"weapon", "sword", "blade", "armor", "armour"}) | {
     prompts._words(entry["name"].split(",")[0])[-1].removesuffix("s")
     for entry in DEFAULT_5E_EQUIPMENT if "weapon" in entry["properties"]}
-_PAYS = re.compile(r"\b(?:pay|buy|purchase|spend|rent|hire|order)s?\b|\bfor\b", re.IGNORECASE)
+_PAYS = re.compile(r"\b(?:pay|buy|purchase|spend|rent|hire|order)s?\b", re.IGNORECASE)
+_FOR = re.compile(r"\bfor\b", re.IGNORECASE)
 _REQUEST = re.compile(r"\?|\bplease\b|\b(?:give|hand|pass|lend|throw|show|tell|bring) (?:me|us)\b", re.IGNORECASE)
 
 
@@ -247,8 +248,17 @@ def _kind(part: dict, scene: Scene, actor: Person, mine: set[str], action: str, 
                 magic & set(prompts._words(items))) and (
                 magic & set(prompts._words(str(part.get("thing"))))) and not part.get("gets"):
             return NOT_THEIRS
+    gets = set(prompts._words(str(part.get("gets") or ""))) - {"no", "none", "nothing"}
+    # Whoever pays for a loaf may say so. Whether they get it is told later. "I put two coins on the
+    # table and pay for the soup" is two parts, but "I look for Odile. I conjure gold." pays nothing.
+    buys = (_PAYS.search(action) or _FOR.search(text)) and set(prompts._words(part.get("thing"))[-1:]) & (prompts._MONEY | {"purse"}) and not (
+        _single(" ".join(gets)) & (_WORTH | _WEAPONS | {"scroll"}) or gets & prompts._POTION_WORDS)
     if part.get("thing") and part.get("from") == "nowhere" and sort not in SORTS[:2]:
-        return NOT_THEIRS
+        # Some judges say so of small change that is not on the sheet. It buys nothing dear.
+        dear = _single(action) & (_WORTH - _SMALL_CHANGE | _WEAPONS | {"scroll"}) or (
+            set(prompts._words(action)) & prompts._POTION_WORDS)
+        if not buys or dear:
+            return NOT_THEIRS
     # A few coins may be spent without a word on the sheet.
     worth = _WORTH & (_single(part.get("thing")) - _SMALL_CHANGE | _single(part.get("gets")))
     if worth and part.get("from") in ("carries", "story") and not _SEEKS.search(text):
@@ -258,12 +268,8 @@ def _kind(part: dict, scene: Scene, actor: Person, mine: set[str], action: str, 
         if not worth & _single(known):
             return NOT_THEIRS
     # Whoever takes up a poker may have it. A purse of gold is for the Game Master to give.
-    gets = set(prompts._words(str(part.get("gets") or ""))) - {"no", "none", "nothing"}
     carried = set(prompts._words(items))
     lies_there = part.get("from") == "story" or part.get("from") == "plain" and sort in SORTS[:3]
-    # Whoever pays for a loaf may say so. Whether they get it is told later.
-    buys = _PAYS.search(text) and set(prompts._words(part.get("thing"))[-1:]) & (prompts._MONEY | {"purse"}) and not (
-        _single(" ".join(gets)) & (_WORTH | _WEAPONS | {"scroll"}) or gets & prompts._POTION_WORDS)
     return RESULT if gets and not gets & carried and not lies_there and not buys else kind
 
 

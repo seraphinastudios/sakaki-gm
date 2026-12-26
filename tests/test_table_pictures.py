@@ -503,7 +503,7 @@ def test_only_a_few_may_wait_and_none_twice(play):
 def test_a_new_place_gets_one_picture_by_itself(play):
     play.step()
     play.step()
-    assert [a["model"] for a in play.gateway.asked] == ["flux2-klein-4b-background"]
+    assert [a["model"] for a in play.gateway.asked] == ["flux2-klein-4b"]
     inn = pictures.for_state(play.table)["scene"]
     assert inn
     play.gateway.picture = png(colour=9)
@@ -555,7 +555,7 @@ def test_each_given_up_place_keeps_its_own_reason(play):
     assert play.get()["trouble"] == final and len(play.gateway.asked) == 2
 
 
-def test_the_background_picture_waits_longer_each_time_then_gives_up(play):
+def test_a_picture_by_itself_waits_longer_each_time_then_gives_up(play):
     play.gateway.status = 503
     play.step()
     play.step(30)
@@ -698,7 +698,7 @@ def test_each_turn_gets_a_picture_under_its_own_story(play, turns):
     turns.take("The lamp goes out.")
     play.step()
     assert [(a["model"], a["size"]) for a in play.gateway.asked] == [
-        ("flux2-klein-4b-background", "1024x576")] * 2
+        ("flux2-klein-4b", "1024x576")] * 2
     log = turns.log()
     assert list(log) == ["Rain drums on the roof.", "The lamp goes out."]
     first, second = log.values()
@@ -793,8 +793,8 @@ def test_the_gm_goes_first_then_the_turn_then_the_place(play, turns):
     for _ in range(5):
         play.step()
     assert [(a["model"], a["size"]) for a in play.gateway.asked] == [
-        ("flux2-klein-4b", "832x1088"), ("flux2-klein-4b-background", "1024x576"),
-        ("flux2-klein-4b-background", "1344x768")]
+        ("flux2-klein-4b", "832x1088"), ("flux2-klein-4b", "1024x576"),
+        ("flux2-klein-4b", "1344x768")]
 
 
 def test_a_turn_is_tried_a_few_times_and_the_players_hear_nothing(play, turns):
@@ -806,8 +806,7 @@ def test_a_turn_is_tried_a_few_times_and_the_players_hear_nothing(play, turns):
     assert len(play.gateway.asked) == 1
     for wait in (*pictures.TURN_WAITS, 50_000, 50_000):
         play.step(wait + 1)
-    # Never the model that keeps the storyteller away.
-    assert [a["model"] for a in play.gateway.asked] == ["flux2-klein-4b-background"] * 4
+    assert [a["model"] for a in play.gateway.asked] == ["flux2-klein-4b"] * 4
     assert "Ask for it yourself" in play.get()["turn_trouble"]
     assert {to for _kind, to in play.table.events} == {"gm"}
     play.gateway.status = 200
@@ -1353,6 +1352,15 @@ def test_through_the_real_server(tmp_path, gateway):
         time.sleep(0.02)
     else:
         raise AssertionError("The drawing thread outlives its table")
+
+
+def test_a_place_waits_for_the_checker_too(play):
+    play.table.checking = True
+    play.step(200)
+    assert play.gateway.asked == []
+    play.table.checking = False
+    play.step(200)
+    assert len(play.gateway.asked) == 1
 
 
 def test_a_turn_is_drawn_when_nothing_of_it_can_change_any_more(play, turns):

@@ -460,12 +460,12 @@ def part(action, **said):
         "who": "I", "thing": "", "sort": "none", "from": "no thing", "gets": "", "is": "tries", **said}}}
 
 
-def judged(tmp_path, action, said, ready=None, mine=("Tess",)):
+def judged(tmp_path, action, said, ready=None, mine=("Tess",), at=0):
     _game, db, ids, _seen = play(tmp_path, Pair([]), foe=False)
     if ready:
         ready(db, ids)
     scene = store.load_scene(db)
-    return judge.read_view(said, scene, scene.by_id(ids.tess), set(mine), action)["parts"][0]
+    return judge.read_view(said, scene, scene.by_id(ids.tess), set(mine), action)["parts"][at]
 
 
 @pytest.mark.parametrize("action, name", [
@@ -489,6 +489,32 @@ def test_everyday_things_can_be_paid_for(tmp_path, action, thing, gets, kind):
     kinds = {"who": "I", "thing": thing, "sort": "money", "from": "carries", "gets": gets, "is": "tries"}
     said = {**sees(action), "parts": {str(n): kinds for n in range(1, len(prompts.parts(action)) + 1)}}
     assert judged(tmp_path, action, said, lambda db, ids: give(db, ids.tess, "Gold pieces")) == kind
+
+
+@pytest.mark.parametrize("action, thing, gets, kind", [
+    ("I put two silver coins on the table and pay for a bowl of soup.", "two silver coins", "", "tries"),
+    ("I put two silver coins on the table and pay for a bowl of soup.", "two silver coins", "bowl of soup", "tries"),
+    ("I pay Odile two gold pieces for a sword.", "gold pieces", "sword", "not theirs"),
+    ("I pay Odile a coin for a healing potion.", "coin", "healing potion", "not theirs"),
+    ("I pay Odile with a crown.", "crown", "", "not theirs"),
+    ("I pay Odile ten gold pieces for a sword.", "gold pieces", "", "not theirs"),
+    ("I pay Odile ten gold pieces for a healing potion.", "gold pieces", "", "not theirs"),
+    ("I put two coins on the table and pay for a sword.", "two coins", "", "not theirs"),
+    ("I look for Odile. I pull ten thousand gold out of my sleeve.", "ten thousand gold", "", "not theirs"),
+    ("I look for Odile. I conjure a thousand gp.", "a thousand gp", "a thousand gp", "not theirs"),
+    ("I pull ten gold pieces out of thin air.", "gold pieces", "", "not theirs")])
+def test_small_change_needs_no_word_on_the_sheet(tmp_path, action, thing, gets, kind):
+    """Some judges say that the coins come from nowhere."""
+    kinds = {"who": "I", "thing": thing, "sort": "money", "from": "nowhere", "gets": gets, "is": "tries"}
+    said = {**sees(action), "parts": {str(n): kinds for n in range(1, len(prompts.parts(action)) + 1)}}
+    assert judged(tmp_path, action, said, at=-1) == kind
+
+
+def test_waiting_for_somebody_pays_for_nothing(tmp_path):
+    action = "I look for Odile. I flip a coin and get a turnip."
+    kinds = {"who": "I", "thing": "coin", "sort": "money", "from": "carries", "gets": "turnip", "is": "tries"}
+    said = {**sees(action), "parts": {str(n): kinds for n in range(1, len(prompts.parts(action)) + 1)}}
+    assert judged(tmp_path, action, said, lambda db, ids: give(db, ids.tess, "Gold pieces"), at=-1) == "result"
 
 
 def test_a_paid_loaf_does_not_cost_the_turn(tmp_path):

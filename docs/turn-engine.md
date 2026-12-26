@@ -34,7 +34,7 @@ a moment later. Every wait has a limit, and an answer that is late or broken is 
 
 **The judge** sees public things only. Code cuts the action into numbered parts (`prompts.parts`), and the judge
 says of each part who does it, with what, where they have that from and what they get by it. Code draws the
-conclusion where it can (`judge._kind`): a key from nowhere is made up, an everyday thing is not. So a part is something the character
+conclusion where it can (`judge._kind`): a key from nowhere is made up, an everyday thing or small change that pays for one is not. So a part is something the character
 `tries`, a `result`, a decision for `others`, or a use of something `not theirs`. It also says whether the
 action strikes somebody, only proposes something, leaves for another place, gives up or goes to sleep. And
 it says whom the player speaks to, who is asked to come along, and which captives are taken along or let go.
