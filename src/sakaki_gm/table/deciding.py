@@ -80,8 +80,9 @@ class Decider:
                 if q.effects([move], self.actor, self.now):
                     raise self.how_many(move)
                 move["count"] = 1
+        found = reading.at_most(found)
         self.together(found)
-        return reading.at_most(found)
+        return found
 
     def how_many(self, move: dict) -> TurnRefused:
         return TurnRefused(f"How many of the {self.name(move['what'])}? Please say it with a number.")
@@ -196,8 +197,8 @@ class Decider:
         return [self.looked_up(move) if move["move"] == "missing" else move for move in found]
 
     def looked_up(self, move: dict) -> dict:
-        # Who takes or buys a torch wants another one than their own.
-        kinds = ("theirs", "here", "door") if move["for"] == "take" else ("mine", "theirs", "here", "door")
+        # Who buys a torch wants another one than their own.
+        kinds = ("here",) if move.get("bought") else ("mine", "theirs", "here", "door")
         lines = [line for line in (*self.sheet.lines, *self.sheet.rest) if line.kind in kinds]
         fits = prompts._meant_thing([{"name": line.name, "hidden": False, "line": line} for line in lines], move["words"])
         if move["for"] in ("take", "give", "use", "open", "break", "make") and fits:

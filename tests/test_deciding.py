@@ -1071,22 +1071,38 @@ def test_a_potion_helps_whoever_drinks_it(play, to, hurt):
 @pytest.mark.parametrize("said, sees, says", [
     ({"does": "hands over", "it": "Silver bell", "to": "the king"}, ("gives", "Silver bell"), "nobody like that here"),
     ({"does": "hands over", "it": "Gold pieces", "to": "Bram; Odile", "number": "4"}, ("gives", "Gold pieces", "", "4"), "One after the other"),
-    ({"does": "hands over", "it": "Gold pieces", "to": "Odile"}, ("gives", "Gold pieces", "Odile"), "How many"),
+    ({"does": "hands over", "it": "Gold pieces", "to": "Odile"}, ("gives", "Gold pieces", "Odile"), "Is this what you mean"),
+    ({"does": "buys", "it": "Lantern", "to": "Odile", "using": "50 platinum"}, ("takes", "Lantern"), "Tess has no 50 platinum"),
     ({"does": "hits"}, ("hits", "Odile"), "Whom does Tess attack?"),
     ({"does": "casts", "it": "Cole", "using": "Cure Wounds"}, ("casts", ""), "nobody like that here")])
 def test_what_is_not_clear_is_asked_and_never_guessed(play, said, sees, says):
     assert says in str(play().refused(Judges([said], [sees]), "I do it.", who="Bram" if said["does"] == "casts" else "Tess"))
 
 
-def test_coins_without_a_number_are_as_many_as_the_second_judge_read(play):
+def test_coins_without_a_number_never_just_go(play):
     t = play()
-    t.do(Judges([{"does": "hands over", "it": "Gold pieces", "to": "Odile"}], [("gives", "Gold pieces", "Odile", "3")]), "Odile gets three.")
+    gives, late = {"does": "hands over", "it": "Gold pieces", "to": "Odile"}, None
+    for sees in (late, [("gives", "Gold pieces", "Odile")]):
+        ask = t.refused(Judges([gives], sees), "Odile gets coins.")
+        assert [label for label, _ in ask.options] == ["Tess gives all 20 Gold pieces to Odile"]
+    twice = [("words", ""), ("gives", "Gold pieces", "Odile", "5")]
+    assert t.refused(Judges([gives, {**gives, "number": "5"}], twice), "Odile gets coins. Five of them.").options
+    t.do(Judges([gives], [("gives", "Gold pieces", "Odile", "3")], right="Tess gives 3 of the 20 Gold pieces to Odile"), "Odile gets three.")
     assert t.has("Odile", "Gold pieces") == 3
 
 
-@pytest.mark.parametrize("words, count", [("10gp", "10"), ("the ten coins", "ten"), ("a coin", "a"), ("fifty coins", "some"), ("zwei Münzen", "some"), ("a 5", "5")])
+def test_what_was_just_taken_is_passed_on(play):
+    t = play("Snikket lies there")
+    t.do(Judges([{"does": "takes", "it": "Gold coins"}, {"does": "hands over", "it": "Gold coins", "to": "Bram"}],
+                [("takes", "Gold coins"), ("gives", "Gold coins", "Bram")]), "I take the goblin's gold coins. I give them to Bram.")
+    assert t.has("Bram", "Gold coins") == 20
+
+
+@pytest.mark.parametrize("words, count", [
+    ("10gp", "10"), ("the ten coins", "ten"), ("a coin", "a"), ("a gold piece", "a"), ("all my gold", "all"), ("half of my gold pieces", "half"), ("fifty coins", "some"),
+    ("zwei Münzen", "some"), ("a hundred gold pieces", "some"), ("a few coins", "some"), ("two hundred gold", "some"), ("twenty five gold", "some"), ("", "some")])
 def test_a_price_is_read_or_asked_about(words, count):
-    assert reading._price(words) == count
+    assert reading._price(words, "Gold pieces") == count
 
 
 def test_who_buys_what_they_already_have_gets_another_one(play):
@@ -1148,3 +1164,33 @@ def test_two_heroes_go_to_the_mill_in_other_words(play):
     goes = [{"by": who, "does": "sets out", "to": to} for who, to in (("Tess", "The mill"), ("Bram", "mill"))]
     t.do(Judges(goes, [("leaves", "")]), "Tess goes to the mill. Bram goes to mill.", plays=("Bram",))
     assert store.load_scene(t.db).location == "The mill"
+
+
+def test_two_who_get_something_are_never_one(play):
+    gives = {"does": "hands over", "it": "Gold pieces", "to": "Bram; Odile", "number": "4"}
+    judges = Judges([gives], [("gives", "Gold pieces", "Bram", "4")], means={"Bram; Odile": "Bram"})
+    assert "One after the other" in str(play().refused(judges, "I give Bram and Odile four gold pieces."))
+
+
+def test_a_blow_in_two_parts_is_one(play):
+    t = play("fight")
+    turn = t.do(Judges([{"does": "hits"}, {"does": "hits", "it": "Snikket"}], [("hits", "Snikket")] * 2), "I swing hard. I hit Snikket.")
+    assert "attack" in str(turn.outcome["rolls"])
+
+
+def test_the_own_dagger_may_have_another_name(play):
+    t = play()
+    t.do(Judges([{"does": "takes", "it": "my trusty old dagger"}, {"does": "tries"}], None), "I take my trusty old dagger. I balance on the table.")
+    assert t.has("Tess", "Dagger") == 1
+
+
+def test_what_odile_has_is_not_taken_from_her_to_give_it_to_her(play):
+    t = play("inn, Odile has a rope")
+    turn = t.do(Judges([{"does": "hands over", "it": "Rope", "to": "Odile"}], None), "I give Odile her rope.")
+    assert t.has("Odile", "Rope") == 1 and not turn.outcome["rolls"]
+
+
+def test_who_buys_a_mace_does_not_get_the_one_of_bram(play):
+    t = play()
+    judges = Judges([{"does": "buys", "it": "Mace", "to": "Odile", "using": "2 Gold pieces"}], None)
+    assert "no Mace in sight" in str(t.refused(judges, "I buy a mace from Odile for 2 gold pieces."))
