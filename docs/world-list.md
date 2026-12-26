@@ -526,6 +526,13 @@ The check compares the campaign with what the turn wrote down. It can't know whe
 is hostile, at conditions, or at what somebody wears. Tests of their own cover those. When a hero gets a thing that somebody in view holds, the turn keeps
 whose it was; the story and the Game Master's page name the owner once the moves do.
 
+What `moves.py` decided in number 5: moves are done one after the other on the campaign itself and taken back, so the second sees what the first
+changed. What follows a move that failed falls away, except after talk, a search or a missed blow. Plain things may be taken without a roll while their owner
+looks on. A pick is `open` with a thing in hand, force is `break`. How strong a thing is comes from its entry, then from the small question, else plain
+things are wood and the others iron. To the answers of other people comes one more: they hand something over. What is built into a weapon is used up,
+also when the roll fails. The enemies and companions of a fight still choose their blows as before; the blows, spells and potions are the same code.
+How a secret names the thing it is about waits for the questions in number 6, and so does what is put on the list because a player reaches for it.
+
 If number 6 misses its numbers, the game stays with the old referee, on top of the list and the check from number 2. The worst faults are cured by then.
 
 ## Risks
