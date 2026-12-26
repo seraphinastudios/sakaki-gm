@@ -172,7 +172,8 @@ def read_moves(raw, listed: Sheet, offer=moves.MOVES) -> list[dict]:
             spell = next((line for line in (what, tool) if line and line.kind == "spell"), None)
             aim = next((line for line in (to, what) if line and line.kind == "person"), None)
             what = aim or (spell and Line(listed.actor.id, listed.actor.name, "person"))
-        move = {"move": kind, "what": what and what.ref, "with": tool.ref if tool and tool.kind in ("mine", "theirs", "here") else None,
+        part = one.get("part") if type(one.get("part")) is int else 0
+        move = {"move": kind, "part": part, "what": what and what.ref, "with": tool.ref if tool and tool.kind in ("mine", "theirs", "here") else None,
                 "to": to and to.ref, "how": one.get("how") if one.get("how") in HOWS else "", "words": words}
         if (count := str(one.get("count") or "").strip().casefold()) and what:
             move["count"] = _count(count)
@@ -185,7 +186,7 @@ def read_moves(raw, listed: Sheet, offer=moves.MOVES) -> list[dict]:
         if what and what.kind not in _FITS.get(kind, (what.kind,)):
             what = None
         if kind in _NEEDS and not what or kind == "cast" and not spell or kind == "go" and not move["to"]:
-            move = {"move": "missing", "for": kind, "words": words}
+            move = {**move, "move": "missing", "for": kind}
         found.append(move)
     return found
 
@@ -200,6 +201,15 @@ def _count(text: str) -> int | str:
     if text in ("all", "half"):
         return text
     return int(text) if text.isascii() and text.isdigit() and 0 < len(text) < 7 and int(text) else 1
+
+
+def without_claims(found: list[dict], action: str) -> str | None:
+    """The player's text without the parts that only claim something, or None when there are none."""
+    claims = {move.get("part") for move in found if move["move"] == "claim"} - {
+        move.get("part") for move in found if move["move"] != "claim"}
+    parts = [action[a:b] for a, b in prompts.parts(action)]
+    kept = "".join(part for number, part in enumerate(parts, 1) if number not in claims).strip()
+    return kept if kept != action.strip() else None
 
 
 def settle_counts(found: list[dict], now: world.List) -> list[dict]:

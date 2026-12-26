@@ -18,7 +18,7 @@ from dataclasses import dataclass, replace
 
 from sakaki_gm.character_db import delete_character, update_character
 from sakaki_gm.gm import _write_events
-from sakaki_gm.table import combat, companions, judge, moves, plans, prompts, rules, search, spells, store, world
+from sakaki_gm.table import combat, companions, deciding, judge, moves, plans, prompts, questions, rules, search, spells, store, world
 from sakaki_gm.table.rules import TurnRefused
 from sakaki_gm.table.teller import Answer, NoAnswer, Question, Teller, _clean
 
@@ -170,6 +170,10 @@ class TurnEngine:
         self.asks_twice = hasattr(teller, "aside")
         # ``later(work)`` runs work() on the engine's thread after the turn. Set by the table.
         self.later = None
+        # Whether the judges pick moves over the list, or the referee of before decides.
+        self.by_list = False
+        # The buttons that wait for a player: who, the action, and what each of them does.
+        self._choices: tuple[int, str, list] | None = None
         self._check: Question | None = None
         self.emit = emit
         self.rng = rng or random.SystemRandom()
@@ -186,8 +190,9 @@ class TurnEngine:
         ).fetchone()
         return dict(row) if row else None
 
-    def take_turn(self, actor_id: int, controls, action: str) -> Turn:
-        """Play one action. ``controls`` holds the ids this player may act for."""
+    def take_turn(self, actor_id: int, controls, action: str, choice: int | None = None) -> Turn:
+        """Play one action. ``controls`` holds the ids this player may act for, and ``choice`` is the
+        button they took when the judges disagreed about this same action."""
         # Square brackets are for what code says about a story.
         action = " ".join(_clean(str(action or "")).split()).replace("[", "(").replace("]", ")")
         if not action:
@@ -220,6 +225,11 @@ class TurnEngine:
                     if scene.fight
                     else rules.lie_still(scene, actor, self.rng)
                 )
+            elif self.by_list:
+                verdict = self._by_list(scene, actor, action, choice)
+                outcome = moves.play(self.db, scene, actor, verdict["moves"], self.rng, combat.carry_on,
+                                     companions.plan(scene, self.teller))
+                outcome["does"] = verdict["does"]
             else:
                 verdict = prompts.uses_what_is_gone(scene, actor, mine, action, store.given_away(self.db, actor.id))
                 if not verdict:
@@ -235,6 +245,25 @@ class TurnEngine:
                            else rules.resolve(scene, actor, verdict, *rest))
             turn_id = self._store_pending(actor_id, action, verdict, outcome)
             return self._finish(turn_id)
+
+    def _by_list(self, scene, actor, action: str, choice: int | None) -> dict:
+        """The moves of an action, from two judges or from the button that the player took."""
+        search.remember(self.db, scene, action)
+        decider = deciding.Decider(self.db, scene, actor, action, self.teller, self.asks_twice)
+        waiting, self._choices = self._choices, None
+        if choice is not None:
+            if waiting is None or waiting[:2] != (actor.id, action) or not 0 <= choice < len(waiting[2]):
+                raise TurnRefused("Things have changed since. Please say it again.")
+            found = waiting[2][choice][1]
+        else:
+            who = prompts.addressed_from_afar(scene, action) if self.asks_twice else None
+            afar = decider.ask(judge.afar_question(actor, who, action)) if who else None
+            try:
+                found = decider.decide(afar, who.known_as if who else "")
+            except deciding.Ask as ask:
+                self._choices = actor.id, action, ask.options
+                raise
+        return {**prompts.no_verdict(""), "moves": decider.finish(found), "does": questions.without_claims(found, action)}
 
     def _as_if_here(self, actor, who, action: str) -> bool:
         """Whether the action talks to somebody who is at another place. A short question, asked

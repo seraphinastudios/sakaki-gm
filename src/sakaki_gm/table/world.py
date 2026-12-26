@@ -703,6 +703,12 @@ def change(db, what: dict) -> str | None:
             return None
         _hide(db, what["thing"], False)
         return what["thing"]
+    elif do == "add":
+        # Something plain that would surely be here, because a player reaches for it. It has no powers.
+        thing = _new_object(db, what["thing"], what["name"], "item_instance")
+        db.execute("UPDATE objects SET properties=? WHERE object_id=?", (_dump({"sort": PLAIN}), thing))
+        _link(db, _holder(db, {"place": what["place"]}), thing, 1)
+        return thing
     elif do == "get":
         get(db, what["who"], what["name"])
     elif do == "go":
@@ -756,6 +762,8 @@ def expected(before: List, changes: list[dict]) -> List:
                 give(*lost, me, what)
         elif do == "get":
             now.things.append(Held("", what["name"], me, 1))
+        elif do == "add":
+            now.things.append(Held(what["thing"], what["name"], f"at {_same(what['place'])}", 1))
         elif do == "break":
             floor, held = f"at {_same(what['place'])}", now.find(what["thing"], me)
             if held:

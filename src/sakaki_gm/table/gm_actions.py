@@ -614,7 +614,7 @@ def save_fact(db, data):
     text = _text(data, "text", store.MAX_FACT, needed="A fact needs text.")
     needs_roll = _flag(data, "needs_roll")
     if data.get("id") is None:
-        return {"id": store.add_fact(db, text, needs_roll=needs_roll)}
+        return {"id": store.add_fact(db, text, needs_roll=needs_roll, links=data.get("links"))}
     fact = _id(data)
     _must_exist(db, "table_facts", fact)
     with db:

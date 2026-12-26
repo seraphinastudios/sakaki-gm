@@ -112,7 +112,8 @@ def test_counts(at, count, many):
 
 def test_what_is_not_on_the_list_is_missing(at):
     t = at("search")
-    assert t.picks({"move": "take", "words": "silver bell"}) == [{"move": "missing", "for": "take", "words": "silver bell"}]
+    missing = t.picks({"move": "take", "words": "silver bell"})[0]
+    assert (missing["move"], missing["for"], missing["words"]) == ("missing", "take", "silver bell")
     assert t.picks({"move": "take", "what": "Odile", "words": "Odile"})[0]["move"] == "missing"
     assert t.picks({"move": "strike", "to": "Odile"})[0]["what"] == t.ids["Odile"]
 

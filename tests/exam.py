@@ -31,7 +31,7 @@ from sakaki_gm import item_db
 from sakaki_gm.character_db import create_character
 from sakaki_gm.db import get_db
 from sakaki_gm.object_graph_db import create_object, create_object_link
-from sakaki_gm.table import prompts, rules, store
+from sakaki_gm.table import prompts, rules, store, world
 from sakaki_gm.table.engine import TurnEngine
 from sakaki_gm.table.teller import Answer, NoAnswer
 
@@ -302,6 +302,57 @@ class Models:
         return Answer(story, "fake", "here")
 
 
+class Quiet:
+    """For the turns before a line: nothing is done, and the story is the one that the line tells of."""
+
+    def __init__(self, story: str):
+        self.story = story
+
+    def aside(self):
+        return self
+
+    def cancel(self):
+        pass
+
+    def ask_json(self, _messages, schema, read, **_options):
+        answers = {"moves": {"moves": [{"move": "look"}]}, "changes": {"changes": [], "party": "stays"}}
+        for key, raw in answers.items():
+            if key in schema["properties"]:
+                return Answer(read(raw), "fake", "here")
+        raise NoAnswer("nobody asks this here")
+
+    def tell(self, _messages, on_text=lambda _t: None, on_withdrawn=lambda: None, **_options):
+        return Answer(self.story, "fake", "here")
+
+
+def _before(db, ids: dict, first: str) -> None:
+    """What the turn before left behind."""
+    with db:
+        if first == "to the mill":
+            world.go(db, "The mill")
+        else:
+            assert first == "dagger to Odile"
+            dagger = next(h.thing for h in world.look(db, store.load_scene(db).people).things if h.name == "Dagger")
+            world.hand(db, ids["Tess"], dagger, {"person": ids["Odile"]})
+
+
+def play_by_list(line: dict, models, folder: Path) -> dict:
+    """The same with the questions over the list, asked of ``models``."""
+    path = folder / "camp.db"
+    db, ids = build(path, SCENES[line["scene"]], line.get("secrets", ()))
+    try:
+        if "first" in line:
+            _before(db, ids, line["first"])
+        game = TurnEngine(db, path, Quiet(line.get("told", "")), rng=Luck(True))
+        game.by_list, game.played = True, {ids["Tess"], ids["Bram"]}
+        if "told" in line:
+            game.take_turn(ids[line["who"]], {ids[line["who"]]}, "I wait.")
+        game.teller, game.rng = models, Luck(line.get("luck", "good") == "good")
+        return _played(line, db, ids, game)
+    finally:
+        db.close()
+
+
 def play(line: dict, said: dict, folder: Path) -> dict:
     """Plays one line of the exam with these answers, and says what came of it as a line would:
     ``after``, ``rolls`` and ``refused``."""
@@ -319,28 +370,34 @@ def play(line: dict, said: dict, folder: Path) -> dict:
             quiet.take_turn(ids[line["who"]], {ids[line["who"]]}, "I wait.")
         game = TurnEngine(db, path, Models(line["say"], said), rng=Luck(line.get("luck", "good") == "good"))
         game.played = {ids["Tess"], ids["Bram"]}
-        before, things, points = statements(db), holdings(db), _hit_points(db)
-        rolls, refused, whole = [], False, _dump(db)
-        try:
-            rolls = game.take_turn(ids[line["who"]], {ids[line["who"]]}, line["say"]).outcome["rolls"]
-        except rules.TurnRefused:
-            refused = True
-        happened = statements(db) - before | vanished_or_doubled(things, holdings(db))
-        if refused and _dump(db) != whole:
-            happened.add("the refusal left something behind")
-        for name, now in _hit_points(db).items():
-            if now != points[name]:
-                happened.add(f"{name} is {'hurt' if now < points[name] else 'healed'}")
-        happened |= {f"the party rests until {'morning' if roll['name'] == 'long rest' else 'an hour has passed'}"
-                     for roll in rolls if roll["kind"] == "rest"}
-        return {"after": sorted(happened), "refused": refused,
-                "rolls": sorted([rules.dice_line(roll).split(" — ")[0] for roll in rolls
-                                 if roll["kind"] not in ("initiative", "fight over")])}  # a statement says so
+        return _played(line, db, ids, game)
     finally:
         db.close()
+
+
+def _played(line: dict, db, ids: dict, game: TurnEngine) -> dict:
+    """Plays the line itself."""
+    before, things, points = statements(db), holdings(db), _hit_points(db)
+    rolls, refused, whole, more = [], False, _dump(db), {}
+    try:
+        rolls = game.take_turn(ids[line["who"]], {ids[line["who"]]}, line["say"]).outcome["rolls"]
+    except rules.TurnRefused as no:
+        refused, more = True, {"why": str(no), "asked": [label for label, _ in getattr(no, "options", ())]}
+    happened = statements(db) - before | vanished_or_doubled(things, holdings(db))
+    if refused and _dump(db) != whole:
+        happened.add("the refusal left something behind")
+    for name, now in _hit_points(db).items():
+        if now != points[name]:
+            happened.add(f"{name} is {'hurt' if now < points[name] else 'healed'}")
+    happened |= {f"the party rests until {'morning' if roll['name'] == 'long rest' else 'an hour has passed'}"
+                 for roll in rolls if roll["kind"] == "rest"}
+    return {"after": sorted(happened), "refused": refused,
+            "rolls": sorted([rules.dice_line(roll).split(" — ")[0] for roll in rolls
+                             if roll["kind"] not in ("initiative", "fight over")]), **(more if game.by_list else {})}
 
 
 def wanted(line: dict, came: dict) -> dict:
     """What the line asks for, in the form of what ``came`` of it."""
     refused = came["refused"] if line.get("refused") == "maybe" else line.get("refused", False)
-    return {"after": sorted(line["after"]), "rolls": [] if refused else sorted(line.get("rolls", ())), "refused": refused}
+    return {"after": sorted(line["after"]), "rolls": [] if refused else sorted(line.get("rolls", ())), "refused": refused,
+            **{key: came[key] for key in ("why", "asked") if key in came}}

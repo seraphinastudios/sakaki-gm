@@ -8,6 +8,7 @@ how many. Small questions may add to it, always with fixed choices:
   rolled, except where the rules below want it.
 - ``pieces`` (name and count) and ``strength``, for breaking. ``like``: a key of ``LIKE``, for making.
 - ``finds``: what a search brings to light, or ``facts``: which secrets are told, by their ids.
+- ``adds``: the name of a plain thing that a player reaches for and that would surely be here.
 - ``does``: what others do in answer, as pairs of a person's id and one of ``ANSWERS``; ``asks`` is
   the thing that they hand over.
 
@@ -95,7 +96,7 @@ def _read(move: dict) -> dict:
     ref = (int, str)
     found = {key: move[key] if isinstance(move.get(key), kind) and not isinstance(move[key], bool) else None
              for key, kind in {"what": (*ref, list), "with": str, "to": ref, "count": int, "spell": str, "like": str,
-                               "strength": str, "how": str, "finds": ref, "asks": str, "pieces": list}.items()}
+                               "strength": str, "how": str, "finds": ref, "asks": str, "adds": str, "pieces": list}.items()}
     many = found["what"] if isinstance(found["what"], list) else [found["what"]]
     found["what"], found["others"] = next(iter(many), None), [who for who in many if type(who) is int]
     if not isinstance(found["what"], ref):
@@ -178,6 +179,8 @@ class _Hand(Sight):
                 again = kind == "strike" and blows and blows < rules.blows_at_once(person)
                 if self.ends["move"] or self.did_deed and self.fights() and not again:
                     raise Cannot(f"{person.name} has no time for more now.")
+            if move["adds"]:
+                self.add(person, move)
             went = _DO[kind](self, person, move)
             self.did |= kind != "claim"
             self.did_deed |= kind not in FREE
@@ -310,6 +313,16 @@ class _Hand(Sight):
         for fact in move["facts"] if went else ():
             if fact in self.scene.facts and fact not in self.outcome["facts"]:
                 self.outcome["facts"].append(fact)
+                held = self.held(self.scene.links.get(fact, {}).get("about"))
+                if held and held.hidden and self.now.root(held.holder) == f"at {self.now.party}":
+                    self.change(self.actor, "reveal", [f"The {held.name} is in view now."], thing=held.thing)
+
+    def add(self, person: Person, move: dict) -> None:
+        """It lies here before the move, so that this can take, break or use it."""
+        what = "with" if move["what"] is not None else "what"
+        move[what] = self.change(person, "add", [], thing=_new(), name=move["adds"][:60], place=self.now.place)
+        if what == "with" or move["move"] in ("use", "give", "make"):
+            self.pass_on(person, self.held(move[what]), 1, {"person": person.id}, [person.id, " picks up"])
 
     def look(self, _person: Person, _move: dict) -> None:
         pass
@@ -627,4 +640,4 @@ def told(scene: Scene, outcome: dict) -> list[str]:
     def name(part) -> str:
         person = scene.by_id(part) if isinstance(part, int) else None
         return person.name if person else "somebody" if isinstance(part, int) else part
-    return ["".join(map(name, deed["told"])) for deed in outcome.get("deeds", ())]
+    return ["".join(map(name, deed["told"])) for deed in outcome.get("deeds", ()) if deed["told"]]
