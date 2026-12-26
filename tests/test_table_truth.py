@@ -841,6 +841,26 @@ def test_a_thing_in_hand_is_no_stack(tmp_path):
     assert [i["quantity"] for i in person(db, ids.bram).items if i["name"] == "Dagger"] == [1, 1]
 
 
+@pytest.mark.parametrize("story", [
+    "Odile nods to Tess and walks out.", "Odile bids Bram farewell and leaves.", "Odile nods at Tess, then slips out into the night.",
+    "Odile disappears into the kitchen.", "Odile disappears through the back door.", "Odile leaves, closing the door.",
+    "Odile leaves quietly.", "Odile leaves in a hurry.", "Odile leaves to fetch the guards.", "Odile left.", "Odile departs.",
+    "Odile marches out.", "Odile wanders off.", "Odile slips through the door.", "Odile walks slowly out.",
+    "Odile, who has heard enough, storms out.", "Tess watches Odile disappear into the town.", "Tess Alder watches Odile leave."])
+def test_a_plain_departure_counts_when_the_notes_name_it(tmp_path, story):
+    _game, odile, *_ = after(tmp_path, story)
+    assert not odile.here
+
+
+@pytest.mark.parametrize("story", [
+    "Odile nods, and Snikket leaves.", "Odile nods and Tess turns and walks out.", "Odile looks left.", "Odile turns left, then sits.",
+    "Odile watches Tess leave.", "Tess watches Odile leave her mug on the table.", "Odile points at the exits.",
+    "Odile waves while Tess turns and leaves."])
+def test_somebody_elses_departure_takes_nobody_else(tmp_path, story):
+    _game, odile, *_ = after(tmp_path, story)
+    assert odile.visible
+
+
 BLOW = "I hit Snikket"
 
 

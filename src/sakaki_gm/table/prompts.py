@@ -2842,29 +2842,48 @@ left: characters who clearly went away or were left behind in this part. Usually
 # Said of somebody who goes, in the present or the past.
 _ROOM = r"(?:the|this) (?:\w+ ){0,2}(?:inn|tavern|taproom|room|hall|house|hut|shop|place|building|village|town|camp|party|door)\b"
 _GOES = re.compile(
-    r"(?:vanish|disappear)(?:es|ed)\b|flees\b|fled\b|escapes\b|escaped\b|(?:is|was) gone\b|(?:has|had) left\b(?! \w)|"
-    r"(?<!the )(?<!his )(?<!her )leaves(?=\s*(?:[.;!?…]|$|(?:and|through|by|for|with|without)\b))|"
+    r"(?:vanish(?:es|ed)|disappear(?:s|ed))\b|flees\b|fled\b|escapes\b|escaped\b|(?:is|was) gone\b|(?:has|had) left\b(?! \w)|"
+    r"(?<!the )(?<!his )(?<!her )leaves(?=\s*(?:[.,;!?…]|$|"
+    r"(?:and|through|by|for|with|without|to|\w+ly|in (?:a hurry|haste|silence|tears|anger))\b))|"
+    r"(?<!the )(?<!his )(?<!her )left(?=\s*(?:[.,;!?…]|$))|departs\b|departed\b|(?<!the )exits\b|exited\b|"
     rf"(?:leaves|left) {_ROOM}(?! (?:open|ajar|unlocked|to)\b)|"
     r"(?:runs|ran|slips|slipped|slinks|slunk|bolts|bolted|dashes|dashed|limps|limped|walks|walked|retreats|retreated|"
-    r"hurries|hurried|storms|stormed|strides|strode|steps|stepped|rushes|rushed|goes|went|heads|headed|sneaks|sneaked) (?:"
+    r"hurries|hurried|storms|stormed|strides|strode|steps|stepped|rushes|rushed|goes|went|heads|headed|sneaks|sneaked|"
+    r"marches|marched|wanders|wandered|stumbles|stumbled) (?:\w+ly )?(?:"
     rf"out(?! (?:from|of|a|an|his|her|their)\b)|out of {_ROOM}|away(?! from\b)|off(?! (?:the|a|his|her|their)\b)|"
-    r"(?:outside|upstairs|downstairs|home)\b|into the (?:night|dark|darkness|crowd|fog|rain|street|woods)\b)", re.IGNORECASE)
+    r"(?:outside|upstairs|downstairs|home)\b|into the (?:night|dark|darkness|crowd|fog|rain|street|woods)\b|"
+    r"through the (?:\w+ ){0,2}(?:door|doorway|gate|exit)\b)", re.IGNORECASE)
 # Between the name and the going these speak of something else: "as Snikket", "the smile vanishes".
 _NOT_GONE = re.compile(
     r"\b(?:as|while|when|until|before|if|that|who|whose|where|like|not|never|almost|nearly)\b|n['’]t\b|"
     r"\b(?:the|a|an|his|her|their|its)\s+(?:(?!(?:and|then|but)\b)\w+\s+){1,3}$", re.IGNORECASE)
 
 
+# "Tess watches Odile leave."
+_SEEN_OFF = (r"\b(?:watch(?:es|ed)?|sees?|saw)\s+(?:{})\s+(?:(?:disappear|vanish|depart|(?:walk|run|slip) (?:away|off|out))\b|"
+             r"(?:leave|go)(?=\s*(?:[.,;!?…]|$|and\b)))")
+
+
 def goes_away(story: str, person: Person, scene: Scene) -> bool:
     """Whether a sentence of the story, outside of what is said aloud, plainly lets this person go:
-    their name, and then the going, with nobody else and no "if" between the two."""
+    their name, and then the going, with nobody else who may do it and no "if" between the two. It
+    only confirms what the note-taker says."""
     names = _name_pattern(person)
+    others = [p for p in scene.people if p is not person]
+    theirs = "|".join(filter(None, map(_name_pattern, others))) or "(?!)"
     for sentence in re.split(r"(?<=[.!?…])\s+", _ALOUD.sub(" ", story)) if names else ():
+        if re.search(_SEEN_OFF.format(names), sentence, re.IGNORECASE):
+            return True
         for named in re.finditer(rf"\b(?:{names})\b(?!['’])", sentence, re.IGNORECASE):
             for goes in _GOES.finditer(sentence, named.end()):
-                between = sentence[named.end():goes.start()]
-                if re.search(r"\W$", between) and not _NOT_GONE.search(between) and not any(
-                        _called(other, set(_words(between))) for other in scene.people if other is not person):
+                between = re.sub(r"^,\s*who\b[^,]*,", ",", sentence[named.end():goes.start()])
+                further = re.search(r"(?:,|\b(?:and|then))\s+(?:\w+ly\s+)?$", between)
+                if goes[0].casefold() == "left" and between.strip() and not further:
+                    continue  # "turns left"
+                # "nods to Tess and leaves", but not "nods, and Tess leaves" or "nods and Tess turns and leaves".
+                alone = not any(_called(other, set(_words(between))) for other in others) or further and not re.search(
+                    rf"(?:[,;:–—]|\b(?:and|then|but))\s*(?:{theirs})\b", between, re.IGNORECASE)
+                if re.search(r"\W$", between) and not _NOT_GONE.search(between) and alone:
                     return True
     return False
 

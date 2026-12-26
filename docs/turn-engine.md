@@ -196,7 +196,8 @@ in the order the players meet them, and keep that name until the party moves on.
 `store.set_home` says where somebody waits, openly or hidden. Whoever waits openly at
 a place comes into view when the party arrives, whatever the referee says. Whoever is
 left behind waits where they were. The note-taker names who went away in a story, and code believes it only when a sentence outside of
-quotation marks says so by name ("Odile hurries out.", `prompts.goes_away`, in English only). They then wait at the place they had, or else where
+quotation marks says so by name ("Odile hurries out.", `prompts.goes_away`, in English only). Known limit: small note-takers often name
+nobody. Whoever left then stays in view until the GM sends them away, because code alone lets nobody go. Those who do go wait at the place they had, or else where
 they were last seen, so the party can meet them again. Whoever meets the party on its arrival stays,
 whatever the notes say. Whoever
 was sent away by the GM waits nowhere, even if the desk recorded a place
