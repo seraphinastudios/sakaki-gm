@@ -6,7 +6,7 @@ const $ = (id) => document.getElementById(id);
 const PLAYING = ["thinking", "telling"];
 const STATUS = {
   ready: "Waiting for a player", thinking: "The referee decides", telling: "The story is being told",
-  waiting: "No model could tell the story. The dice are kept.", paused: "Paused",
+  waiting: "No model could tell the story", paused: "Paused",
 };
 const EDITED = {
   characters: "people and their numbers", log: "the story or whispers", notes: "notes",
@@ -19,6 +19,8 @@ const EDITED = {
 };
 const SLOW = 300; // milliseconds after which a change says that it waits
 const STILL_WAITING = "The last change still waits for the turn to end.";
+/* A bite is a weapon to the rules, but nobody carries it. */
+const isAttack = (item) => /^Bite( \(.+\))?$/.test(item);
 const WHERE = { visible: "In view", hidden: "Hidden here", away: "Somewhere else" };
 
 let state = null, seats = [], options = null, secrets = false, stream = null;
@@ -27,17 +29,21 @@ let locked = false, waits = false, paused = false;
 let view = "story", live = null, retry = 0, loading = false, again = false;
 // Events that arrive while a state is on its way. The state says which it includes.
 let held = [];
-let pictures = null;
+let pictures = null, campaigns = null, joining = null;
+let told = false; // the server's own notice, which is shown once
 
 // --- talking to the server ---------------------------------------------------------
 
 async function call(method, path, body) {
+  // The server refuses what was meant for another campaign than the one being played.
+  const campaign = state ? state.campaign : undefined;
+  if (state && method === "GET") path += `${path.includes("?") ? "&" : "?"}campaign=${campaign}`;
   let answer;
   try {
     answer = await fetch("/api/gm/" + path, {
       method, credentials: "same-origin", redirect: "manual",
       headers: body ? { "Content-Type": "application/json" } : {},
-      body: body ? JSON.stringify(body) : undefined,
+      body: body ? JSON.stringify({ ...body, campaign }) : undefined,
     });
   } catch {
     throw new Error("The table does not answer. Is it still running?");
@@ -47,6 +53,7 @@ async function call(method, path, body) {
     throw new Error("Your sign-in has run out. Reload this page to sign in again.");
   }
   const data = await answer.json().catch(() => ({}));
+  if (answer.status === 409 && data.campaign) location.reload();
   if (!answer.ok) {
     const error = new Error(answer.status === 401
       ? "Open the newest link the server printed."
@@ -63,8 +70,16 @@ const post = (path, body = {}) => call("POST", path, body);
 /* ``passing`` texts go away by themselves once the table answers again. */
 function notice(text, passing = false) {
   $("notice").textContent = text;
+  $("notice").className = "";
   $("notice").dataset.passing = passing ? "yes" : "";
   $("notice").hidden = !text;
+}
+
+/* Goes away by itself, unless something else is said meanwhile. */
+function goodNews(text) {
+  notice(text);
+  $("notice").className = "good";
+  setTimeout(() => { if ($("notice").textContent === text) notice(""); }, 8000);
 }
 
 async function load() {
@@ -83,8 +98,12 @@ async function load() {
       locked = false;
       paused = state.paused;
       if ($("notice").dataset.passing) notice("");
+      if (state.notice && !told) notice(state.notice);
+      told = true;
       draw();
       refreshPictures();
+      refreshCampaigns();
+      if (joining) joining.refresh();
     } else again = true;
   } catch (error) {
     locked = error.status === 401;
@@ -101,7 +120,8 @@ async function load() {
 function listen() {
   clearTimeout(retry);
   if (stream) stream.close();
-  const mine = stream = new EventSource(`/api/gm/events?secrets=${secrets ? 1 : 0}`);
+  const mine = stream = new EventSource(`/api/gm/events?secrets=${secrets ? 1 : 0}`
+    + (state ? `&campaign=${state.campaign}` : ""));
   const on = (kind, act) => mine.addEventListener(kind, (event) => {
     if (mine !== stream) return;
     let data = {};
@@ -134,6 +154,10 @@ function listen() {
   on("story", ({ text }) => { ensureLive().story += text; drawLive(); });
   on("withdrawn", () => { if (live) { live.story = ""; drawLive(); } });
   on("told", ({ text }) => { ensureLive().story = text; drawLive(); $("spoken").textContent = text; });
+  on("corrected", ({ text, changed }) => {
+    if (live) { live.story = text; drawLive(); }
+    $("spoken").textContent = `A few words of the story were put right: ${(changed || []).join(" ")}`;
+  });
   on("changed", load);
   on("picture", load);
   on("seat", load);
@@ -365,7 +389,8 @@ function drawStatus() {
   const online = seats.filter((seat) => seat.online).length;
   $("status").textContent = [
     state.status === "ready" ? STATUS.ready
-      : (STATUS[state.status] || state.status) + (state.acting ? ` for ${state.acting}` : ""),
+      : (STATUS[state.status] || state.status) + (state.acting ? ` for ${state.acting}` : "")
+        + (state.status === "waiting" ? ". The dice are kept." : ""),
     paused && state.status !== "paused" && "pauses after this turn",
     seats.length && `${online} of ${seats.length} players here`,
   ].filter(Boolean).join(" · ");
@@ -381,8 +406,11 @@ function drawControls() {
       paused = wanted;
     })),
     stuck && button("Tell the story now", () => run(() => post("finish")), "", { class: "main" }),
+    stuck && state.pending.arrival
+      && button("Say it in one sentence", () => run(() => post("joining/plain"))),
     stuck && button("Drop the turn", () => sure("Drop this turn?",
-      `“${state.pending.action}” is forgotten together with its dice.`,
+      state.pending.arrival ? "Whoever was coming in waits for you among the players again."
+        : `“${state.pending.action}” is forgotten together with its dice.`,
       "Drop the turn", "drop", {})),
     !stuck && button("Undo", () => takeBack("Undo the last turn?",
       "The campaign goes back to before it. The turn, its dice and its story are gone.",
@@ -399,13 +427,17 @@ function drawFight() {
   const busy = { disabled: PLAYING.includes(status) || Boolean(pending) };
   const next = () => state.fight && state.fight.order.find((person) => person.now);
   const now = next(), who = now ? now.name : "everybody";
+  const companion = now && state.party.some((person) => person.id === now.id && person.companion);
+  const skip = companion ? "Let the AI play this turn" : "Skip";
   put("fight", fight && group(`Fight, round ${fight.round}`,
     el("ol", { class: "order" }, fight.order.map((person) =>
       el("li", { "aria-current": person.now ? "true" : undefined }, person.name))),
     row(
-      button("Skip", () => form({
-        title: `Skip ${who}?`, button: "Skip", danger: true, send: "fight/skip",
-        text: now ? `${who} does nothing this round, and the fight goes on. For a player who is away.`
+      button(skip, () => form({
+        title: companion ? `Let the AI play this turn of ${who}?` : `Skip ${who}?`,
+        button: skip, danger: true, send: "fight/skip",
+        text: companion ? "For a player who is away. They keep their companion and play the next turn."
+          : now ? `${who} does nothing this round, and the fight goes on. For a player who is away.`
           : "Nobody of the party can act now. The fight goes on without them.",
         shape: () => {
           // They may have acted while this was open.
@@ -422,25 +454,47 @@ function drawFight() {
 
 // --- the story ---------------------------------------------------------------------------------
 
-const line = ({ kind, who, text }) => el("p", { class: kind },
-  kind === "action" && el("b", {}, `${who}: `), text);
+const line = ({ id, kind, who, text, picture }) => [
+  el("p", { class: kind, "data-line": id }, kind === "action" && el("b", {}, `${who}: `), text),
+  picture && pictures && pictures.inStory(picture)];
+
+/* The line at the top stays where it is, also when a picture appears above it. */
+function keepingPlace(box, draw) {
+  const edge = box.getBoundingClientRect().top;
+  const top = (node) => node.getBoundingClientRect().top;
+  const read = [...box.querySelectorAll("[data-line]")]
+    .find((node) => node.getBoundingClientRect().bottom > edge);
+  const was = read && top(read);
+  draw();
+  const same = read && box.querySelector(`[data-line="${read.dataset.line}"]`);
+  if (same) box.scrollTop += top(same) - was;
+}
 
 function drawStory() {
   const box = $("log"), low = box.scrollHeight - box.scrollTop - box.clientHeight < 60;
-  put("log", state.log.length ? state.log.map(line) : quiet("Nothing has happened yet."));
+  keepingPlace(box, () =>
+    put("log", state.log.length ? state.log.map(line) : quiet("Nothing has happened yet.")));
   if (low) box.scrollTop = box.scrollHeight;
   drawTools();
 }
 
+/* Nobody plays yet and nothing was told: a new owner needs a campaign first. */
+const isEmpty = () => !state.log.length && !state.party.length;
+
 function drawTools() {
   const { turn, status } = state;
   put("story-tools",
+    isEmpty() && [
+      el("p", {}, "Begin with a campaign: let one be made from a few words of yours, "
+        + "or take the small starter adventure."),
+      button("Choose a campaign", () => { show("campaign"); $("campaign-title").focus(); }, "",
+        { class: "main" })],
     turn && button("Edit the last story", () => form({
       title: "Edit the last story", text: "Everybody sees the new text.", send: "story",
       fields: [{ name: "text", label: "Story", type: "area", value: turn.story }],
       shape: ({ text }) => ({ turn: turn.id, text }),
     }), "", { disabled: Boolean(state.pending) || PLAYING.includes(status) }),
-    seats.length > 0 && button("Whisper", () => whisper()),
+    seats.some((seat) => !seat.waiting) && button("Whisper", () => whisper()),
     turn && turn.model && quiet(`Told by ${turn.model}${turn.machine ? ` on ${turn.machine}` : ""}`));
 }
 
@@ -452,15 +506,22 @@ function drawLive() {
   ]);
 }
 
-const whisper = (seat) => form({
-  title: "Whisper to a player", text: "Only this player reads it. The storyteller never does.",
-  button: "Whisper", send: "whisper",
-  fields: [
-    { name: "seat", label: "Player", type: "select", value: seat,
-      options: seats.map(({ id, name }) => [id, name]) },
-    { name: "text", label: "Text", type: "area", most: 2000 }],
-  shape: ({ seat: to, text }) => ({ seat: Number(to), text }),
-});
+async function whisper(seat) {
+  let name;
+  const sent = await form({
+    title: "Whisper to a player", text: "Only this player reads it. The storyteller never does.",
+    button: "Whisper", send: "whisper",
+    fields: [
+      { name: "seat", label: "Player", type: "select", value: seat,
+        options: seats.filter((one) => !one.waiting).map(({ id, name }) => [id, name]) },
+      { name: "text", label: "Text", type: "area", most: 2000 }],
+    shape: ({ seat: to, text }) => {
+      name = seats.find(({ id }) => id === Number(to))?.name;
+      return { seat: Number(to), text };
+    },
+  });
+  if (sent) goodNews(`${name} has your message.`);
+}
 
 // --- people ----------------------------------------------------------------------------------------
 
@@ -500,6 +561,18 @@ const removePerson = (person) => sure(`Remove ${person.name}?`,
   "The sheet and everything they carry are deleted. Undoing a turn may not bring them back.",
   "Remove", "people/remove", { id: person.id });
 
+const recruit = (person) => change("companions/add", { character: person.id });
+const dismiss = (person) => sure(`${person.name} leaves the party?`,
+  "They stay behind where the party is now. A player who plays them loses them.",
+  "Leave the party", "companions/remove", { character: person.id });
+
+/* The player of somebody of the party, or who else speaks for them. */
+function playedBy(person) {
+  const seat = seats.find(({ characters }) => (characters || []).includes(person.id));
+  const who = seat ? `played by ${seat.name}` : person.companion ? "played by the AI" : "nobody plays them yet";
+  return person.companion ? `Companion, ${who}` : who[0].toUpperCase() + who.slice(1);
+}
+
 const ABILITIES = [["str", "Strength"], ["dex", "Dexterity"], ["con", "Constitution"],
   ["int", "Intelligence"], ["wis", "Wisdom"], ["cha", "Charisma"]];
 const abilityFields = (scores) => ABILITIES.map(([name, label]) =>
@@ -526,13 +599,10 @@ function editPerson(person) {
     title: `Edit ${person.name}`, send: "people/edit", only: true,
     fields: [
       { name: "name", label: "Name", value: person.sheet_name },
-      !person.player && { name: "role", label: "Role", value: person.role,
-        help: "“Enemy” strikes back. “Ally” joins the party. The players never see it." },
+      !person.party && { name: "role", label: "Role", value: person.role,
+        help: "“Enemy” strikes back. The players never see it." },
       { name: "text", label: "What the players know", type: "area", value: person.text },
-      person.player
-        ? { name: "notes", label: "Notes for the models", type: "area", value: person.notes,
-          help: "The storyteller reads these, too. Put real secrets under Campaign." }
-        : { name: "notes", label: "Secret notes for the referee", type: "area", value: person.notes },
+      { name: "notes", label: "Secret notes for the referee", type: "area", value: person.notes },
       { name: "spells", label: "Spells", type: "area", value: person.spells, help: SPELLS_HELP },
       { name: "ac", label: "Armor class", type: "number", min: 1, max: 40, value: person.ac },
       { name: "hp_max", label: "Most hit points", type: "number", min: 1, max: 9999,
@@ -561,11 +631,14 @@ function personCard(person, full) {
     quiet([what, full && full.role, full && full.where === "away" && full.place
       && `waits at ${full.place}${full.lurks ? ", out of sight" : ""}`]
       .filter(Boolean).join(" · ")),
-    words(all.text),
-    full && full.notes && words(`${full.player ? "Notes" : "Secret"}: ${full.notes}`),
+    isParty(person) && quiet(playedBy(person)),
+    all.text ? words(all.text) : quiet("No public text yet, so the storyteller cannot say what they are or look like."),
+    full && full.notes && words(`Secret: ${full.notes}`),
     full && full.skills.length > 0 && quiet(`Skills: ${full.skills.join(", ")}`),
     full && full.spells && quiet(`Spells: ${full.spells}`),
-    full && full.items.length > 0 && quiet(`Carries: ${full.items.join(", ")}`),
+    full && full.items.some(isAttack) && quiet(`Attacks: ${full.items.filter(isAttack).join(", ")}`),
+    full && !full.items.every(isAttack)
+      && quiet(`Carries: ${full.items.filter((item) => !isAttack(item)).join(", ")}`),
     row(
       where !== "away" && button("Hit points", () => hurt(all), name),
       where !== "away" && state.conditions.length > 0
@@ -575,6 +648,8 @@ function personCard(person, full) {
       !isParty(person) && where !== "visible" && button("Show", () => place(person, "visible"), name),
       !isParty(person) && where !== "hidden" && button("Hide", () => place(person, "hidden"), name),
       !isParty(person) && where !== "away" && button("Send away", () => place(person, "away"), name),
+      isParty(person) ? person.companion && button("Leaves the party", () => dismiss(person), name)
+        : button("Joins the party", () => recruit(person), name),
       full && button("Remove", () => removePerson(person), name)));
 }
 const isParty = (person) => state.party.some(({ id }) => id === person.id);
@@ -587,7 +662,8 @@ function drawPeople() {
     button("New player character", newPlayer), button("New person or enemy", newPerson));
   put("people-list",
     group("The party", state.party.length ? list(state.party)
-      : quiet("Nobody yet. Create a character, then make a link for its player.")),
+      : quiet(isEmpty() ? "Nobody yet."
+        : "Nobody yet. Under Players you can make a link for everybody who may join.")),
     group(WHERE.visible, state.here.length ? list(state.here) : quiet("Nobody else.")),
     state.secret && group(WHERE.hidden, at("hidden").length ? list(at("hidden")) : quiet("Nobody.")),
     state.secret && group(WHERE.away, at("away").length ? list(at("away")) : quiet("Nobody.")));
@@ -653,7 +729,7 @@ async function newPerson() {
       { name: "name", label: "Name", help: "Several with one name are numbered: Goblin, Goblin 2." },
       { name: "role", label: "Role", type: "select", options: [
         ["npc", "Somebody in the story"], ["enemy", "Enemy: strikes back"],
-        ["ally", "Ally: travels with the party"]] },
+        ["companion", "Companion: travels with the party"]] },
       { name: "preset", label: "How strong", type: "select", options: kit.presets.map(
         ({ id, label, ac, hp }) => [id, `${label} (armor class ${ac}, ${hp} hit points)`]) },
       { name: "where", label: "Where", type: "select",
@@ -676,25 +752,24 @@ async function showLink(name, link) {
     title: `Link for ${name}`, button: "Copy the link", cancel: "Close",
     text: "Send it to this player only. It works once and is not shown again.",
     fields: [{ name: "link", label: "Link", value: address, most: 2000, readonly: true }],
-    stay: () => copy(address),
+    stay: () => copy($("field-0")),
   });
   $("field-0").select();
   await done;
 }
 
-function copy(text) {
+function copy(input) {
   // The clipboard interface needs https, which a table at home does not have.
-  const input = $("field-0");
   input.focus();
   input.select();
   let worked = false;
   try { worked = document.execCommand("copy"); } catch { /* then by hand */ }
-  if (!worked && navigator.clipboard) navigator.clipboard.writeText(text).catch(() => {});
+  if (!worked && navigator.clipboard) navigator.clipboard.writeText(input.value).catch(() => {});
   return worked ? "Copied." : "Please copy the marked link by hand.";
 }
 
 const plays = (value) => ({ name: "characters", label: "Plays", type: "checks", value,
-  options: state.party.filter((person) => person.player).map(({ id, name }) => [id, name]) });
+  options: state.party.map(({ id, name, companion }) => [id, companion ? `${name} (companion)` : name]) });
 
 const recast = (seat) => form({
   title: `Characters of ${seat.name}`, send: "seats/characters",
@@ -702,18 +777,6 @@ const recast = (seat) => form({
   fields: [plays(seat.characters || [])],
   shape: ({ characters }) => ({ seat: seat.id, characters }),
 });
-
-async function newSeat() {
-  let name = "";
-  const answer = await form({
-    title: "New player", button: "Make the link", send: "seats",
-    fields: [
-      { name: "name", label: "The player's name" },
-      plays([])],
-    shape: (values) => { name = values.name; return values; },
-  });
-  if (answer) showLink(name, answer.link);
-}
 
 async function newLink(seat) {
   const answer = await sure(`New link for ${seat.name}?`,
@@ -724,17 +787,17 @@ async function newLink(seat) {
 
 function drawSeats() {
   const names = new Map(state.party.map(({ id, name }) => [id, name]));
-  put("seat-tools", button("New player", newSeat, "", { class: "main" }));
-  put("seat-list", seats.length ? seats.map((seat) => card(seat.name,
-    seat.online ? "here" : "not here", false,
-    quiet(`Plays ${(seat.characters || []).map((id) => names.get(id)).filter(Boolean).join(", ")
-      || "nobody yet"}`),
-    row(button("Whisper", () => whisper(seat.id), seat.name),
+  put("seat-tools", joining && button("New player", joining.newPlayer, "", { class: "main" }));
+  put("seat-list", seats.length ? group("Everybody with a link", seats.map((seat) => card(seat.name,
+    seat.waiting ? "" : seat.online ? "here" : "not here", false,
+    quiet(seat.waiting ? "Waits to come in" : `Plays ${(seat.characters || []).map((id) => names.get(id))
+      .filter(Boolean).join(", ") || "nobody yet"}`),
+    row(!seat.waiting && button("Whisper", () => whisper(seat.id), seat.name),
       button("Characters", () => recast(seat), seat.name),
       button("New link", () => newLink(seat), seat.name),
       button("Remove", () => sure(`Remove ${seat.name}?`,
         "Their device is cut off at once. The character stays.",
-        "Remove", "seats/remove", { seat: seat.id }), seat.name)))) : quiet("No players yet."));
+        "Remove", "seats/remove", { seat: seat.id }), seat.name))))) : quiet("No players yet."));
 }
 
 // --- the campaign ----------------------------------------------------------------------------------------
@@ -852,6 +915,23 @@ function drawCampaign() {
 
 // --- the referee -----------------------------------------------------------------------------------------
 
+/* Who joined or left, and why not: the players only hear that they did not. */
+function partyChange(wish, settled) {
+  if (!wish) return null;
+  const asked = wish.change === "joins" ? "join the party" : "leave the party";
+  const done = settled && settled.change === wish.change;
+  return words(done ? `${settled.person} ${wish.change} the party.`
+    : `${wish.person} does not ${asked}. ${wish.why_not || "The dice or the turn were against it."}`);
+}
+
+/* What people of the story mean to do. Thought up between the turns, and never a fact. */
+const plansCard = ({ turn, people, soon, wrong }) => card("Secret plans", `after turn ${turn}`, true,
+  people.map(({ name, wants, next, shows }) => words(`${name} wants: ${wants} Next: ${next}`
+    + (shows ? ` To be seen: ${shows}` : ""))),
+  soon && words(`Soon: ${soon.what}` + (soon.shows ? ` To be seen: ${soon.shows}` : "")),
+  wrong.map(({ text, sentence, truth }) => words(`Out of date in ${text}: “${sentence}” Now: ${truth}`)),
+  row(button("Clear the plans", () => change("plans/clear"))));
+
 function drawReferee() {
   const secret = state && state.secret, last = secret && secret.verdict;
   if (!secret) { put("referee-list"); return; }
@@ -864,7 +944,8 @@ function drawReferee() {
     const open = verdict.reveals.map(({ fact }) => fact).filter((id) => !outcome.facts.includes(id));
     parts.push(card("The last verdict", `turn ${last.turn}`, true,
       last.action && words(`Action: ${last.action}`),
-      words(verdict.possible ? "Possible." : `Not possible: ${verdict.reason}. ${outcome.refusal}`),
+      partyChange(verdict.party_change, outcome.party_change),
+      outcome.does != null && words(`What counts of it: ${outcome.does || "only the dice"}`),
       verdict.ruling && words(`Ruling: ${verdict.ruling}`),
       outcome.rolls.map((roll, at) => el("p", { class: "dice" }, (last.dice[at] || "")
         + (Number.isInteger(roll.target_number) ? ` (needed ${roll.target_number})` : "")
@@ -876,6 +957,7 @@ function drawReferee() {
       verdict.move && verdict.move.wanted && verdict.move.wanted !== outcome.move_to
         && words(`The referee wanted: ${verdict.move.wanted}`)));
   } else parts.push(quiet("No turn yet."));
+  if (secret.plans) parts.push(plansCard(secret.plans));
   if (secret.recap) parts.push(card("Recap for the models", "", false, words(secret.recap)));
   if (secret.whispers.length) {
     const names = new Map(seats.map(({ id, name }) => [id, name]));
@@ -930,12 +1012,35 @@ async function findPictures() {
   try {
     const { mountPictures } = await import("/static/pictures.js");
     document.head.append(el("link", { rel: "stylesheet", href: "/static/pictures.css" }));
-    pictures = mountPictures($("pictures-list"), { secrets: () => secrets });
+    pictures = mountPictures($("pictures-list"), { secrets: () => secrets, campaign: () => state?.campaign });
+    if (state) drawStory();
   } catch {
     return;
   }
   document.querySelector('nav [data-view="pictures"]').hidden = false;
   refreshPictures();
+}
+
+/* So is the list of campaigns, which shares this page's dialog. */
+const refreshCampaigns = () => campaigns && campaigns.refresh();
+async function findCampaigns() {
+  try {
+    const { mountCampaigns } = await import("/static/campaigns.js");
+    campaigns = mountCampaigns({ el, button, card, group, row, quiet, words, form, sure, run,
+      get, post, draw: (...parts) => put("campaigns", ...parts),
+      say: (text) => { $("spoken").textContent = text; } });
+  } catch {
+    return;
+  }
+  if (state) refreshCampaigns();
+}
+
+async function findJoining() {
+  const { mountJoining } = await import("/static/joining.js");
+  document.head.append(el("link", { rel: "stylesheet", href: "/static/making.css" }));
+  joining = mountJoining($("joining"), { get, post, load, notice, copy, sure });
+  if (state) drawSeats();
+  joining.refresh();
 }
 
 $("secrets").addEventListener("click", async () => {
@@ -959,3 +1064,5 @@ show(matchMedia("(min-width: 900px)").matches ? "people" : "story");
 listen();
 load();
 findPictures();
+findCampaigns();
+findJoining().catch(() => notice("The part for new players could not be loaded. Reload this page."));

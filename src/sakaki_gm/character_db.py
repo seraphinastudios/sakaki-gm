@@ -1,16 +1,20 @@
 # character_db.py
 import json
+from contextlib import nullcontext
 from typing import List, Dict, Any, Optional
 
 
-def create_character(db, name: str, data: dict, campaign_role: str = "") -> int:
+def create_character(
+    db, name: str, data: dict, campaign_role: str = "", *, commit: bool = True
+) -> int:
     """Insert a new character and return its ID.
 
     Playerish campaign roles (protagonist / player / pc / party) also open or
     bind a controller seat. NPCs and other GM cast do not auto-bind.
+    ``commit=False`` leaves the caller's transaction open.
     """
     role = campaign_role.strip()
-    with db:
+    with db if commit else nullcontext():
         cur = db.execute(
             "INSERT INTO characters (name, data, campaign_role) VALUES (?, ?, ?)",
             (name, json.dumps(data, ensure_ascii=False), role),
@@ -64,10 +68,12 @@ def update_character(
     name: str,
     data: dict,
     campaign_role: Optional[str] = None,
+    *,
+    commit: bool = True,
 ) -> None:
     """Update existing character; refresh controller seat if role/name change."""
     serialized = json.dumps(data, ensure_ascii=False)
-    with db:
+    with db if commit else nullcontext():
         if campaign_role is None:
             db.execute(
                 "UPDATE characters SET name = ?, data = ? WHERE id = ?",

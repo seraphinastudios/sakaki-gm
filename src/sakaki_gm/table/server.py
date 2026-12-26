@@ -6,7 +6,9 @@ import ipaddress
 import json
 import queue
 import re
+import secrets
 import sys
+import threading
 import traceback
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -14,15 +16,18 @@ from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
 from sakaki_gm.local_net import _is_home_address
+from sakaki_gm.table import codes
 from sakaki_gm.table.engine import MAX_ACTION, ChangedSinceTurn, TurnRefused
 from sakaki_gm.table.host import Busy, Table
 from sakaki_gm.table.seats import Seat, SeatError
-from sakaki_gm.table.state import log_lines, part, player_state
+from sakaki_gm.table.shelf import Shelf, ShelfError
+from sakaki_gm.table.state import part, player_state, shared_log
 from sakaki_gm.table.teller import _parse
 
 WEB = Path(__file__).with_name("web")
 BODY = 64 * 1024
 HEARTBEAT = 15
+SESSIONS_KEPT = 10
 SEAT_COOKIE, GM_COOKIE = "table_seat", "table_gm"
 TYPES = {
     "html": "text/html; charset=utf-8", "js": "text/javascript; charset=utf-8",
@@ -37,6 +42,10 @@ SAFETY = {
     "Referrer-Policy": "no-referrer",
     "Cross-Origin-Resource-Policy": "same-origin",
 }
+
+
+# Their texts are written to be shown to the Game Master.
+TOLD = (SeatError, Busy, ShelfError)
 
 
 class Refused(Exception):
@@ -64,6 +73,12 @@ class Request:
     port: int = 0
     # Whether it came through the public address.
     public: bool = False
+    # The seat this device has in the campaign already. Only for ``who="public"``.
+    device: Seat | None = None
+
+    @property
+    def campaign(self) -> int:
+        return self.table.number
 
 
 @dataclass
@@ -77,8 +92,14 @@ class App:
     """The routes, and who may use them."""
 
     def __init__(self, table: Table, names: list[str], port: int, public: str = "",
-                 gm_public: str = ""):
+                 gm_public: str = "", shelf: Shelf | None = None):
         self.table = table
+        self.shelf = shelf or Shelf(table.campaign)
+        self.notice = ""  # what the Game Master has to know since the start
+        self.gm_secret = secrets.token_urlsafe(24)
+        self._gm_sessions: list[str] = []
+        self._switching = threading.RLock()
+        self._for_tables: list = []
         self.port = port
         self.hosts = {f"{name}:{port}".casefold() for name in names}
         if port == 80:  # browsers leave it out
@@ -89,13 +110,13 @@ class App:
         self.address = f"https://{self.public}" if public else f"http://{names[0]}:{port}"
         self.gm_address = f"https://{self.gm_public}" if gm_public else self.address
         self._routes: dict[tuple[str, str], _Route] = {}
-        for path, page in (("/", "player"), ("/gm", "gm"), ("/join/*", "join"),
-                           ("/gm/*", "gm-join")):
+        for path, page in (("/", "player"), ("/gm", "gm"), ("/join", "join"), ("/join/*", "join"),
+                           ("/waiting", "waiting"), ("/gm/*", "gm-join")):
             self.route("GET", path, _page(page), who="public")
         self.route("GET", "/static/*", _static, who="public")
         self.route("POST", "/api/join", _join, who="public")
-        self.route("POST", "/api/gm/join", _gm_join, who="public")
-        self.route("GET", "/api/state", lambda r: player_state(r.table, r.seat), who="seat")
+        self.route("POST", "/api/gm/join", self._gm_join, who="public")
+        self.route("GET", "/api/state", _state, who="seat")
         self.route("GET", "/api/log", _older, who="seat")
         self.route("POST", "/api/act", _act, who="seat")
         self.route("GET", "/api/gm/seats", _seats, who="gm")
@@ -108,13 +129,16 @@ class App:
         self.route("POST", "/api/gm/drop", lambda r: r.table.drop(), who="gm")
         self.route("POST", "/api/gm/undo", lambda r: r.table.undo(_loses(r)), who="gm")
         self.route("POST", "/api/gm/retell", lambda r: r.table.retell(_loses(r)), who="gm")
-        for name in ("gm_actions", "pictures", "combat"):
+        for name in (
+            "gm_actions", "pictures", "combat", "worldmaking", "companion_seats", "joining",
+            "plans",
+        ):
             found = part(name)
             if hasattr(found, "register"):
                 found.register(self)
 
     def route(self, method: str, path: str, handler, *, who: str, max_body: int = BODY) -> None:
-        if who not in ("seat", "gm", "any", "public"):
+        if who not in ("seat", "waiting", "gm", "any", "public"):
             raise ValueError(f"Unknown: {who}")
         if (method, path) in self._routes:
             raise ValueError(f"{method} {path} is taken.")
@@ -129,24 +153,96 @@ class App:
                 return route, "/".join(parts[cut:])
         return None, ""
 
-    def invite(self, token: str) -> str:
-        return f"{self.address}/join/{token}"
+    # -- the campaign that is played --
+
+    @property
+    def campaign(self) -> int:
+        return self.table.number
+
+    @property
+    def helper(self):
+        return self.table.helper
+
+    def for_each_table(self, work) -> None:
+        """Call ``work(table)`` now, and for every campaign that is opened later."""
+        with self._switching:
+            self._for_tables.append(work)
+            work(self.table)
+
+    def switch(self, number: int) -> None:
+        """Play another campaign, or raise ``Refused`` and go on with this one."""
+        with self._switching:
+            old = self.table
+            if number == old.number:
+                return
+            path = self.shelf.path(number)
+            try:
+                old.close_for_switch()
+            except Busy as exc:
+                raise Refused(str(exc), 409) from exc
+            new = None
+            try:
+                new = old.open_other(path, number)
+                for work in self._for_tables:
+                    work(new)
+                self.shelf.choose(number)
+            except Exception as exc:  # noqa: BLE001 - whatever is wrong with it
+                traceback.print_exc()
+                if new:
+                    if new.helper:
+                        new.helper.forget(number)
+                    new.stop()
+                old.reopen()
+                why = f" {exc}" if isinstance(exc, TOLD) else ""
+                raise Refused(
+                    f"That campaign cannot be opened, so this one goes on.{why}", 409) from exc
+            self.table, self.notice = new, ""
+            if old.helper:
+                old.helper.forget(old.number)
+            old.stop()
+
+    def remove(self, number: int) -> None:
+        """Take a campaign off the shelf, but never while it is being opened."""
+        with self._switching:
+            self.shelf.remove(number)
+
+    # -- the Game Master --
+
+    def gm_join(self, secret: str) -> str:
+        if not secrets.compare_digest(codes._hash(secret), codes._hash(self.gm_secret)):
+            raise SeatError("This link is from an earlier start. Use the newest one.")
+        session = secrets.token_urlsafe(32)
+        self._gm_sessions = [*self._gm_sessions, codes._hash(session)][-SESSIONS_KEPT:]
+        return session
+
+    def is_gm(self, session: str) -> bool:
+        wanted = codes._hash(session)
+        return any(secrets.compare_digest(known, wanted) for known in self._gm_sessions)
+
+    def _gm_join(self, request: Request) -> Reply:
+        session = self.gm_join(str(request.data.get("secret", "")))
+        return _cookie(f"{GM_COOKIE}_{request.port}", session, request.public)
 
     @property
     def gm_link(self) -> str:
-        return f"{self.gm_address}/gm/{self.table.seats.gm_secret}"
+        return f"{self.gm_address}/gm/{self.gm_secret}"
+
+    # -- players --
+
+    def invite(self, code: str) -> str:
+        return f"{self.address}/join/{code}"
 
     def _add_seat(self, request: Request) -> dict:
-        seat, token = request.table.seats.add(
+        seat, code = request.table.seats.add(
             request.data.get("name", ""), _characters(request.data))
         request.table.publish("changed", {})
-        return {"id": seat.id, "link": self.invite(token)}
+        return {"id": seat.id, "link": self.invite(code), "code": code}
 
     def _new_link(self, request: Request) -> dict:
         seat_id = request.data.get("seat")
-        link = self.invite(request.table.seats.new_link(seat_id))
+        code = request.table.seats.new_link(seat_id)
         request.table.end_seat(seat_id)
-        return {"link": link}
+        return {"link": self.invite(code), "code": code}
 
 
 def _characters(data: dict) -> list[int]:
@@ -187,6 +283,11 @@ def _static(request: Request) -> Reply:
     return _file(request.path_rest)
 
 
+def _seat_cookie(port: int, campaign: int) -> str:
+    """A device may have a seat in several campaigns. The first keeps its old name."""
+    return f"{SEAT_COOKIE}_{port}" if campaign == 1 else f"{SEAT_COOKIE}_{port}_{campaign}"
+
+
 def _cookie(name: str, session: str, secure: bool) -> Reply:
     # Browsers share cookies between ports, so the name keeps two tables apart.
     value = f"{name}={session}; Path=/; HttpOnly; SameSite=Strict; Max-Age={180 * 86400}"
@@ -195,25 +296,37 @@ def _cookie(name: str, session: str, secure: bool) -> Reply:
     return Reply(200, b"{}", "application/json", {"Set-Cookie": value})
 
 
-def _join(request: Request) -> Reply:
+def _join(request: Request) -> Reply | dict:
+    guests = request.table.guests
+    if guests and guests.invites(str(request.data.get("token", ""))):
+        if request.device:
+            return {}  # it goes to its own seat, and nothing is used up
+        return _cookie(_seat_cookie(request.port, request.campaign), guests.join(request.data),
+                       request.public)
     seat, session = request.table.seats.join(str(request.data.get("token", "")))
     request.table.end_seat(seat.id)
-    return _cookie(f"{SEAT_COOKIE}_{request.port}", session, request.public)
+    return _cookie(_seat_cookie(request.port, request.campaign), session, request.public)
 
 
-def _gm_join(request: Request) -> Reply:
-    session = request.table.seats.gm_join(str(request.data.get("secret", "")))
-    return _cookie(f"{GM_COOKIE}_{request.port}", session, request.public)
+def _line(request: Request, key: str) -> int:
+    try:
+        line = int(request.query.get(key, ""))
+        if not 0 < line < 2**62:
+            raise ValueError
+    except ValueError:
+        raise Refused(f"Say {key} which line.") from None
+    return line
+
+
+def _state(request: Request) -> dict:
+    oldest = _line(request, "from") if "from" in request.query else None
+    return player_state(request.table, request.seat, oldest)
 
 
 def _older(request: Request) -> dict:
-    try:
-        before = int(request.query.get("before", ""))
-        if not 0 < before < 2**62:
-            raise ValueError
-    except ValueError:
-        raise Refused("Say before which line.") from None
-    return {"log": request.table.read(lambda db: log_lines(db, request.seat.id, before=before))}
+    before = _line(request, "before")
+    return {"log": request.table.read(
+        lambda db: shared_log(request.table, db, request.seat.id, before=before))}
 
 
 def _act(request: Request) -> Reply:
@@ -238,7 +351,7 @@ def _seats(request: Request) -> dict:
     online = request.table.online
     return {"seats": [
         {"id": s.id, "name": s.name, "characters": s.characters, "online": s.id in online,
-         "joined": bool(s.session)}
+         "joined": bool(s.session), "waiting": request.table.is_waiting(s)}
         for s in request.table.seats.all()
     ]}
 
@@ -247,11 +360,19 @@ def _remove_seat(request: Request) -> None:
     seat_id = request.data.get("seat")
     request.table.seats.remove(seat_id)
     request.table.end_seat(seat_id)
+    if request.table.helper:
+        request.table.helper.forget(request.campaign, seat_id)
     request.table.publish("changed", {})
 
 
 def _pause(request: Request) -> None:
     request.table.pause(request.data.get("paused") is True)
+
+
+def _fits(table: Table, campaign) -> None:
+    """Whether a page means this campaign. Numbers of people are the same in all of them."""
+    if str(campaign) != str(table.number):
+        raise Refused("Another campaign is being played now.", 409, campaign=table.number)
 
 
 def _loses(request: Request) -> bool:
@@ -275,7 +396,7 @@ class Handler(BaseHTTPRequestHandler):
             reply = self._run(method)
         except Refused as exc:
             reply = _json(exc.body, exc.status)
-        except (SeatError, TurnRefused) as exc:
+        except (SeatError, ShelfError, TurnRefused) as exc:
             reply = _json({"error": str(exc)}, 400)
         except Busy as exc:
             reply = _json({"error": str(exc)}, 409)
@@ -319,30 +440,48 @@ class Handler(BaseHTTPRequestHandler):
         route, rest = self.app.find(method, url.path)
         if route is None:
             raise Refused("Not found.", 404)
-        seat = self._who(route.who)
+        table = self.app.table  # once, because another campaign may be opened meanwhile
+        seat = self._who(route.who, table)
         data = self._body(route.max_body) if method == "POST" else {}
-        result = route.handler(Request(
-            self.app.table, seat, data, query, rest, self.app.port, public))
+        if method == "GET":
+            _fits(table, query.get("campaign", table.number))
+        elif route.who != "public":
+            # Pages from before there were several campaigns know only the first.
+            _fits(table, data.pop("campaign", 1))
+        device = table.seats.by_session(self._cookie(
+            _seat_cookie(self.app.port, table.number))) if route.who == "public" else None
+        result = route.handler(
+            Request(table, seat, data, query, rest, self.app.port, public, device))
         return result if isinstance(result, Reply) else _json(result or {})
 
     def _cookie(self, name: str) -> str:
         """Read by hand: other programs on this machine may set odd cookies."""
-        name = f"{name}_{self.app.port}"
         for part_ in (self.headers.get("Cookie") or "").split(";"):
             found, _, value = part_.partition("=")
             if found.strip() == name:
                 return value.strip()
         return ""
 
-    def _who(self, who: str) -> Seat | None:
-        seats = self.app.table.seats
+    def _who(self, who: str, table: Table) -> Seat | None:
         if who == "public":
             return None
         # A player's own page answers as the player, also on the GM's computer.
-        if who in ("seat", "any") and (seat := seats.by_session(self._cookie(SEAT_COOKIE))):
+        mine = "" if who == "gm" else self._cookie(_seat_cookie(self.app.port, table.number))
+        seat = table.seats.by_session(mine)
+        waiting = seat is not None and table.is_waiting(seat)
+        if seat and waiting == (who == "waiting"):
             return seat
-        if who in ("gm", "any") and seats.is_gm(self._cookie(GM_COOKIE)):
+        if who in ("gm", "any") and self.app.is_gm(self._cookie(f"{GM_COOKIE}_{self.app.port}")):
             return None
+        if seat:
+            raise Refused("Your character is not at the table yet." if waiting
+                          else "You are at the table already.", 403, waiting=waiting)
+        if who != "gm" and not mine and any(
+            self._cookie(_seat_cookie(self.app.port, campaign["number"]))
+            for campaign in self.app.shelf.list()
+        ):
+            raise Refused("Another campaign is being played right now.", 409,
+                          campaign=table.number)
         raise Refused("Please open the link you were given.", 401)
 
     def _body(self, limit: int) -> dict:
@@ -374,12 +513,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def _events(self, for_gm: bool, query: dict) -> None:
         table = self.app.table
-        seat = self._who("gm" if for_gm else "seat")
+        who = "gm" if for_gm else "seat"
+        seat = self._who(who, table)
+        _fits(table, query.get("campaign", table.number))
         stream = table.open_stream(
             None if for_gm else seat.id, for_gm and query.get("secrets") == "1")
         try:
             # The link may have been replaced while the stream was being opened.
-            self._who("gm" if for_gm else "seat")
+            self._who(who, table)
             self.send_response(200)
             for name, value in {**SAFETY, "Content-Type": "text/event-stream",
                                 "Cache-Control": "no-store", "Connection": "close"}.items():
@@ -428,12 +569,12 @@ class TableServer(ThreadingHTTPServer):
 
 def make_server(
     table: Table, listen: str, port: int, names: list[str], public: str = "",
-    gm_public: str = "",
+    gm_public: str = "", shelf: Shelf | None = None,
 ) -> tuple[TableServer, App]:
     """Bind first, so that port 0 (any free one) works in tests."""
     server = TableServer((listen, port), Handler)
     try:
-        app = App(table, names, server.server_address[1], public, gm_public)
+        app = App(table, names, server.server_address[1], public, gm_public, shelf)
     except BaseException:
         server.server_close()
         raise

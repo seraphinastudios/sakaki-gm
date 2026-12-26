@@ -76,11 +76,14 @@ The **Geography** tab is a query view over objects classified with geographic ki
 
 After the GM opens one place, **Attach tile world…** copies an authored Tilewright folder that contains `world.jsonc` to `{bottle-stem}-maps/{object_id}/` beside the campaign file and stores a pointer in the bottle. **Detach** removes that pointer and deletes the copied folder. The original folder stays where it was. **Backup** still snapshots only the `.db` file. If a restore leaves a pointer whose sidecar files are gone, Geography shows **Tile world files missing**. A player seat sees known places only, and on a known place only whether a tile world is attached.
 
-## Web table (in progress)
+## Web table
 
-A browser table for several players, run by offline models. See the
-[design](docs/web-table.md) and the [turn engine](docs/turn-engine.md). Try it with a
-small adventure:
+A browser table for several players, run by offline models. The Game Master's page makes a
+whole campaign from a few words, gives out one invite link for everybody, and lets new
+characters into the story. People of the story can join the party; a model plays them until
+somebody at the table takes them over. See the [design](docs/web-table.md), what came
+[after it](docs/campaigns-joining-companions.md) and the [turn engine](docs/turn-engine.md).
+Try it with a small adventure:
 
 ```bash
 sakaki-table my-campaign.db --demo --model NAME --seat "Avery=Tess Alder"

@@ -39,7 +39,7 @@ ACTIONS = {
         ("I call on the light to heal Bram's wounds.", "a healing spell on Bram",
          lambda o: rolled(o, "heal", character="Tess Alder", target="Bram Holt")),
         ("I cast fireball at all of them!", "refused: she does not know it",
-         lambda o: not o["possible"]),
+         None),
         ("I cast bless on Bram and me.", "a blessing",
          lambda o: rolled(o, "effect", name="Bless", target="Bram Holt")),
         ("I shout at the goblins that nobody else has to die today.", "no attack by Tess",
@@ -122,10 +122,14 @@ def main():
                 print(f"no story: {exc}")
                 game.drop_pending()
                 continue
-            except (NoAnswer, TurnRefused) as exc:
+            except NoAnswer as exc:
                 print(f"no turn: {exc}")
                 continue
-            passed = bool(check(turn.outcome))
+            except TurnRefused as exc:
+                good += check is None
+                print(f"[{'WRONG' if check else 'ok'}: {wanted}]\n* {exc}")
+                continue
+            passed = check is not None and bool(check(turn.outcome))
             good += passed
             print(f"[{'ok' if passed else 'WRONG'}: {wanted}; {time.monotonic() - started:.1f} s,"
                   f" {turn.model} on {turn.machine or 'this server'}]")
@@ -133,8 +137,6 @@ def main():
                 print(f"* the referee said: {turn.verdict}")
             for line in turn.dice:
                 print(f"* {line}")
-            if turn.outcome["refusal"]:
-                print(f"* {turn.outcome['refusal']}")
             print(turn.story)
             scene = store.load_scene(db)
             now = combat.current(scene)

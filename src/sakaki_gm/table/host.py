@@ -11,10 +11,11 @@ import time
 import traceback
 from collections import deque
 from concurrent.futures import Future
+from contextlib import suppress
 from pathlib import Path
 
 from sakaki_gm.db import get_db
-from sakaki_gm.table import rules
+from sakaki_gm.table import rules, store
 from sakaki_gm.table.engine import StoryWaiting, TurnEngine, TurnRefused
 from sakaki_gm.table.seats import Seats
 from sakaki_gm.table.teller import NoAnswer
@@ -31,6 +32,13 @@ READ_SECONDS = 10
 
 class Busy(RuntimeError):
     """Not now. The text can be shown to whoever asked."""
+
+
+class Closed(Busy):
+    """This table takes no more work: another campaign is opened, or the server ends."""
+
+    def __init__(self):
+        super().__init__("This campaign was closed just now. Load the page again.")
 
 
 class Stream:
@@ -57,21 +65,31 @@ class Stream:
 
 
 class Table:
-    """See docs/table-parts.md, "Threads"."""
+    """One campaign that is being played. See docs/table-parts.md, "Threads"."""
 
-    def __init__(self, campaign, teller, *, recapper=None, rng=None, retry_after=RETRY_AFTER):
+    def __init__(self, campaign, teller, *, number=1, helper=None, rng=None,
+                 retry_after=RETRY_AFTER):
+        self.number = number  # on the shelf
         self.campaign = Path(campaign).resolve()
         self.data_dir = self.campaign.parent / f"{self.campaign.stem}-table"
         self.data_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         self._only_one = _hold(self.data_dir / "lock")
         self.seats = Seats(self.data_dir / "seats.json")
-        self._teller, self._recapper, self._rng = teller, recapper, rng
+        self._teller, self.helper, self._rng = teller, helper, rng
         self._retry_after = retry_after
         self._work: queue.Queue = queue.Queue()
         self._lock = threading.RLock()
         self._streams: list[Stream] = []
         self._watchers: list = []
         self._at_stop: list = []
+        self._after_change: list = []
+        self._when_ready: list = []
+        # Which seats may not see the table yet. The part for new players decides it.
+        self.is_waiting = lambda _seat: False
+        # The waiting room, see ``joining.Room``.
+        self.guests = None
+        # Whether the last story may still be corrected.
+        self.is_checking = lambda: False
         self._seen: deque = deque(maxlen=REQUESTS_KEPT)
         self._number = 0
         self._phase = ""
@@ -81,7 +99,10 @@ class Table:
         self._live: dict | None = None
         self._tries = 0
         self._timer: threading.Timer | None = None
-        self._recap_runs = threading.Event()
+        # After a turn of the table's own that failed, see ``_rest``.
+        self._rests, self._failed = False, 0
+        self._rest_timer: threading.Timer | None = None
+        self._closed = False
         self.trouble = ""
         started: Future = Future()
         self._thread = threading.Thread(target=self._run, args=(started,), name="table", daemon=True)
@@ -91,6 +112,13 @@ class Table:
         except BaseException:
             self._only_one.close()
             raise
+        if helper:
+            helper.welcome(number)
+
+    def open_other(self, campaign, number: int) -> Table:
+        """Another campaign with the same models."""
+        return Table(campaign, self._teller, number=number, helper=self.helper, rng=self._rng,
+                     retry_after=self._retry_after)
 
     # -- the campaign's thread --
 
@@ -98,9 +126,11 @@ class Table:
         try:
             db = get_db(self.campaign)
             engine = TurnEngine(
-                db, self.campaign, self._teller, recapper=self._recapper,
+                db, self.campaign, self._teller, recapper=self.helper and self.helper.teller,
                 emit=self._from_engine, rng=self._rng,
             )
+            engine.later = lambda work: self._later(lambda _engine: work())
+            self.is_checking = lambda: engine.is_checking
             self._look_for_waiting_turn(engine)
             if self._waiting:
                 self._try_again_later()
@@ -116,21 +146,47 @@ class Table:
                 if db.in_transaction:
                     db.rollback()
                 result.set_exception(exc)
+            self._offer(engine)
+        engine.drop_check()
         db.close()
+        self._only_one.close()
+
+    def _offer(self, engine) -> None:
+        for work in list(self._when_ready):
+            if self._closed or self._rests or self.status != "ready":
+                return
+            _attempt(lambda same: store.load_scene(same.db).fight or work(same), engine)
 
     def call(self, work):
         """Run ``work(engine)`` on the campaign's thread and return its result."""
         if threading.current_thread() is self._thread:
             raise RuntimeError("This already runs on the campaign's thread; use its engine.")
+
+        def asked(engine):
+            self._start_afresh()
+            return work(engine)
+
         result: Future = Future()
-        self._work.put((work, result))
+        self._put(asked, result)
         return result.result()
 
     def start(self, work) -> None:
         """The same without waiting. An error is only printed."""
         result: Future = Future()
         result.add_done_callback(_print_error)
-        self._work.put((work, result))
+        self._put(work, result)
+
+    def _put(self, work, result: Future) -> None:
+        """Nothing may follow the end of the queue, or whoever waits for it waits forever."""
+        with self._lock:
+            if self._closed:
+                raise Closed
+            self._work.put((work, result))
+
+    def _later(self, work) -> None:
+        """For work of the table's own, which is not missed when the table closes."""
+        with suppress(Closed):
+            self.start(work)
 
     def read(self, work):
         """Run ``work(db)`` on a copy in memory, also while a turn is played.
@@ -160,7 +216,67 @@ class Table:
         """Call ``work()`` once when the table stops. It must not use ``call``."""
         self._at_stop.append(work)
 
+    def after_change(self, work) -> None:
+        """Call ``work(engine)`` on the campaign's thread after every save, undo and drop,
+        before anybody can act again."""
+        self._after_change.append(work)
+
+    def when_ready(self, work) -> None:
+        """Call ``work(engine)`` on the campaign's thread whenever the table may begin a
+        turn of its own: ready, not paused, and without a fight.
+
+        That is looked at after everything that happens on that thread. So the work has to
+        see for itself whether there is something to do, and starts it with ``play``.
+        """
+        self._when_ready.append(work)
+        self.look_if_ready()
+
+    def look_if_ready(self) -> None:
+        if threading.current_thread() is not self._thread:  # there it is looked at anyway
+            self._later(lambda _engine: self._start_afresh())
+
+    def _rest(self) -> None:
+        """A turn of the table's own failed and left nothing behind. Asked at once, the same
+        work would begin it again and again, and nobody else could act."""
+        with self._lock:
+            self._rests = True
+            if self._closed or self._failed >= len(self._retry_after):
+                return
+            self._rest_timer = threading.Timer(
+                self._retry_after[self._failed], lambda: self._later(self._end_rest))
+            self._rest_timer.daemon = True
+            self._rest_timer.start()
+            self._failed += 1
+
+    def _end_rest(self, _engine) -> None:
+        self._rests = False
+
+    def _start_afresh(self) -> None:
+        """Something changed, so a turn of the table's own may succeed now."""
+        with self._lock:
+            if self._rest_timer:
+                self._rest_timer.cancel()
+            self._rests, self._failed = False, 0
+
+    def close_for_switch(self) -> None:
+        """Take no more work, or raise ``Busy`` while a turn is played."""
+        with self._lock:
+            if self._closed:
+                raise Closed
+            if self._phase:
+                raise Busy("A turn is being played. Try again when it is over.")
+            self._closed = True
+
+    def reopen(self) -> None:
+        """The other campaign did not open, so this one goes on."""
+        with self._lock:
+            self._closed = False
+        self._later(lambda engine: engine.forget_check())
+        self._later(self._look_again)
+        self.look_if_ready()
+
     def stop(self) -> None:
+        """What is already queued still happens. The file stays locked until it has."""
         works, self._at_stop = self._at_stop, []
         for work in works:
             try:
@@ -168,13 +284,13 @@ class Table:
             except Exception:  # noqa: BLE001 - the others still have to end
                 traceback.print_exc()
         with self._lock:
-            if self._timer:
-                self._timer.cancel()
+            self._closed = True
+            for timer in filter(None, (self._timer, self._rest_timer)):
+                timer.cancel()
             for stream in self._streams:
                 stream.close()
-        self._work.put(None)
+            self._work.put(None)
         self._thread.join(timeout=10)
-        self._only_one.close()
 
     # -- events --
 
@@ -205,6 +321,8 @@ class Table:
     def open_stream(self, seat_id: int | None, secrets: bool = False) -> Stream:
         stream = Stream(seat_id, secrets)
         with self._lock:
+            if self._closed:
+                raise Closed
             mine = [s for s in self._streams if s.seat_id == seat_id]
             for old in mine[:-5]:
                 old.close()
@@ -280,6 +398,9 @@ class Table:
             self._tell_status()
             if self._waiting and not paused and not self._phase:
                 self._try_again_later()
+        if not paused:
+            self.publish("changed", {})  # a fight may wait for a companion without a player
+        self.look_if_ready()
 
     # -- turns --
 
@@ -289,6 +410,8 @@ class Table:
             key = (seat.id, request)
             if request and key in self._seen:
                 return
+            if self._closed:
+                raise Closed
             if self.status != "ready":
                 raise Busy({
                     "paused": "The table is paused.",
@@ -309,10 +432,10 @@ class Table:
             self._live = {"who": "", "text": "", "dice": [], "story": ""}
         self.start(lambda engine: self._play(engine, lambda: turn(engine)))
 
-    def finish(self) -> None:
-        """Tell the waiting story again."""
+    def finish(self, *, plainly: bool = False) -> None:
+        """Tell the waiting story again, or an arrival in one sentence without a model."""
         self._claim(needs_waiting=True)
-        self.start(lambda engine: self._play(engine, engine.resume))
+        self.start(lambda engine: self._play(engine, lambda: engine.resume(plainly=plainly)))
 
     def drop(self) -> None:
         self._claim(needs_waiting=True)
@@ -333,10 +456,7 @@ class Table:
             if row is None:
                 raise TurnRefused("There is no turn to tell again.")
             engine.undo(lose_edits=lose_edits)
-            engine._store_pending(
-                row["actor_id"], row["action"], json.loads(row["verdict"]),
-                json.loads(row["outcome"]),
-            )
+            engine.store_again(row)
 
         self._change(again)
         try:
@@ -346,6 +466,8 @@ class Table:
 
     def _claim(self, *, needs_waiting: bool) -> None:
         with self._lock:
+            if self._closed:
+                raise Closed
             if self._phase:
                 raise Busy("A turn is being played. Try again when it is over.")
             if needs_waiting != self._waiting:
@@ -407,6 +529,8 @@ class Table:
         # Whether telling a stored turn again can help.
         again = True
         self.trouble = ""
+        if self.helper:
+            self.helper.turn_begins()
         try:
             engine.played = {c for seat in self.seats.all() for c in seat.characters}
             turn()
@@ -421,6 +545,9 @@ class Table:
             traceback.print_exc()
             self.trouble = f"{type(exc).__name__}: {exc}"
             refused = "Something went wrong at the table. Please try again."
+        finally:
+            if self.helper:
+                self.helper.turn_ended()
         if refused and (seat_id is None or self._waiting):
             self.trouble = self.trouble or refused
         self._after_turn(engine)
@@ -429,10 +556,14 @@ class Table:
             self.publish("trouble", {"text": self.trouble}, to="gm")
         if refused and seat_id is not None and not self._waiting:
             self.publish("refused", {"text": refused}, to=seat_id)
-        if self._waiting and again:
-            self._try_again_later()
-        elif not self._waiting and not refused:
+        if self._waiting:
+            if again:
+                self._try_again_later()
+        elif not refused:
+            self._start_afresh()
             self._renew_recap(engine)
+        elif seat_id is None:
+            self._rest()
 
     def _after_turn(self, engine) -> None:
         """Always ends the phase, or nobody could act again."""
@@ -440,10 +571,12 @@ class Table:
             if engine.db.in_transaction:
                 engine.db.rollback()
             self._look_for_waiting_turn(engine)
+            for work in self._after_change:
+                _attempt(work, engine)
         except sqlite3.Error as exc:
             # Another program holds the file. Look again when it may be free.
             self.trouble = f"The campaign file is busy: {exc}"
-            again = threading.Timer(LOOK_AGAIN, lambda: self.start(self._look_again))
+            again = threading.Timer(LOOK_AGAIN, lambda: self._later(self._look_again))
             again.daemon = True
             again.start()
         finally:
@@ -460,9 +593,7 @@ class Table:
             self._try_again_later()
 
     def _renew_recap(self, engine) -> None:
-        """The model works on a thread of its own, so that nobody waits for it."""
-        if self._recap_runs.is_set():
-            return
+        """The helper asks the model, so that nobody waits for it."""
         try:
             work = engine.recap_work()
         except Exception:  # noqa: BLE001 - the recap can wait
@@ -470,25 +601,20 @@ class Table:
             return
         if work is None:
             return
-        self._recap_runs.set()
 
-        def tell():
-            try:
-                text = engine.tell_recap(work)
-                if text:
-                    self.start(lambda same: same.save_recap(work, text))
-            except Exception:  # noqa: BLE001 - the recap can wait
-                traceback.print_exc()
-            finally:
-                self._recap_runs.clear()
+        def save(text):
+            if text:
+                self._later(lambda same: same.save_recap(work, text))
 
-        threading.Thread(target=tell, name="recap", daemon=True).start()
+        with suppress(Busy):  # the next turn asks again
+            self.helper.start(
+                "recap", (self.number, None), lambda _teller, _job: engine.tell_recap(work), save)
 
     def _try_again_later(self) -> None:
         with self._lock:
             if self._timer:
                 self._timer.cancel()
-            if self._tries >= len(self._retry_after):
+            if self._closed or self._tries >= len(self._retry_after):
                 return
             self._timer = threading.Timer(self._retry_after[self._tries], self._retry)
             self._timer.daemon = True
@@ -520,10 +646,26 @@ class Table:
             elif kind == "told":
                 live["story"] = data["text"]
                 self.publish("told", data)
+            elif kind == "corrected" and data["late"]:
+                self.publish("changed", {})  # the pages may show the next turn already
+            elif kind == "corrected":
+                live["story"] = data["text"]
+                self.publish("corrected", data)
             elif kind == "gm":
                 self.publish("gm", data, to="gm")
             elif kind == "undone":
                 pass  # "changed" follows
+
+
+def _attempt(work, engine) -> None:
+    """A part's own mistake must not stop the game, nor leave half a change behind."""
+    try:
+        work(engine)
+    except Exception:  # noqa: BLE001
+        traceback.print_exc()
+    finally:
+        if engine.db.in_transaction:
+            engine.db.rollback()
 
 
 def _print_error(result: Future) -> None:

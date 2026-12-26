@@ -12,6 +12,7 @@ h1, h2, h3 { font-family: var(--story); font-weight: 600; line-height: 1.25; tex
 .join p { font: 1.15rem/1.6 var(--story); }
 .join button { justify-self: start; min-width: 9rem; min-height: 52px; font-size: 1.1rem; }
 .join a { color: var(--accent); }
+.join #typing, .join #naming { display: grid; gap: .5rem; }
 .join #problem { color: var(--bad); }
 .join #problem:empty { display: none; }
 
@@ -20,13 +21,14 @@ h1, h2, h3 { font-family: var(--story); font-weight: 600; line-height: 1.25; tex
   display: grid; grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto auto auto minmax(0, 1fr) auto;
   grid-template-areas: "head" "nav" "fight" "main" "act"; }
-.table > header { grid-area: head; display: flex; align-items: center; gap: .75rem;
+.table > header { grid-area: head; display: flex; flex-wrap: wrap; align-items: center; gap: .75rem;
   padding: max(.6rem, env(safe-area-inset-top)) 1rem .3rem; }
-#place { font-size: 1.2rem; flex: 1; min-width: 0; overflow-wrap: anywhere;
+#place { font-size: 1.2rem; flex: 1 1 9rem; min-width: 0; overflow-wrap: anywhere;
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 #scene { flex: none; width: 60px; height: 44px; padding: 0; overflow: hidden; }
 #scene img { width: 100%; height: 100%; object-fit: cover; display: block; }
-#link { flex: none; font-size: .85rem; color: var(--warn); }
+/* A long notice finds no room beside the place and takes a line of its own. */
+#link { flex: 0 1 auto; font-size: .85rem; color: var(--warn); }
 
 nav { grid-area: nav; display: flex; padding: 0 .5rem; border-bottom: 1px solid var(--line); }
 nav button { position: relative; flex: 1 1 auto; padding: 0 .4rem; border: 0; border-radius: 0;
@@ -136,7 +138,8 @@ meter:-moz-meter-sub-sub-optimum::-moz-meter-bar { background: var(--bad); }
 .seat { display: flex; justify-content: space-between; gap: 1rem; padding: .35rem 0; }
 .seat .here { color: var(--good); }
 .enlarge { display: block; width: 100%; padding: 0; overflow: hidden; margin-bottom: .9rem; cursor: zoom-in; }
-.enlarge img { display: block; width: 100%; }
+.enlarge img { display: block; width: 100%; height: auto; }
+.told .enlarge { margin: 1rem 0 0; }
 .known li, .items li { padding: .2rem 0; }
 .known li + li { border-top: 1px solid var(--line); padding-top: .45rem; margin-top: .25rem; }
 summary { min-height: 44px; display: flex; align-items: center; cursor: pointer;
@@ -150,6 +153,12 @@ dialog { width: min(96vw, 64rem); max-width: none; padding: .6rem; border: 1px s
 dialog::backdrop { background: rgb(0 0 0 / .6); }
 dialog img { display: block; width: 100%; max-height: 78dvh; object-fit: contain; margin: 0 0 .6rem; }
 dialog form { text-align: right; }
+#handing { max-width: 28rem; padding: 1.1rem 1.25rem; }
+#handing p { text-align: left; margin: .7rem 0; }
+#handing h2 { text-align: left; overflow-wrap: anywhere; }
+#handing-problem { color: var(--bad); }
+#handing-problem:empty { display: none; }
+#handing button { margin: .4rem 0 0 .4rem; }
 
 /* Room for both */
 @media (min-width: 900px) {

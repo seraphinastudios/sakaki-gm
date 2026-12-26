@@ -10,7 +10,7 @@ from sakaki_gm.db import get_db
 from sakaki_gm.item_db import create_item, set_character_items
 from sakaki_gm.quest_db import save_quest
 from sakaki_gm.skill_db import get_skills, set_character_skills
-from sakaki_gm.table import combat, store
+from sakaki_gm.table import combat, judge, prompts, store
 from sakaki_gm.table.engine import TurnEngine
 from sakaki_gm.table.teller import Answer, NoAnswer
 
@@ -90,18 +90,39 @@ def attack(who="Tess", weapon="Dagger", target="Snikket", **changes):
     return check(character=who, kind="attack", skill="none", weapon=weapon, target=target, **changes)
 
 
+def sees(action, kinds=(), *, sleeps="no", **flags):
+    """What the judge answers. ``kinds`` are those of the first parts, the rest is tried."""
+    kinds = [*kinds, *["tries"] * len(prompts.parts(action))][:len(prompts.parts(action))]
+    return {"parts": {str(n): kind for n, kind in enumerate(kinds, 1)}, "sleeps": sleeps,
+            **{key: False for key in judge.FLAGS}, **flags}
+
+
 class Script:
     """Stands in for ``Teller`` and keeps every prompt it was given."""
 
-    def __init__(self, verdicts, stories=("The scene goes on.",), notes=None):
+    def __init__(self, verdicts, stories=("The scene goes on.",), notes=None, plans=()):
         self.verdicts, self.stories = list(verdicts), list(stories)
-        self.notes = notes
-        self.referee, self.told, self.noted = [], [], []
+        self.notes, self.plans = notes, list(plans)
+        self.referee, self.told, self.noted, self.planned = [], [], [], []
 
-    def ask_json(self, messages, schema, read, max_tokens=0):
+    def cancel(self):
+        pass
+
+    def go_on(self):
+        pass
+
+    def ask_json(self, messages, schema, read, **_options):
         if "reaction" in schema["properties"]:
             self.referee.append(messages[1]["content"])
-            return Answer(read(self.verdicts.pop(0)), "fake", "here")
+            answer = self.verdicts.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return Answer(read(answer), "fake", "here")
+        if "plans" in schema["properties"]:
+            self.planned.append(json.loads(messages[1]["content"]))
+            if not self.plans:
+                raise NoAnswer("no plans")
+            return Answer(read({"plans": self.plans.pop(0)}), "fake", "here")
         self.noted.append(messages[1]["content"])
         if self.notes is None:
             raise NoAnswer("no notes")
@@ -116,6 +137,47 @@ class Script:
             raise story
         on_text(story)
         return Answer(story, "fake", "here")
+
+
+class Pair(Script):
+    """With a second model that reads along: ``views`` of the judge, ``checks`` of the stories.
+
+    A check may be a pair: what the reader finds, and what the editor makes of it.
+    An exception is raised instead of an answer. A callable is called first, for example to
+    be late, and gives the answer.
+    """
+
+    def __init__(self, verdicts, *args, views=(), checks=(), **options):
+        super().__init__(verdicts, *args, **options)
+        self.views, self.checks = list(views), list(checks)
+        self.judged, self.checked, self.thought, self.fixed, self.cancelled = [], [], [], [], 0
+
+    def aside(self):
+        return self
+
+    def cancel(self):
+        self.cancelled += 1
+
+    def ask_json(self, messages, schema, read, **options):
+        if options.get("think"):
+            self.thought.append(messages[1]["content"])
+        if "strikes" in schema["properties"] and "reaction" not in schema["properties"]:
+            asked, answers = self.judged, self.views
+        elif "sentences" in schema["properties"]:
+            asked, answers = self.checked, self.checks
+        elif "wrong" in str(schema):
+            self.fixed.append(messages[1]["content"])
+            return Answer(read(self.fixes), "fake", "there")
+        else:
+            return super().ask_json(messages, schema, read, **options)
+        asked.append(messages[1]["content"])
+        answer = answers.pop(0) if answers else NoAnswer("nobody there")
+        answer = answer() if callable(answer) else answer
+        if isinstance(answer, tuple):  # what the reader finds, and what the editor makes of it
+            answer, self.fixes = answer
+        if isinstance(answer, Exception):
+            raise answer
+        return Answer(read(answer), "fake", "there")
 
 
 def data(db, person_id):

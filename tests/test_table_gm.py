@@ -10,6 +10,7 @@ from table_campaign import SECRET, TRAPDOOR, Dice, Script, attack, campaign, che
 from test_table_server import act, ready
 from test_table_server import play as served  # noqa: F401 - a fixture
 
+from sakaki_gm.character_db import create_character
 from sakaki_gm.db import get_db
 from sakaki_gm.object_graph_db import create_object, create_object_link
 from sakaki_gm.table import gm_actions, store
@@ -22,6 +23,8 @@ WEB = Path(gm_actions.__file__).parent / "web"
 
 class Table:
     """Follows ``docs/table-parts.md``, without threads."""
+
+    number = 1
 
     def __init__(self, engine, path):
         self.engine, self.campaign, self.trouble = engine, path, ""
@@ -43,7 +46,7 @@ class Table:
 
 class App:
     def __init__(self, table):
-        self.table, self.routes = table, {}
+        self.table, self.routes, self.notice = table, {}, ""
         gm_actions.register(self)
 
     def route(self, method, path, handler, who):
@@ -286,10 +289,32 @@ def test_a_place_text_never_lands_on_another_place(play):
     assert play.app.get("/api/gm/state")["place_text"] == "Smells of tallow."
 
 
-def test_a_place_cannot_take_a_name_that_something_else_has(play):
-    play.app.post("/api/gm/location", place="Dagger")
-    with pytest.raises(Refused):
-        play.app.post("/api/gm/public", kind="place", here="Dagger", text="Sharp.")
+def test_a_place_may_be_called_like_a_person_or_a_thing(play):
+    for name in ("Dagger", "Tess"):
+        play.app.post("/api/gm/location", place=name)
+        assert play.app.get("/api/gm/state")["place_text"] == ""
+        play.app.post("/api/gm/public", kind="place", here=name, text=f"{name} rock.")
+        scene = store.load_scene(play.db)
+        assert scene.place["object_type"] == "location" and scene.place["public"] == f"{name} rock."
+
+
+def test_nobody_replaces_the_place_where_the_party_is(play):
+    play.app.post("/api/gm/public", kind="place", here="The inn", text="Smells of tallow.")
+    play.app.post("/api/gm/place", name="Mill", exit=True)
+    for name in ("The Inn", "THE INN", "mill"):
+        with pytest.raises(Refused, match="taken"):
+            play.app.post("/api/gm/players", name=name, **{"class": "Rogue"})
+    # However somebody came by such a name, the place stays the place.
+    for name in ("THE INN", "The Old Mill"):
+        create_character(play.db, name, {}, "player")
+    scene = store.load_scene(play.db)
+    assert scene.place["public"] == "Smells of tallow." and scene.exits == ["Mill"]
+    # A place nobody has seen is not given away.
+    play.app.post("/api/gm/place", name="The Old Mill", text="Its wheel is broken.")
+    play.app.post("/api/gm/place", name="Crypt")
+    play.app.post("/api/gm/players", name="Crypt", **{"class": "Rogue"})
+    play.app.post("/api/gm/location", place="The Old Mill")
+    assert play.app.get("/api/gm/state")["place_text"] == "Its wheel is broken."
 
 
 def test_editing_the_story_changes_the_log_and_undo_warns(play):
@@ -463,12 +488,9 @@ def test_refused_changes_leave_nothing_behind(play):
 
 def test_a_taken_name_does_not_say_whose_it_is(play):
     play.app.post("/api/gm/place", name="Vault")
-    answers = set()
-    for name in ("Vault", "Snikket"):
-        with pytest.raises(Refused) as refused:
-            play.app.post("/api/gm/place", name=name)
-        answers.add(str(refused.value))
-    assert len(answers) == 1
+    with pytest.raises(Refused, match="^This name is taken"):
+        play.app.post("/api/gm/place", name="Vault")
+    play.app.post("/api/gm/place", name="Snikket")  # and nobody hears of the hidden one
 
 
 def test_recording_the_place_is_not_announced(play):
@@ -660,7 +682,8 @@ def test_every_address_the_page_uses_exists(play):
     script = (WEB / "gm.js").read_text(encoding="utf-8")
     ours = {path.removeprefix("/api/gm/") for _method, path in play.app.routes}
     server = {"events", "seats", "seats/link", "seats/characters", "seats/remove", "pause", "finish",
-              "drop", "undo", "retell", "fight/skip", "fight/end"}
+              "drop", "undo", "retell", "fight/skip", "fight/end", "joining/plain",
+              "companions/add", "companions/remove"}
     used = set(re.findall(r'(?:\b(?:post|get)\(|\bsend: )"([a-z/]+)"', script))
     assert used and used <= ours | server
     assert ours <= set(re.findall(r'"([a-z/]+)"', script))

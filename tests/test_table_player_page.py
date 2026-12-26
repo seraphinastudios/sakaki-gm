@@ -29,7 +29,7 @@ POLICY = (
     "connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
 )
 TYPES = {".html": "text/html", ".js": "text/javascript", ".css": "text/css"}
-PAGES = ("player.html", "join.html")
+PAGES = ("player.html", "join.html", "waiting.html")
 PICTURE = (
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 90"><rect width="160" height="90" '
     'fill="#51606b"/><circle cx="118" cy="24" r="11" fill="#e8d9ae"/><path d="M0 62l40-22 34 '
@@ -96,6 +96,7 @@ class FakeTable:
             "items": ["Dagger", "Thieves' tools", "A letter she has not opened"],
             "spells": "", "features": "Sneak attack\nCunning action",
             "notes": "Owes Odile four silver.", "picture": self.scene, "effects": ["poisoned"],
+            "companion": False,
         }
         wren = {
             **tess, "id": 5, "name": "Wren", "class": "Wizard", "hp": 7, "hp_max": 7, "ac": 12,
@@ -104,11 +105,12 @@ class FakeTable:
         bram = {**tess, "id": 4, "name": "Bram Holt", "class": "Fighter", "condition": "unhurt", "effects": []}
         other = lambda one, player: {  # noqa: E731
             **{key: one[key] for key in ("id", "name", "condition", "picture", "effects")}, "player": player,
+            "companion": False,
         }
         with self.lock:
             online = {one for one, _ in self.streams}
             return {
-                "seat": {"id": seat, "name": self.seats[seat]},
+                "campaign": 1, "seat": {"id": seat, "name": self.seats[seat]},
                 "status": self.status, "paused": self.status == "paused", "acting": self.acting, "seq": self.seq,
                 "live": self.live and dict(self.live),
                 "location": "The Wick and Barrel inn", "exits": ["The old mill", "The river road"],
@@ -127,6 +129,7 @@ class FakeTable:
                 "known": ["The mill dog is called Bristle.", "Nobody has seen the miller for a week."],
                 "seats": [{"name": name, "online": one in online} for one, name in self.seats.items()],
                 "scene_picture": self.scene, "fight": self.fight, "log": self.lines(seat),
+                "older_pictures": {},
             }
 
     def act(self, seat, data):
@@ -233,7 +236,7 @@ def handler_for(table):
             if path.startswith("/static/"):
                 file = WEB / Path(path).name
                 return self.reply(200, file.read_bytes(), TYPES[file.suffix]) if file.is_file() else self.reply(404, {})
-            if path.startswith("/join/"):
+            if path.startswith("/join"):
                 return self.reply(200, (WEB / "join.html").read_bytes(), "text/html")
             if path == "/":
                 return self.reply(200, (WEB / "player.html").read_bytes(), "text/html")
@@ -329,7 +332,7 @@ def test_the_check_of_the_pages_finds_what_it_looks_for():
         "script", "style", "style", "onclick", "javascript:1", "//x.test/a.js", "/static/missing.js"]
 
 
-@pytest.mark.parametrize("name", ["player.js", "join.js", "player.css"])
+@pytest.mark.parametrize("name", ["player.js", "join.js", "player.css", "waiting.js", "making.js", "joining.js", "making.css"])
 def test_code_never_writes_html_or_reaches_outside(name):
     text = (WEB / name).read_text(encoding="utf-8")
     for word in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval(",
@@ -338,7 +341,8 @@ def test_code_never_writes_html_or_reaches_outside(name):
 
 
 def test_every_id_the_code_asks_for_is_in_its_page():
-    for script, page in (("player.js", "player.html"), ("join.js", "join.html")):
+    for script, page in (("player.js", "player.html"), ("join.js", "join.html"),
+                         ("waiting.js", "waiting.html")):
         code = (WEB / script).read_text(encoding="utf-8")
         ids = set(re.findall(r"(?:\$|getElementById)\(\"([\w-]+)\"\)", code))
         assert ids
@@ -394,6 +398,13 @@ def test_pieces_are_withdrawn_and_replaced_by_the_whole_story():
     assert run("play([['withdrawn', {}]])") is None
 
 
+def test_a_story_is_put_right_in_its_place():
+    told = "['told', {turn: 3, text: 'A key. A nod.'}], ['corrected', {turn: 3, text: 'A look. A nod.'}]"
+    live = run(f"play([{START}, {told}])")
+    assert (live["story"], live["done"]) == ("A look. A nod.", True)
+    assert run("play([['corrected', {turn: 3, text: 'A look.'}]])") is None
+
+
 def test_an_unfinished_turn_goes_on_from_the_state():
     state = "{live: {who: 'Tess', text: 'I hide', dice: ['a'], story: 'One '}, log: [line(1)]}"
     live = run(f"play([['story', {{text: 'two'}}]], p.unfinished({state}))")
@@ -410,6 +421,13 @@ def test_older_lines_stay_only_without_a_hole():
     joined = run("p.mergeLog(many(1, 60), many(20, 69)).lines.map((l) => l.id)")
     assert joined == list(range(1, 70))
     assert run("p.mergeLog(many(1, 60), many(80, 129)).lines.map((l) => l.id)") == list(range(80, 130))
+
+
+def test_older_lines_have_the_pictures_that_the_state_names():
+    old = "many(1, 60).map((l) => ({...l, picture: 'old'}))"
+    lines = run(f"p.mergeLog({old}, many(20, 69), 3, {{5: 'new'}}).lines")
+    assert {line["id"]: line["picture"] for line in lines if "picture" in line} == {
+        1: "old", 2: "old", 5: "new"}  # nothing was asked about the first two
 
 
 def test_an_undone_turn_leaves_the_story():
@@ -507,7 +525,7 @@ window.EventSource = class extends EventTarget {
 };
 const server = {
   seq: 1, posts: [], loads: 0,
-  state: {seat: {id: 1, name: "Zoey"}, status: "ready", acting: "", live: null, location: "Inn",
+  state: {campaign: 1, seat: {id: 1, name: "Zoey"}, status: "ready", acting: "", live: null, location: "Inn",
     exits: [], mine: [{id: 1, name: "Tess", hp: 5, hp_max: 5, abilities: {}}], party: [], here: [],
     quests: [], handouts: [], known: [], seats: [], scene_picture: null, fight: null, log: []},
   send(kind, data) {
@@ -519,6 +537,7 @@ const server = {
   answer: async () => ({}),
   early: 0,
   slow: 0,
+  status: 200,
 };
 const reply = (body, status = 200) => new Response(JSON.stringify(body), {status});
 window.fetch = async (address, options) => {
@@ -530,7 +549,7 @@ window.fetch = async (address, options) => {
   await later(server.early);
   const now = JSON.stringify({...server.state, seq: server.seq});
   await later(server.slow || 1);
-  return new Response(now);
+  return new Response(now, {status: server.status});
 };
 const write = (text) => { $("text").value = text; $("text").dispatchEvent(new Event("input")); };
 const count = (text) => $("story").textContent.split(text).length - 1;
@@ -547,13 +566,17 @@ window.addEventListener("load", async () => {
 """
 
 
-def browse(tmp_path, scenario, before="", seconds=8):
-    """Plays a scenario in headless Chrome, whose clock runs ahead of the real one."""
-    chrome = program("google-chrome", "chromium", "chromium-browser", "chrome")
-    page = (WEB / "player.html").read_text(encoding="utf-8").replace(
+def browse(tmp_path, scenario, before="", seconds=8, page=None):
+    """Plays a scenario on the player's page, or another one."""
+    page = page or (WEB / "player.html").read_text(encoding="utf-8").replace(
         '<script src="/static/player.js"', '<script src="/test.js"></script><script src="/static/player.js"')
-    files = {"/": (page, "text/html"),
-             "/test.js": (f"{SCRIPTED}\n{before}\nasync function scenario() {{ {scenario} }}", "text/javascript")}
+    return show(tmp_path, page, f"{SCRIPTED}\n{before}\nasync function scenario() {{ {scenario} }}", seconds)
+
+
+def show(tmp_path, page, script, seconds=8):
+    """What a page puts into its results in headless Chrome, whose clock runs ahead of the real one."""
+    chrome = program("google-chrome", "chromium", "chromium-browser", "chrome")
+    files = {"/": (page, "text/html"), "/test.js": (script, "text/javascript")}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -564,6 +587,8 @@ def browse(tmp_path, scenario, before="", seconds=8):
             if self.path.startswith("/static/"):
                 file = WEB / Path(self.path).name
                 text, kind = file.read_text(encoding="utf-8"), TYPES[file.suffix]
+            elif self.path.startswith("/pictures/"):
+                text, kind = '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="36"/>', "image/svg+xml"
             self.send_response(200)
             self.send_header("Content-Type", f"{kind}; charset=utf-8")
             self.end_headers()
@@ -588,6 +613,240 @@ def browse(tmp_path, scenario, before="", seconds=8):
     return results
 
 
+LONG_LOG = """
+  // This browser draws a frame only now and then, on a busy machine in the middle of a test.
+  // The page would go to the end in it, because it heard of no scrolling before.
+  window.requestAnimationFrame = (draw) => setTimeout(draw, 16);
+  window.ResizeObserver = class { observe() {} };
+  const picture = (name) => ({address: `/pictures/${name}`, width: 1024, height: 576, alt: "The scene at Inn"});
+  server.state.log = Array.from({length: 20}, (_, i) => ({id: i + 1, who: i % 2 ? "GM" : "Tess",
+    kind: i % 2 ? "story" : "action", text: `Line ${i + 1}. ` + "Rain drums on the roof. ".repeat(12)}));
+  const topOf = (id) => Math.round($("log").children[id - 1].getBoundingClientRect().top);
+"""
+
+
+def test_a_picture_comes_under_its_own_story_and_can_be_enlarged(tmp_path):
+    seen = browse(tmp_path, """
+      const text = $("log").children[9].firstChild;
+      server.state.log[9].picture = picture("ab");
+      server.send("picture", {});
+      await later(300);
+      const button = $("log").children[9].lastChild;
+      Object.assign(results, {pictures: document.querySelectorAll("#log img").length,
+        text: $("log").children[9].firstChild === text, name: button.getAttribute("aria-label"),
+        lazy: button.firstChild.loading, flat: button.offsetWidth > button.offsetHeight});
+      button.click();
+      Object.assign(results, {open: $("picture").open, alt: $("picture").querySelector("img").alt});
+      $("picture").close();
+      server.state.log[9].picture = undefined;
+      server.send("picture", {});
+      await later(300);
+      results.after = document.querySelectorAll("#log img").length;
+    """, before=LONG_LOG)
+    assert seen == {"pictures": 1, "text": True, "name": "The scene at Inn: show the picture larger",
+                    "lazy": "lazy", "flat": True, "open": True, "alt": "The scene at Inn", "after": 0}
+
+
+def test_a_picture_does_not_move_what_somebody_reads(tmp_path):
+    seen = browse(tmp_path, """
+      const come = async (id) => {
+        server.state.log[id - 1].picture = picture(`p${id}`);
+        server.send("picture", {});
+        await later(300);
+      };
+      const left = () => Math.round($("story").scrollHeight - $("story").scrollTop - $("story").clientHeight);
+      $("story").scrollTop += topOf(11) - $("story").getBoundingClientRect().top - 5;
+      await later(100);
+      const before = topOf(11);
+      await come(4);
+      results.above = topOf(11) - before;
+      await come(20);
+      Object.assign(results, {below: topOf(11) - before, newest: $("newest").hidden});
+      $("story").scrollTop = $("story").scrollHeight;
+      await later(100);
+      await come(18);
+      results.end = left();
+    """, before=LONG_LOG)
+    assert seen == {"above": 0, "below": 0, "newest": True, "end": 0}
+
+
+def test_a_hidden_picture_leaves_older_lines_and_the_large_view(tmp_path):
+    seen = browse(tmp_path, """
+      const images = () => document.querySelectorAll("#log img").length;
+      server.state.log = server.state.log.slice(10);
+      server.state.older_pictures = {4: picture("p4")};
+      server.send("changed", {});
+      await later(300);
+      Object.assign(results, {asked: asked.at(-1), lines: $("log").childElementCount, kept: images()});
+      $("log").querySelector(".enlarge").click();
+      server.send("changed", {});
+      await later(300);
+      results.stays = $("picture").open;
+      server.state.older_pictures = {};
+      server.send("picture", {});
+      await later(300);
+      Object.assign(results, {open: $("picture").open, hidden: images()});
+      server.state.older_pictures = {6: picture("p6")};
+      server.send("picture", {});
+      await later(300);
+      results.shown = $("log").children[5].querySelectorAll("img").length;
+    """, before=LONG_LOG + """
+      server.state.log = Array.from({length: 60}, (_, i) => ({id: i + 1, who: "GM", kind: "story", text: `Line ${i + 1}.`}));
+      server.state.log[3].picture = picture("p4");
+      const asked = [], answer = window.fetch;
+      window.fetch = (address, options) => { asked.push(address); return answer(address, options); };
+    """)
+    assert seen == {"asked": "/api/state?from=1", "lines": 60, "kept": 1, "stays": True,
+                    "open": False, "hidden": 0, "shown": 1}
+
+
+def test_a_picture_that_did_not_load_is_tried_again(tmp_path):
+    seen = browse(tmp_path, """
+      const image = () => $("log").children[19].querySelector("img");
+      server.state.log[19].picture = picture("ab");
+      server.send("picture", {});
+      await later(300);
+      image().dispatchEvent(new Event("error"));
+      results.gone = image() === null;
+      server.send("changed", {});
+      await later(300);
+      results.again = image() !== null;
+    """, before=LONG_LOG)
+    assert seen == {"gone": True, "again": True}
+
+
+def test_a_late_picture_does_not_move_the_story_being_told(tmp_path):
+    seen = browse(tmp_path, """
+      const top = () => Math.round($("live").lastElementChild.lastElementChild.getBoundingClientRect().top);
+      server.send("dice", {turn: 9, lines: []});
+      server.send("story", {text: "The wind turns.\\n".repeat(80)});
+      await later(100);
+      $("story").scrollTop = $("story").scrollHeight - 2 * $("story").clientHeight;
+      await later(100);
+      const before = top();
+      server.state.live = {who: "", text: "", dice: [], story: "The wind turns.\\n".repeat(80)};
+      server.state.status = "telling";
+      server.state.log[19].picture = picture("ab");
+      server.send("picture", {});
+      await later(300);
+      Object.assign(results, {moved: top() - before, picture: document.querySelectorAll("#log img").length,
+        inside: $("log").getBoundingClientRect().bottom < $("story").getBoundingClientRect().top});
+      server.state.log.push({id: 21, who: "GM", kind: "story", text: server.state.live.story});
+      server.state.live = null;
+      const at = $("story").scrollTop;
+      server.send("changed", {});
+      await later(300);
+      results.told = Math.round($("story").scrollTop - at);
+    """, before=LONG_LOG)
+    assert seen == {"moved": 0, "picture": 1, "inside": True, "told": 0}
+
+
+def test_the_gms_pictures_keep_their_elements_and_earlier_turns(tmp_path):
+    seen = browse(tmp_path, """
+      const root = $("root"), log = $("story");
+      const pictures = mountPictures(root);
+      const story = Array.from({length: 10}, (_, i) => ({address: `/pictures/${i}`, alt: "A", shown: true, id: i}));
+      const draw = () => { log.replaceChildren(...story.map(pictures.inStory)); return [...log.children]; };
+      const first = draw();
+      await later(50);
+      results.kept = draw().every((node, i) => node === first[i]);
+      const earlier = root.querySelectorAll("details.pic-settings")[0];
+      results.title = earlier.firstChild.textContent;
+      earlier.open = true;
+      await later(100);
+      const more = earlier.lastChild;
+      const cards = () => earlier.querySelectorAll("li").length;
+      Object.assign(results, {cards: cards(), more: more.hidden, show: earlier.querySelector("li button").hidden});
+      more.click();
+      await later(100);
+      Object.assign(results, {all: cards(), end: more.hidden});
+    """, before="""
+      import { mountPictures } from "/static/pictures.js";
+      window.fetch = async (address) => {
+        const wanted = Number(new URL(address, location.href).searchParams.get("earlier"));
+        const card = (id) => ({id, object: "turn:a", label: "A turn", address: `/pictures/${id}`, shown: true, exists: true});
+        return reply({can_draw: true, settings: {}, things: [], jobs: [], pictures: [], withheld: 0,
+          earlier: Array.from({length: Math.min(wanted, 20)}, (_, i) => card(i)), earlier_turns: 20});
+      };
+    """, page='<!doctype html><div id="root"></div><div id="story"></div>'
+              '<script type="module" src="/test.js"></script>')
+    assert seen == {"kept": True, "title": "Pictures of earlier turns: 20", "cards": 12, "more": False,
+                    "show": False, "all": 20, "end": True}
+
+
+def gm_page(tmp_path, scenario, state="", seconds=8):
+    """Plays a scenario on the Game Master's page, with a campaign that is empty at first."""
+    return browse(tmp_path, scenario, before="""
+      const gm = {seq: 1, campaign: 1, status: "ready", acting: "", live: null, paused: false, log: [],
+        party: [], here: [], exits: [], known: [], quests: [], handouts: [], conditions: [],
+        location: "Inn", place_text: "", world_text: "", turn: null, pending: null, fight: null,
+        notice: "", %s};
+      const seats = [{id: 7, name: "Avery", online: true, characters: []}];
+      window.fetch = async (address, options) => {
+        if (options.method === "POST") { server.posts.push([address, JSON.parse(options.body)]); return reply({}); }
+        const path = new URL(address, location.href).pathname;
+        return path.endsWith("/state") ? reply(gm) : path.endsWith("/seats") ? reply({seats})
+          : path.endsWith("/campaigns") ? reply({campaigns: [], making: null, made: null}) : reply({}, 404);
+      };
+    """ % state, page=(WEB / "gm.html").read_text(encoding="utf-8").replace(
+        '<script src="/static/gm.js"', '<script type="module" src="/test.js"></script><script src="/static/gm.js"'), seconds=seconds)
+
+
+def test_a_new_owner_is_led_to_the_campaigns_and_a_whisper_is_confirmed(tmp_path):
+    seen = gm_page(tmp_path, """
+      const press = (box, label) => [...$(box).querySelectorAll("button")]
+        .find((button) => button.textContent === label).click();
+      results.first = $("story-tools").textContent;
+      results.party = $("people-list").textContent.includes("Under Players");
+      press("story-tools", "Choose a campaign");
+      results.view = document.querySelector("main").dataset.view;
+      press("story-tools", "Whisper");
+      $("field-1").value = "Psst.";
+      $("submit").click();
+      await later(200);
+      Object.assign(results, {post: server.posts[0], notice: $("notice").textContent,
+        shown: !$("notice").hidden, look: $("notice").className});
+      await later(9000);
+      results.gone = $("notice").hidden;
+    """, seconds=20)
+    assert "small starter adventure" in seen["first"] and seen["party"] is False
+    assert seen["view"] == "campaign"
+    assert seen["post"] == ["/api/gm/whisper", {"seat": 7, "text": "Psst.", "campaign": 1}]
+    assert (seen["notice"], seen["shown"], seen["look"]) == ("Avery has your message.", True, "good")
+    assert seen["gone"]
+
+
+def test_the_gm_reads_whose_story_waits_and_a_dog_carries_no_bite(tmp_path):
+    seen = gm_page(tmp_path, """
+      Object.assign(results, {status: $("status").textContent, card: $("people-list").textContent,
+        first: $("story-tools").textContent});
+    """, """status: "waiting", acting: "Caryn", party: [{id: 1, name: "Nora", companion: true}],
+      secret: {people: [{id: 1, name: "Nora", party: true, where: "visible", conditions: [], skills: [],
+        items: ["Bite", "Red collar"], hp: 5, hp_max: 5, ac: 12}], facts: [], quests: [], notes: [],
+        whispers: [], world: {}}""")
+    assert seen["status"].startswith(
+        "No model could tell the story for Caryn. The dice are kept. · 1 of 1 players here")
+    assert "Attacks: Bite" in seen["card"] and "Carries: Red collar" in seen["card"]
+    assert "starter" not in seen["first"]
+
+
+def test_the_sheet_lists_a_bite_as_an_attack_and_a_long_notice_leaves_the_place_whole(tmp_path):
+    seen = browse(tmp_path, """
+      server.state.location = "Lighthouse";
+      server.state.mine[0].items = ["Bite", "Bitter herbs"];
+      server.send("changed", {});
+      await later(100);
+      results.blocks = [...document.querySelectorAll("#sheet .block")].map((block) => block.textContent);
+      const top = (id) => $(id).getBoundingClientRect().top;
+      const lines = () => Math.round($("place").offsetHeight / parseFloat(getComputedStyle($("place")).lineHeight));
+      $("link").textContent = "Reconnecting…";
+      results.beside = Math.abs(top("link") - top("place")) < 20;
+      $("link").textContent = "Another campaign is being played right now. This page keeps looking for yours.";
+      Object.assign(results, {below: top("link") >= $("place").getBoundingClientRect().bottom, lines: lines()});
+    """)
+    assert seen == {"blocks": ["AttacksBite", "CarriesBitter herbs"], "beside": True, "below": True, "lines": 1}
+
+
 def test_a_refusal_that_comes_before_the_answer_keeps_its_reason(tmp_path):
     seen = browse(tmp_path, """
       server.answer = async () => {
@@ -599,7 +858,7 @@ def test_a_refusal_that_comes_before_the_answer_keeps_its_reason(tmp_path):
       $("send").click();
       await later(500);
       Object.assign(results, {problem: $("problem").textContent, text: $("text").value,
-        kept: localStorage.getItem("table.1.sent"), draft: localStorage.getItem("table.1.draft")});
+        kept: localStorage.getItem("table.1.1.sent"), draft: localStorage.getItem("table.1.1.draft")});
     """)
     assert seen == {"problem": "Tess is down.", "text": "I run", "kept": None, "draft": '"I run"'}
 
@@ -631,7 +890,7 @@ def test_a_sign_in_that_ran_out_is_named_and_loses_nothing(tmp_path):
       await later(300);
       Object.assign(results, {problem: $("problem").textContent, text: $("text").value,
         link: $("link").textContent, manual: asked.length > 1 && asked.every((how) => how === "manual")});
-      const first = JSON.parse(localStorage.getItem("table.1.sent")).request;
+      const first = JSON.parse(localStorage.getItem("table.1.1.sent")).request;
       window.fetch = real;
       await later(4000);
       $("send").click();
@@ -642,6 +901,71 @@ def test_a_sign_in_that_ran_out_is_named_and_loses_nothing(tmp_path):
     said = "Your sign-in has run out. Reload this page to sign in again. Your text is kept."
     assert seen == {"problem": said, "text": "I run", "link": said, "manual": True,
                     "later": "", "after": "", "same": True}
+
+
+def test_another_campaign_is_named_and_the_page_keeps_looking(tmp_path):
+    seen = browse(tmp_path, """
+      write("I run");
+      server.status = 409;
+      streams[streams.length - 1].dispatchEvent(new Event("error"));
+      await later(6000);
+      Object.assign(results, {away: $("link").textContent, reason: $("reason").textContent,
+        send: $("send").disabled});
+      server.status = 200;
+      await later(9000);
+      Object.assign(results, {link: $("link").textContent, text: $("text").value,
+        back: !$("send").disabled, seats: $("problem").textContent});
+    """, seconds=20)
+    assert seen == {
+        "away": "Another campaign is being played right now. This page keeps looking for yours.",
+        "reason": "Nothing can be sent to this campaign now. Your text is kept.", "send": True,
+        "link": "", "text": "I run", "back": True, "seats": ""}
+
+
+def test_a_device_without_a_seat_here_waits_for_its_campaign(tmp_path):
+    seen = browse(tmp_path, """
+      results.away = $("link").textContent;
+      results.gone = document.querySelector("nav").hidden;
+      server.status = 200;
+      await later(4000);
+      results.place = $("place").textContent;
+    """, before="server.status = 409;")
+    assert seen["away"].startswith("Another campaign") and not seen["gone"] and seen["place"] == "Inn"
+
+
+def test_the_page_starts_again_for_another_campaign_and_mixes_no_drafts(tmp_path):
+    seen = browse(tmp_path, """
+      if (!sessionStorage.getItem("first")) {
+        write("I run");
+        sessionStorage.setItem("first", "yes");
+        server.state.campaign = 2;
+        server.send("changed", {});
+        await later(60000);
+      }
+      Object.assign(results, {text: $("text").value, kept: localStorage.getItem("table.1.1.draft")});
+      write("I swim");
+      results.here = localStorage.getItem("table.2.1.draft");
+    """, before="""
+      if (sessionStorage.getItem("first")) server.state.campaign = 2;
+    """)
+    assert seen == {"text": "", "kept": '"I run"', "here": '"I swim"'}
+
+
+def test_a_code_can_be_typed_on_the_join_page():
+    code = (WEB / "join.js").read_text(encoding="utf-8")
+    shown = subprocess.run([program("node"), "-e", """
+      const made = {};
+      const element = (id) => made[id] ||= {addEventListener(_kind, act) { this.click = act; }, focus() {}};
+      globalThis.document = {getElementById: element};
+      globalThis.location = {pathname: "/join/", replace(to) { made.went = to; }};
+      const asked = [];
+      globalThis.fetch = async (_address, options) => { asked.push(JSON.parse(options.body)); return {ok: true}; };
+      element("code").value = " ";
+      (0, eval)(process.argv[1]);
+      made.join.click().then(() => { made.code.value = " k7qm 2xwd "; return made.join.click(); })
+        .then(() => console.log(JSON.stringify([asked, made.went, made.typing.hidden, made.linked.hidden])));
+    """, code], capture_output=True, text=True, timeout=20, check=True).stdout
+    assert json.loads(shown) == [[{"token": "k7qm 2xwd"}], "/", False, True]
 
 
 @pytest.mark.parametrize("name, button, address", [
@@ -734,7 +1058,7 @@ def test_a_text_written_ahead_is_never_sent_as_another_character(tmp_path):
         server.send("changed", {});
         await later(100);
       };
-      const now = () => [$("who").value, $("send").disabled, JSON.parse(localStorage.getItem("table.1.who"))];
+      const now = () => [$("who").value, $("send").disabled, JSON.parse(localStorage.getItem("table.1.1.who"))];
       await turn(4);
       write("I stab with my dagger");
       await turn(5);
@@ -877,6 +1201,47 @@ def test_the_real_server_sends_the_same_fields_and_files(tmp_path):
     assert run(f"p.readDice({json.dumps(real['log'][1]['text'])})")["won"] is True
     sent = json.dumps({"text": "I stab Odile", "who": "Tess", "after": 0, "at": 0})
     assert run(f"p.fate({sent}, {json.dumps(real)}, null, 9000)") == "done"
+
+
+def test_a_companion_is_given_back_after_a_question_and_a_refusal_stays_in_place(tmp_path):
+    seen = browse(tmp_path, """
+      const real = window.fetch, posts = [];
+      let status = 409;
+      window.fetch = async (address, options) => {
+        if (address !== "/api/companion/back") return real(address, options);
+        posts.push(JSON.parse(options.body));
+        return reply(status === 200 ? {} : {error: "<b>Not now.</b>"}, status);
+      };
+      const mira = {id: 9, name: "<b>Mira</b>", hp: 5, hp_max: 5, abilities: {}, companion: true, notes: "A smith."};
+      server.state = {...server.state, mine: [...server.state.mine, mira]};
+      server.send("changed", {});
+      await later(300);
+      const give = [...document.querySelectorAll("#sheet button")].filter((b) => b.textContent.startsWith("Give "));
+      results.offers = give.map((b) => b.textContent);
+      give[0].click();
+      results.question = $("handing-title").textContent;
+      results.focus = document.activeElement.id;
+      $("keep").click();
+      results.kept = [$("handing").open, posts.length];
+      give[0].click();
+      $("hand").click();
+      await later(200);
+      results.refused = [$("handing").open, $("handing-problem").textContent];
+      status = 200;
+      $("hand").click();
+      await later(200);
+      Object.assign(results, {closed: !$("handing").open, posts, tags: document.querySelectorAll("#sheet b, dialog b").length});
+    """)
+    assert seen == {
+        "offers": ["Give <b>Mira</b> back"], "question": "Give <b>Mira</b> back?", "focus": "keep",
+        "kept": [False, 0], "refused": [True, "<b>Not now.</b>"], "closed": True,
+        "posts": [{"character": 9, "campaign": 1}] * 2, "tags": 0,
+    }
+
+
+def test_the_page_says_who_plays_whom():
+    assert run("[{player: 'Zoey', companion: true}, {player: '', companion: true}, {player: ''}].map(p.playedBy)") == [
+        "Played by Zoey", "Companion, played by the storyteller", ""]
 
 
 if __name__ == "__main__":

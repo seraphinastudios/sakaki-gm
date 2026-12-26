@@ -1,10 +1,11 @@
 import json
 import random
+from contextlib import suppress
 from types import SimpleNamespace
 
 import pytest
 from table_campaign import (  # noqa: F401 - no_fight is a fixture
-    Dice, Script, attack, campaign, change, check, data, no_fight, table, verdict,
+    Dice, Pair, Script, attack, campaign, change, check, data, no_fight, sees, table, verdict,
 )
 
 from sakaki_gm.character_db import create_character
@@ -229,8 +230,8 @@ def test_a_spell_without_a_slot_is_refused_and_a_cantrip_is_free(tmp_path, no_fi
     store.set_present(db, ids.snikket)
     with db:
         store.put_state(db, ids.tess, {"slots": {"1": 2}})
-    turn = game.take_turn(ids.tess, {ids.tess}, "I cast cure wounds.")
-    assert "too drained" in turn.outcome["refusal"]
+    with pytest.raises(rules.TurnRefused, match="too drained"):
+        game.take_turn(ids.tess, {ids.tess}, "I cast cure wounds.")
     turn = game.take_turn(ids.tess, {ids.tess}, "I cast sacred flame at Snikket.")
     assert turn.dice[1] == ("Snikket: DEX saving throw against Sacred Flame \u2014 "
                             "d20 10 +2 = 12 \u2014 failure, 4 radiant damage")
@@ -610,13 +611,15 @@ def test_a_refused_action_costs_no_turn(tmp_path):
     script = [verdict(checks=[attack()]), verdict(possible=False, reason="beyond ability")]
     game, db, ids, _seen = brawl(tmp_path, script, 2, 15, 5)
     game.take_turn(ids.tess, {ids.tess}, "I stab Snikket.")
-    game.take_turn(ids.bram, {ids.bram}, "I fly away.")
+    with pytest.raises(rules.TurnRefused, match="beyond what Bram can do"):
+        game.take_turn(ids.bram, {ids.bram}, "I fly away.")
     assert order(db) == ["Tess", "Bram*", "Snikket"]
 
 
 def test_an_enemy_can_start_it(tmp_path):
     reaction = {"character": "Snikket", "weapon": "unarmed", "target": "Tess"}
     game, db, ids, _seen = brawl(tmp_path, [verdict(reaction=reaction)], 2, 5, 9)
+    change(db, ids.snikket, notes="Attacks whoever comes near the altar.")
     turn = game.take_turn(ids.tess, {ids.tess}, "I walk past him.")
     assert turn.dice[1] == "Initiative: Snikket strikes first, then Bram 9, Tess 8"
     assert order(db) == ["Snikket", "Bram*", "Tess"]
@@ -762,7 +765,11 @@ def test_a_beaten_enemy_can_be_talked_into_giving_up(tmp_path, hp, ends):
 
 
 def test_the_party_can_give_up(tmp_path):
-    game, db, ids, _seen = brawl(tmp_path, [verdict(checks=[attack()]), verdict()], 2, 15, 5, 2)
+    game, db, ids, _seen = brawl(tmp_path, [], 2, 15, 5, 2)
+    # Only the judge sees it, and without one the fight goes on.
+    game.teller = Pair([verdict(checks=[attack()]), verdict()], views=[
+        sees("I stab Snikket.", strikes=True), sees("I surrender!", yields=True)])
+    game.asks_twice = True
     game.take_turn(ids.tess, {ids.tess}, "I stab Snikket.")
     turn = game.take_turn(ids.bram, {ids.bram}, "I surrender!")
     # Snikket only goes for Tess now, so nothing decides between the two.
@@ -774,8 +781,9 @@ def test_a_player_acts_only_for_the_one_whose_turn_it_is(tmp_path):
     script = [verdict(checks=[attack()]), verdict(checks=[attack()])]
     game, db, ids, _seen = brawl(tmp_path, script, 2, 15, 5)
     game.take_turn(ids.tess, {ids.tess, ids.bram}, "I stab Snikket.")
-    turn = game.take_turn(ids.bram, {ids.tess, ids.bram}, "Tess stabs again.")
-    assert "Bram's turn" in turn.outcome["refusal"] and order(db)[1] == "Bram*"
+    with pytest.raises(rules.TurnRefused, match="Bram's turn"):
+        game.take_turn(ids.bram, {ids.tess, ids.bram}, "Tess stabs again.")
+    assert order(db)[1] == "Bram*"
 
 
 def test_an_ally_fights_without_a_player(tmp_path):
@@ -850,9 +858,9 @@ def test_healing_by_light_is_healing(tmp_path):
 
 
 @pytest.mark.parametrize("action, involves, rest", [
-    ("We make camp and sleep until morning.", ["travel"], "long"),
-    ("We rest for an hour.", [], "short"),
-    ("Let us take a breather.", ["other"], "short"),
+    ("We make camp and sleep until morning.", ["travel", "long rest"], "long"),
+    ("Let us take a breather.", ["short rest"], "short"),
+    ("We never stop.", ["long rest"], ""),
     ("I ask Odile whether we can go to sleep here.", ["talk"], ""),
     ("I search the camp.", ["search"], ""),
 ])
@@ -970,35 +978,6 @@ def test_nobody_drinks_against_their_word(tmp_path):
         assert read(db, raw, action)["potion"]
 
 
-@pytest.mark.parametrize("action, rest", [
-    ("I wait until the guards go to sleep, then creep past.", ""),
-    ("I watch the guards make camp.", ""),
-    ("I sing the baby a song so it can go to sleep.", ""),
-    ("We do not take a break, we push on.", ""),
-    ("We won't make camp here.", ""),
-    ("Make camp!", "long"),
-    ("Finally we all go to sleep.", "long"),
-    ("We bar the door and go to sleep.", "long"),
-    ("After the battle, let's take a short rest.", "short"),
-    ("I wait until dark, then make camp.", "long"),
-    ("I watch the innkeeper lock up and go to bed.", ""),
-    ("The party takes a long rest.", "long"),
-    ("We bandage our wounds and take a short rest.", "short"),
-    ("We cannot go any further so we make camp.", "long"),
-    ("I'm tired, time to go to bed.", "long"),
-])
-def test_only_the_partys_own_rest_counts(tmp_path, action, rest):
-    db, _path, _ids = campaign(tmp_path)
-    assert read(db, verdict(involves=["other"]), action)["rest"] == rest
-
-
-def test_waiting_for_sleeping_guards_is_no_rest_beside_them(tmp_path):
-    db, _path, ids = campaign(tmp_path)
-    store.set_present(db, ids.snikket)
-    assert read(db, verdict(), "I wait until the guards go to sleep, then creep past.")["possible"]
-    assert read(db, verdict(involves=["short rest"]), "We do not take a break.")["possible"]
-
-
 def test_a_plain_blow_is_no_spell(tmp_path):
     db, _path, ids = campaign(tmp_path)
     caster(db, ids.tess, "Guiding Bolt", level=1)
@@ -1043,27 +1022,6 @@ def test_a_named_spell_is_not_swapped_for_healing(tmp_path, name, action):
     db, _path, ids = campaign(tmp_path)
     caster(db, ids.tess, "Cure Wounds, Lesser Restoration, Revivify", level=5)
     assert read(db, spell(name), action)["spell"]["name"] == name
-
-
-@pytest.mark.parametrize("action, yields", [
-    ("We never surrender!", False), ("I never give up.", False), ("I won't surrender!", False),
-    ("If I surrender, will you let Bram go?", False), ("I give up trying to pick the lock.", False),
-    ("I drop my weapon and draw my dagger.", False),
-    ("I surrender and raise my hands.", True), ("I surrender, please don't hit me!", True),
-    ("We lay down our arms.", True), ("I quickly give up.", True),
-    ("Before he can strike again, I surrender.", True), ("I surrender my sword to Snikket.", True),
-    ("When Snikket raises his blade I surrender.", True), ("Before I surrender, I spit at him.", False),
-    ("I give in to my anger and stab Snikket.", False), ("I yield no ground.", False),
-    ("I surrender to the goblins.", True),
-    ("We give in to the goblins.", True), ("I give myself up to the guards.", True),
-    ("If Bram falls, I surrender.", False), ("If you let Bram go, I surrender.", False),
-])
-def test_who_gives_up(tmp_path, action, yields):
-    db, _path, ids = campaign(tmp_path)
-    store.set_present(db, ids.snikket)
-    with db:
-        store.put_fight(db, {"round": 1, "order": [ids.tess, ids.snikket], "now": ids.tess})
-    assert read(db, verdict(), action)["yields"] is yields
 
 
 def test_giving_up_ends_with_the_fight(tmp_path):
@@ -1307,7 +1265,8 @@ def test_small_words_of_a_spells_name_are_no_magic(tmp_path):
 
 
 def test_skip_passes_over_whom_the_page_shows(tmp_path):
-    game, db, ids, _seen = brawl(tmp_path, [], 1, 2)
+    # Bram is an ally, so the game strikes for him instead of passing over him.
+    game, db, ids, _seen = brawl(tmp_path, [], 2, 1, 2)
     with db:
         db.execute("UPDATE characters SET campaign_role='ally' WHERE id=?", (ids.bram,))
         store.put_fight(db, {"round": 1, "order": [ids.bram, ids.snikket, ids.tess], "now": ids.bram,
@@ -1378,6 +1337,8 @@ def test_an_attack_on_the_fallen_outside_a_fight(tmp_path):
     with pytest.raises(engine.TurnRefused, match="^Snikket is already down. In view: Odile.$"):
         game.take_turn(ids.tess, {ids.tess}, "I stab Snikket.")
     # Somebody who means the body gets a story.
+    with db:
+        store.put_state(db, ids.snikket, {"dead": True})
     assert game.take_turn(ids.tess, {ids.tess}, "I stab Snikket's corpse.").outcome["rolls"] == []
 
 
@@ -1412,11 +1373,12 @@ def test_the_only_enemy_in_view_is_meant(tmp_path, action):
     assert turn.outcome["rolls"][0]["target"] == "Snikket"
 
 
+AT_A_THING = ("rope", "lamp", "door", "window", "cloth")
 BESIDE_THE_POINT = [
     "I stab the rope.", "I attack the goblin.", "I throw my dagger at the lamp.", "I smash the door.",
     "I attack the door again.", "I punch her.", "I break the window with my dagger.",
     "I burst through the door.", "I shout and attack.", "I kick the sword away from Snikket.",
-    "I cut a strip of cloth and tie up Snikket.", "I cut the purse from Snikket.",
+    "I cut a strip of cloth and tie up my hair.", "I cut the purse from Snikket.",
     "I smash the door behind Snikket.", "I attack Molly.", "I attack my ally.", "I hit the dagger.",
     "I attack with Molly.",
 ]
@@ -1429,10 +1391,16 @@ def test_only_a_plain_attack_is_decided_without_the_referee(tmp_path, action, fa
     _game, db, ids, _seen = three(tmp_path, [], goblins=goblins)
     if fallen:
         change(db, ids.snikket, hp_current=0)
-    with pytest.raises(prompts.InvalidAnswer, match="visible target"):
-        read(db, nobody(), action)
-    with pytest.raises(prompts.InvalidAnswer, match="needs one of kind"):
-        read(db, verdict(involves=["attack"]), action)
+    for raw, words in ((nobody(), "visible target"), (verdict(involves=["attack"]), "needs one of kind")):
+        if any(word in action for word in AT_A_THING):
+            checks = read(db, raw, action)["checks"]  # strength, and nobody beside it is hit
+            assert all(c["skill"] == "Athletics" and c["target"] == "none" for c in checks)
+        elif goblins == fallen == 1:  # nobody stands
+            with suppress(prompts.InvalidAnswer):
+                assert not read(db, raw, action)["checks"]
+        else:
+            with pytest.raises(prompts.InvalidAnswer, match=words):
+                read(db, raw, action)
     result = read(db, verdict(involves=["other"]), action)
     assert result["possible"] and result["checks"] == result["dropped"] == []
 

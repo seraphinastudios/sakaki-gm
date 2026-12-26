@@ -44,7 +44,7 @@ def test_a_turn_rolls_first_then_tells_then_saves(tmp_path):
     ]
     assert store.load_scene(db).by_name("Odile").visible is False
     events = db.execute("SELECT value FROM world WHERE key='events'").fetchone()["value"]
-    assert json.loads(events) == ["Tess killed Snikket."]
+    assert json.loads(events) == ["Tess struck Snikket down: Snikket is unconscious but alive."]
     assert game.pending() is None
 
 
@@ -119,11 +119,12 @@ def test_a_refused_action_explains_itself_without_the_referees_words(tmp_path):
         possible=False, reason="missing item", missing="wand of fireballs", ruling=ruling,
     )])
     game, db, ids, seen = table(tmp_path, script)
-    game.take_turn(ids.tess, {ids.tess}, "I use my wand of fireballs.")
-    assert "Tess does not have what that needs." in script.told[0]
-    assert "trapdoor" not in script.told[0]
-    assert "trapdoor" not in json.dumps([e for e in seen if e[0] != "gm"])
-    assert ruling not in json.dumps(log(db))
+    before = log(db)
+    with pytest.raises(engine.TurnRefused, match="^Tess does not have what that needs.$"):
+        game.take_turn(ids.tess, {ids.tess}, "I use my wand of fireballs.")
+    # No turn: nobody tells it, nobody notes it, and nothing of it is kept.
+    assert script.told == script.noted == seen == [] and log(db) == before
+    assert db.execute("SELECT COUNT(*) FROM table_turns").fetchone()[0] == 0
 
 
 def test_a_broken_story_keeps_its_dice_and_changes_nothing(tmp_path):
@@ -221,7 +222,9 @@ def test_recap_uses_public_lines_and_moves_on(tmp_path):
     game.take_turn(ids.tess, {ids.tess}, "I wait.")
     assert game.renew_recap() is False
     assert game.renew_recap(force=True) is True
-    assert "I wait." in recapper.told[0] and "bell" not in recapper.told[0]
+    # What a player wrote is no part of it: it may be a boast.
+    assert "The scene goes on." in recapper.told[0]
+    assert "I wait." not in recapper.told[0] and "bell" not in recapper.told[0]
     assert store.load_scene(db).recap == "Tess waited."
     assert game.renew_recap(force=True) is False
     game.undo()
@@ -257,7 +260,7 @@ def test_long_campaigns_still_fit(tmp_path, word, most):
         db.execute("INSERT INTO table_scene (character_id) VALUES (?)", (late,))
     scene = store.load_scene(db)
     actor = scene.by_name("Tess")
-    outcome = {"possible": True, "refusal": "", "rolls": [], "damage": {}, "facts": [],
+    outcome = {"rolls": [], "damage": {}, "facts": [],
                "appears": [], "move_to": "", "ids": {}}
     referee = prompts.referee_messages(scene, actor, {"Tess"}, "I wait for Latecomer.")
     assert '"party": [{"name": "Tess"' in referee[1]["content"]
@@ -353,7 +356,7 @@ def test_healing_while_the_turn_waits_changes_who_falls(tmp_path):
         game.take_turn(ids.tess, {ids.tess}, "I stab Snikket.")
     change(db, ids.snikket, hp_current=20)
     game.resume()
-    assert "Snikket falls" in script.told[0] and "still up" in script.told[1]
+    assert "Snikket falls" in script.told[0] and "still conscious" in script.told[1]
 
 
 def test_a_told_story_is_not_told_differently_after_a_failed_save(tmp_path, monkeypatch):

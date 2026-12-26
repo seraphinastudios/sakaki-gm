@@ -13,6 +13,8 @@ def play(tmp_path, raw, *dice, controls=("Tess",), visible=True):
     scene = store.load_scene(db)
     actor = scene.by_name("Tess")
     ruling = prompts.read_verdict(raw, scene, actor, set(controls))
+    if not ruling["possible"]:
+        raise rules.refusal(ruling, actor.name)
     roller = Dice(*dice)
     outcome = rules.resolve(scene, actor, ruling, roller)
     assert roller.numbers == []
@@ -77,10 +79,8 @@ def test_class_decides_weapon_proficiency(tmp_path):
 
 
 def test_nobody_acts_for_someone_else(tmp_path):
-    outcome, _ = play(tmp_path, verdict(checks=[attack("Bram", "Longsword")]))
-    assert outcome["possible"] is False
-    assert outcome["rolls"] == []
-    assert "someone else" in outcome["refusal"]
+    with pytest.raises(rules.TurnRefused, match="someone else"):
+        play(tmp_path, verdict(checks=[attack("Bram", "Longsword")]))
 
 
 def test_one_player_may_play_two_characters(tmp_path):
@@ -94,13 +94,11 @@ def test_one_player_may_play_two_characters(tmp_path):
     (verdict(checks=[attack(target="Tess")]), "visible target"),
     (verdict(checks=[attack(weapon="Longsword")]), "carries: Dagger"),
     (verdict(checks=[check(skill="none")]), "name of a skill"),
-    (verdict(checks=[check(difficulty="none")]), "difficulty"),
     (verdict(checks=[check(character="Snikket")]), "for the party"),
     (verdict(checks=[check(), check()]), "own id"),
     (verdict(checks=[check(id=f"c{n}") for n in range(4)]), "at most 3"),
     (verdict(possible=False), "reason"),
     (verdict(possible=False, reason="missing item"), "what they do not have"),
-    (verdict(involves=["attack"]), "kind .attack"),
     (verdict(checks=[attack()], involves=["sneak"]), "no check may be one"),
     (verdict(involves=["travel"]), "place they go to"),
     ({"possible": "yes"}, "possible"),
@@ -114,9 +112,23 @@ def test_broken_verdicts_say_what_is_wrong(tmp_path, raw, words):
         prompts.read_verdict(raw, scene, scene.by_name("Tess"), {"Tess"})
 
 
+def test_small_slips_of_the_referee_cost_no_second_question(tmp_path):
+    db, _path, ids = campaign(tmp_path)
+    store.set_present(db, ids.snikket)
+    scene = store.load_scene(db)
+
+    def read(raw, action):
+        return prompts.read_verdict(raw, scene, scene.by_name("Tess"), {"Tess"}, action)
+
+    assert read(verdict(checks=[check(difficulty="none")]), "I hide.")["checks"][0]["difficulty"] == "medium"
+    assert read(verdict(involves=["attack"]), "I look closely at the knot in the rope.")["checks"] == []
+    with pytest.raises(prompts.InvalidAnswer, match="kind .attack"):
+        read(verdict(involves=["attack"]), "I stab Snikket.")
+
+
 def test_an_attack_on_someone_out_of_view_is_refused(tmp_path):
-    outcome, _ = play(tmp_path, verdict(checks=[attack()]), visible=False)
-    assert outcome["refusal"] == "Tess finds nobody like that within reach."
+    with pytest.raises(rules.TurnRefused, match="Nobody was hit"):
+        play(tmp_path, verdict(checks=[attack()]), visible=False)
 
 
 def test_someone_who_steps_into_view_can_be_attacked(tmp_path):
@@ -199,7 +211,8 @@ def test_what_counts_as_missing(tmp_path, missing, carried):
         with pytest.raises(prompts.InvalidAnswer, match="does carry"):
             play(tmp_path, raw)
     else:
-        assert play(tmp_path, raw)[0]["refusal"]
+        with pytest.raises(rules.TurnRefused, match="does not have"):
+            play(tmp_path, raw)
 
 
 @pytest.mark.parametrize("damage, dealt", [("1 piercing", 4), ("special", 0)])

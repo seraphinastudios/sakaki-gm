@@ -13,9 +13,10 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from types import SimpleNamespace
 
 import pytest
-from table_campaign import SECRET, TRAPDOOR, Script, campaign
+from table_campaign import SECRET, TRAPDOOR, Dice, Script, campaign, verdict
 
-from sakaki_gm.table import pictures, store
+from sakaki_gm.table import gm_actions, pictures, state, store
+from sakaki_gm.table.engine import TurnEngine
 from sakaki_gm.table.host import Table
 from sakaki_gm.table.pictures import NotAPicture, Refused, read_picture
 from sakaki_gm.table.server import make_server
@@ -60,7 +61,11 @@ class FakeTable:
     def __init__(self, db, path, folder):
         self.db, self.path, self.data_dir = db, path, folder
         self.status = "ready"
+        self.checking = False
         self.events, self.watchers = [], []
+
+    def is_checking(self):
+        return self.checking
 
     def read(self, work):
         copy = sqlite3.connect(":memory:")
@@ -130,7 +135,7 @@ def play(tmp_path, gateway):
     here = pictures.Studio(table, clock=lambda: now[0], thread=False)
     pictures._studios[table] = here
     routes = {}
-    app = SimpleNamespace(table=table)
+    app = SimpleNamespace(table=table, for_each_table=lambda work: work(table))
     app.route = lambda method, path, handler, **_o: routes.__setitem__((method, path), handler)
     pictures.register(app)
 
@@ -646,6 +651,514 @@ def test_the_switch_and_a_party_that_moved_on_stop_it(play):
     assert len(play.gateway.asked) == 2
 
 
+# --- each turn -----------------------------------------------------------------
+
+
+@pytest.fixture
+def turns(play):
+    """Plays real turns. Only their pictures are drawn, unless a test says otherwise."""
+    quiet(play)
+    script = Script([])
+    engine = TurnEngine(play.db, play.table.path, script, rng=Dice())
+
+    def happened(*_result):
+        for watcher in play.table.watchers:
+            watcher("changed", {}, "all")
+
+    def take(story, action="I look around", **changes):
+        script.verdicts, script.stories = [verdict(**changes)], [story]
+        engine.take_turn(play.ids.tess, {play.ids.tess}, action)
+        play.gateway.picture = png(colour=len(play.gateway.asked) + 1)
+        happened()
+
+    def retell(story):
+        script.stories = [story]
+        row = play.db.execute("SELECT * FROM table_turns ORDER BY id DESC").fetchone()
+        engine.undo()
+        engine._store_pending(row["actor_id"], row["action"], json.loads(row["verdict"]),
+                              json.loads(row["outcome"]))
+        engine.resume()
+        happened()
+
+    def log(gm=False):
+        if gm:
+            lines = play.table.read(lambda db: gm_actions._public_state(db, store.load_scene(db)))["log"]
+            play.table.read(lambda db: pictures.put_in_log(play.table, db, lines, gm=True))
+        else:
+            lines = play.table.read(lambda db: state.shared_log(play.table, db, SEAT.id))
+        return {line["text"]: line["picture"] for line in lines if "picture" in line}
+
+    return SimpleNamespace(take=take, retell=retell, log=log, engine=engine,
+                           undo=lambda: happened(engine.undo()))
+
+
+def test_each_turn_gets_a_picture_under_its_own_story(play, turns):
+    turns.take("Rain drums on the roof.")
+    play.step()
+    turns.take("The lamp goes out.")
+    play.step()
+    assert [(a["model"], a["size"]) for a in play.gateway.asked] == [
+        ("flux2-klein-4b-background", "1024x576")] * 2
+    log = turns.log()
+    assert list(log) == ["Rain drums on the roof.", "The lamp goes out."]
+    first, second = log.values()
+    assert first["address"] != second["address"]
+    assert (first["width"], first["height"], first["alt"]) == (64, 48, "The scene at The inn")
+    assert see(play, first["address"], SEAT).status == 200
+    assert play.table.events[-1] == ("picture", "all")
+    play.step(5000)
+    assert len(play.gateway.asked) == 2
+
+
+def test_only_the_newest_turn_is_drawn(play, turns):
+    turns.take("One.")
+    turns.take("Two.")
+    turns.take("Three.")
+    play.step()
+    play.step(5000)
+    assert list(turns.log()) == ["Three."]
+    assert len(play.gateway.asked) == 1
+
+
+def test_turns_that_pass_while_one_is_drawn(play, turns, monkeypatch):
+    draw = pictures.Gateway.draw
+
+    def slowly(self, *args, **options):
+        monkeypatch.setattr(pictures.Gateway, "draw", draw)
+        turns.take("Two.")
+        turns.take("Three.")
+        return draw(self, *args, **options)
+
+    turns.take("One.")
+    monkeypatch.setattr(pictures.Gateway, "draw", slowly)
+    play.step()
+    assert list(turns.log()) == ["One."]
+    play.gateway.picture = png(colour=9)
+    play.step()
+    assert list(turns.log()) == ["One.", "Three."]
+
+
+@pytest.mark.parametrize("again", [True, False])
+def test_a_picture_never_moves_to_another_telling(play, turns, monkeypatch, again):
+    draw = pictures.Gateway.draw
+
+    def slowly(self, *args, **options):
+        monkeypatch.setattr(pictures.Gateway, "draw", draw)
+        if again:
+            turns.retell("The new telling.")
+        else:
+            turns.undo()
+            turns.take("The new telling.")
+        return draw(self, *args, **options)
+
+    turns.take("The old telling.")
+    numbers = "SELECT turn_id, log_id FROM table_tellings"
+    before = tuple(play.db.execute(numbers).fetchone())
+    monkeypatch.setattr(pictures.Gateway, "draw", slowly)
+    play.step()
+    assert tuple(play.db.execute(numbers).fetchone()) == before  # the same numbers again
+    assert turns.log() == turns.log(gm=True) == {}
+    play.gateway.picture = png(colour=9)
+    play.step()
+    assert list(turns.log()) == ["The new telling."]
+    assert "The new telling." in play.gateway.asked[1]["prompt"]
+    assert len(play.here.shelf.all()) == 1
+    assert len(list(play.here.shelf.folder.glob("*.png"))) == 1
+
+
+def test_an_undone_turn_takes_only_its_own_picture_away(play, turns):
+    turns.take("One.")
+    play.step()
+    turns.take("Two.")
+    play.step()
+    turns.undo()
+    assert list(turns.log()) == ["One."]
+    play.step()
+    assert len(play.here.shelf.all()) == 1 and len(play.gateway.asked) == 2
+
+
+def test_an_edited_story_keeps_its_picture(play, turns):
+    turns.take("One.")
+    play.step()
+    gm_actions.edit_story(play.db, {"turn": 1, "text": "Better."})
+    assert list(turns.log()) == ["Better."]
+    play.step(5000)
+    assert len(play.gateway.asked) == 1
+
+
+def test_the_gm_goes_first_then_the_turn_then_the_place(play, turns):
+    play.post("/settings", auto=True)
+    turns.take("Rain drums on the roof.")
+    play.post(object=f"character:{play.ids.odile}")
+    for _ in range(5):
+        play.step()
+    assert [(a["model"], a["size"]) for a in play.gateway.asked] == [
+        ("flux2-klein-4b", "832x1088"), ("flux2-klein-4b-background", "1024x576"),
+        ("flux2-klein-4b-background", "1344x768")]
+
+
+def test_a_turn_is_tried_a_few_times_and_the_players_hear_nothing(play, turns):
+    turns.take("Rain drums on the roof.")
+    play.gateway.status = 503
+    play.step()
+    assert "tries again by itself" in play.get()["turn_trouble"]
+    play.step(8)
+    assert len(play.gateway.asked) == 1
+    for wait in (*pictures.TURN_WAITS, 50_000, 50_000):
+        play.step(wait + 1)
+    # Never the model that keeps the storyteller away.
+    assert [a["model"] for a in play.gateway.asked] == ["flux2-klein-4b-background"] * 4
+    assert "Ask for it yourself" in play.get()["turn_trouble"]
+    assert {to for _kind, to in play.table.events} == {"gm"}
+    play.gateway.status = 200
+    turns.take("The lamp goes out.")
+    play.step()
+    assert list(turns.log()) == ["The lamp goes out."] and play.get()["turn_trouble"] == ""
+
+
+def test_a_place_does_not_wait_for_a_turn_that_is_tried_again_later(play, turns):
+    play.post("/settings", auto=True)
+    turns.take("Rain drums on the roof.")
+    play.gateway.status = 503
+    play.step()
+    play.gateway.status = 200
+    play.step(8)
+    assert pictures.for_state(play.table)["scene"] and turns.log() == {}
+    play.step(pictures.TURN_WAITS[0])
+    assert turns.log()
+
+
+def test_the_picture_of_a_turn_is_described_without_secrets(play, turns):
+    store.add_fact(play.db, TRAPDOOR)
+    store.set_public_text(play.db, "character", play.ids.tess, "The lost queen of Vell.")
+    store.set_present(play.db, play.ids.snikket, visible=False)
+    store.set_public_text(play.db, "character", play.ids.snikket, "Small and green.")
+    with play.db:
+        play.db.execute("UPDATE characters SET data=json_set(data, '$.appearance', 'Red \\1 hair.') "
+                        "WHERE id=?", (play.ids.tess,))
+    store.whisper(play.db, 1, "The king is dead.")
+    turns.take("You lift the lamp while Odile polishes a cup. Blood drips from the table. "
+               "\u201cWho sent you?\u201d she asks. Bram's sword hangs by the door. "
+               "Snikket is nowhere. What do you do?", action="I whisper about gold")
+    play.step()
+    prompt = play.gateway.asked[0]["prompt"]
+    for kept in ("The place: inside an inn.", "Two adventurers are in view, each only once: a rogue with a dagger, red \\1 hair, "
+                 "the lost queen of Vell; a fighter in a red cloak with a longsword.",
+                 "Also in view: an innkeeper.", "The rogue lift the lamp while the innkeeper polishes a cup.",
+                 "The fighter's sword", pictures.DEFAULT_STYLE, pictures.PEOPLE_RULE,
+                 pictures.CALM_RULE.strip(), pictures.NO_WRITING_RULE.strip()):
+        assert kept in prompt
+    for left_out in (SECRET, TRAPDOOR, "Small and green", "king", "Odile", "Tess", "Bram",
+                     "Blood", "Who sent", "she asks", "What do", "gold", "marsh"):
+        assert left_out not in prompt
+
+
+@pytest.mark.parametrize("text, kept", [
+    ('"Come," she says, "and see." The door opens. "Take the crown!" A wolf waits.',
+     "The door opens. A wolf waits."),
+    ("\u201cCome,\u201d she says, \u201cand see.\u201d The door opens.", "The door opens."),
+    ("\u201cI know the way.\n\n\u201cFollow me,\u201d she says.\n\nRain falls.", "Rain falls."),
+    ('"I know the way.\n\nRain falls. "Go!" A wolf waits.', "Rain falls. A wolf waits."),
+    ("She has a deep wound in her side and lies dead. The body is cut open. He slits its throat. "
+     "Rain falls.", "Rain falls."),
+    ("A blood-red cloak hangs here. A bloodied cloak hangs there.", "A blood-red cloak hangs here."),
+])
+def test_only_what_can_be_seen_is_kept_of_a_story(text, kept):
+    assert pictures._calm(text, 900) == kept
+
+
+def test_one_word_on_a_sheet_does_not_cost_the_rest(play, turns):
+    with play.db:
+        play.db.execute(
+            "UPDATE characters SET data=json_set(data, '$.race', 'Elf', '$.appearance', "
+            "'covered in blood') WHERE id=?", (play.ids.tess,))
+    turns.take("You wait.")
+    play.step()
+    prompt = play.gateway.asked[0]["prompt"]
+    assert "an elf rogue in a green cloak with a dagger;" in prompt and "covered" not in prompt
+
+
+@pytest.mark.parametrize("story, told", [
+    ("You\u2019re late. Your hands shake as you pull yourself up.",
+     "The rogue is late. The rogue's hands shake as the rogue pull themself up."),
+    ("\u201cYou!\u201d Rain falls on you and your lamp.", "Rain falls on the rogue and their lamp."),
+    ("Youth fades. You've won.", "Youth fades. The rogue has won."),
+    ("Tess lifts Tess's lamp. The Tess falls.", "The rogue lifts the rogue's lamp. The rogue falls."),
+])
+def test_a_story_is_told_about_the_hero_and_without_names(play, turns, story, told):
+    turns.take(story)
+    assert told in _description(play)
+
+
+def _description(play):
+    return play.table.read(lambda db: pictures.describe(db, pictures._newest_turn(db), style=""))
+
+
+def _heroes(play, *sheets):
+    """The party is only these."""
+    with play.db:
+        play.db.execute("UPDATE characters SET campaign_role='' WHERE id IN (?, ?)",
+                        (play.ids.bram, play.ids.tess))
+        for number, sheet in enumerate(sheets):
+            play.db.execute(
+                "INSERT INTO characters (name, data, campaign_role) VALUES (?, ?, 'player')",
+                (f"Hero{'abcdef'[number]}", json.dumps(sheet)))
+
+
+def test_what_somebody_is_comes_only_from_what_players_know(play, turns):
+    """Snikket's sheet and notes say more than anybody may see."""
+    with play.db:
+        play.db.execute("UPDATE characters SET data=json_set(data, '$.race', 'Vampire', '$.notes', "
+                        "'A goblin and a werewolf.') WHERE id=?", (play.ids.snikket,))
+    store.set_absent(play.db, play.ids.odile)
+    store.set_present(play.db, play.ids.snikket)
+
+    def seen(story, action="I wait", public=""):
+        store.set_public_text(play.db, "character", play.ids.snikket, public)
+        turns.take(story, action=action)
+        return next(line for line in _description(play).splitlines() if line.startswith("Also in view"))
+
+    assert seen("Snikket waits.") == "Also in view: a stranger."
+    assert seen("Snikket looks at a wolf.") == "Also in view: a stranger."
+    assert seen("Snikket waits.", public="Keeper of the goblin king.").startswith("Also in view: a stranger, keeper")
+    assert seen("Snikket waits.", public="An old miller with one eye.") == (
+        "Also in view: an old miller with one eye.")
+    assert seen("Snikket waits.", public="Keeps the mill.") == "Also in view: a stranger who keeps the mill."
+    assert seen("Snikket spits.", action="I creep past the goblin") == "Also in view: a goblin."
+    # It was said once, so it is known.
+    assert seen("Snikket sleeps.") == "Also in view: a goblin."
+    assert "vampire" not in _description(play).casefold()
+
+
+def test_the_goblin_is_nobody_when_two_are_named(play, turns):
+    store.set_present(play.db, play.ids.snikket)
+    store.set_public_text(play.db, "character", play.ids.odile, "")
+    turns.take("Odile points at the goblin. Snikket waits.")
+    assert "Also in view: a stranger; a stranger." in _description(play)
+
+
+def test_heroes_are_counted_and_told_apart(play, turns):
+    _heroes(play, {"class": "Rogue"}, {"class": "Rogue", "race": "Elf"}, {"class": "Wizard 3"},
+            {"class": "Cleric", "race": "Dwarf"}, {"class": "Cleric", "race": "Dwarf"}, {})
+    turns.engine.played = None
+    first = play.db.execute("SELECT id FROM characters WHERE name='Heroa'").fetchone()[0]
+    play.ids.tess = first
+    turns.take("Heroa, Herob and Heroc run. Herod and Heroe pray. Herof hums.")
+    found = _description(play)
+    assert "Six adventurers are in view, each only once: a rogue in a green cloak; an elf rogue in a red cloak" in found
+    assert ("The rogue, the elf rogue and the wizard run. The dwarf cleric in the grey cloak and "
+            "the dwarf cleric in the yellow cloak pray. The adventurer hums.") in found
+
+
+def test_one_hero_alone_and_a_companion(play, turns):
+    with play.db:
+        play.db.execute("UPDATE characters SET campaign_role='companion' WHERE id=?", (play.ids.bram,))
+    turns.take("Bram laughs.")
+    assert "Two adventurers are in view, each only once: a rogue in a green cloak with a dagger; " \
+           "a companion in a red cloak." in _description(play)
+    with play.db:
+        play.db.execute("UPDATE characters SET campaign_role='' WHERE id=?", (play.ids.bram,))
+    turns.take("Rain falls.")
+    assert "One adventurer is in view: a rogue" in _description(play)
+
+
+def test_small_folk_are_not_drawn_as_children(play, turns):
+    _heroes(play, {"class": "Rogue", "race": "Halfling"}, {"class": "Fighter", "race": "Human"})
+    turns.engine.played = None
+    play.ids.tess = play.db.execute("SELECT id FROM characters WHERE name='Heroa'").fetchone()[0]
+    turns.take("They wait.")
+    found = _description(play)
+    assert "a grown-up halfling rogue in a green cloak, with an adult face and half as tall as the others" in found
+    assert "a human fighter in a red cloak" in found
+
+
+def test_whoever_is_down_lies_still(play, turns):
+    store.set_present(play.db, play.ids.snikket)
+    with play.db:
+        store.put_hit_points(play.db, play.ids.snikket, 0, 7)
+    store.set_condition(play.db, play.ids.bram, "unconscious")
+    turns.take("Snikket is dead. Snikket does not move.")
+    found = _description(play)
+    assert "a stranger, lying still on the ground with closed eyes." in found
+    assert "with a longsword, lying still" in found and "dead" not in found
+
+
+@pytest.mark.parametrize("name, plain", [
+    ("The Wick and Barrel inn", "inn"), ("Thornwatch Keep", "keep"), ("Lake Vell", "lake"),
+    ("Vell", "place"), ("a quiet tavern", "quiet tavern"), ("The old mill", "old mill"), ("", "place"),
+])
+def test_a_place_loses_its_name(name, plain):
+    assert pictures._plain_place(name) == plain
+
+
+def test_a_corrected_look_counts_for_every_picture(play, turns):
+    from sakaki_gm.table import making
+
+    form = making.repair({"name": "Nell", "class": "Rogue", "look": "A purple rabbit costume."}, 1)
+    with play.db:
+        nell = making.create(play.db, form, 1, "player")
+        assert "rabbit" in store.public_text(play.db, "character", nell)
+        store.set_public_text(play.db, "character", nell, "A plain soldier in grey.")
+    turns.take("Nell waits.")
+    play.post(object=f"character:{nell}")
+    play.step()
+    play.step()
+    assert len(play.gateway.asked) == 2
+    for asked in play.gateway.asked:
+        assert "plain soldier" in asked["prompt"] and "rabbit" not in asked["prompt"]
+
+
+def test_pictures_of_earlier_turns_stay_within_reach(play, turns):
+    for number in range(4):
+        turns.take(f"Story {number}.")
+        play.step()
+    listed = play.get(earlier="2")
+    assert [p["label"] for p in listed["pictures"]] == ["The last turn"]
+    assert (listed["earlier_turns"], len(listed["earlier"])) == (3, 2)
+    assert play.get()["earlier"] == play.get(earlier="x")["earlier"] == []
+    oldest = play.get(earlier="12")["earlier"][-1]
+    assert oldest["exists"] and oldest["shown"] and oldest["label"] == "A turn at The inn"
+    assert "Story 0." in oldest["prompt"]
+    play.post("/show", id=oldest["id"], shown=False)
+    assert "Story 0." not in turns.log()
+    play.post("/show", id=oldest["id"])
+    assert "Story 0." in turns.log()
+    play.post("/remove", id=oldest["id"])
+    assert play.get()["earlier_turns"] == 2 and "Story 0." not in turns.log(gm=True)
+
+
+def test_a_page_hears_about_pictures_of_the_older_lines_it_still_shows(play, turns):
+    play.table.now = lambda: {"status": "ready", "seq": 1}
+    play.table.is_waiting, play.table.online = (lambda _seat: False), set()
+    play.table.seats = SimpleNamespace(all=lambda: [SEAT])
+    play.table.number = 1
+
+    def older(oldest=None):
+        return state.player_state(play.table, SEAT, oldest)["older_pictures"]
+
+    turns.take("Long ago.")
+    play.step()
+    line = play.db.execute("SELECT log_id FROM table_tellings").fetchone()[0]
+    assert older(line) == {}  # it is still in the log itself
+    with play.db:
+        play.db.executemany("INSERT INTO log (speaker, message, visibility) VALUES ('GM', ?, 'table')",
+                            [(f"Line {n}.",) for n in range(60)])
+    assert older(line)[line]["address"].startswith("/pictures/")
+    assert older() == older(line + 1) == {}
+    (row,) = play.get()["pictures"]
+    play.post("/show", id=row["id"], shown=False)
+    assert older(line) == {}
+
+
+def test_a_picture_of_a_turn_is_never_added_as_a_secret(play, turns):
+    turns.take("One.")
+    play.here.gateway.key_file.unlink()
+    turn = next(key for key in play.here.things() if key.startswith("turn:"))
+    with pytest.raises(Refused, match="secrets"):
+        add(play, turn, png(), secrets=True)
+    add(play, turn, png())
+    assert not turns.log(gm=True)["One."]["shown"]
+
+
+def test_an_undone_picture_goes_without_a_key_too(play, turns):
+    turns.take("One.")
+    play.step()
+    address = turns.log()["One."]["address"]
+    play.gateway.key_file.unlink()
+    turns.undo()
+    play.step()
+    with pytest.raises(Refused):
+        see(play, address, SEAT)
+    assert play.here.shelf.all() == [] and list(play.here.shelf.folder.glob("*.png")) == []
+
+
+def test_a_companions_sheet_stays_with_the_gm(play, turns):
+    with play.db:
+        play.db.execute("UPDATE characters SET campaign_role='companion', "
+                        "data=json_set(data, '$.race', 'Vampire') WHERE id=?", (play.ids.bram,))
+        store.put_fight(play.db, {"played": [play.ids.bram]})
+    turns.take("Bram laughs.")
+    play.post(object=f"character:{play.ids.bram}")
+    play.step()
+    play.step()
+    assert len(play.gateway.asked) == 2 and "ampire" not in json.dumps(play.gateway.asked)
+
+
+def test_a_turn_waits_for_the_gm_when_nothing_is_shown_at_once(play, turns):
+    play.post("/settings", show_at_once=False)
+    turns.take("One.")
+    play.step()
+    assert turns.log() == {} and ("picture", "all") not in play.table.events
+    found = turns.log(gm=True)["One."]
+    assert not found["shown"]
+    with pytest.raises(Refused):
+        see(play, found["address"], SEAT)
+    turns.take("Two.")  # an earlier turn can still be shown, hidden and removed
+    play.post("/show", id=found["id"])
+    assert list(turns.log()) == ["One."] and turns.log(gm=True)["One."]["shown"]
+    play.post("/show", id=found["id"], shown=False)
+    assert turns.log() == {}
+    play.post("/remove", id=found["id"])
+    assert turns.log(gm=True) == {}
+
+
+def test_the_gm_asks_again_for_the_newest_turn(play, turns):
+    turns.take("One.")
+    play.step()
+    turns.take("Two.")
+    play.step()
+    listed = play.get()
+    (row,) = listed["pictures"]
+    assert (row["label"], row["shown"], listed["earlier_turns"]) == ("The last turn", True, 1)
+    with pytest.raises(Refused, match="secrets"):
+        play.post(object=row["object"], secrets=True)
+    play.gateway.picture = png(colour=9)
+    play.post(object=row["object"])
+    play.step()
+    assert play.gateway.asked[-1]["size"] == "1024x576"
+    newest = play.get()["pictures"][0]
+    assert not newest["shown"]
+    play.post("/show", id=newest["id"])
+    assert turns.log()["Two."]["address"].endswith(newest["address"].rsplit("/", 1)[1])
+    play.post("/remove", id=newest["id"])
+    play.post("/remove", id=row["id"])
+    play.step(5000)
+    assert len(play.gateway.asked) == 3 and list(turns.log()) == ["One."]
+
+    play.post(object=row["object"])
+    turns.take("Three.")
+    play.step()
+    assert "gone on" in play.get()["jobs"][0]["text"] and len(play.gateway.asked) == 3
+
+
+def test_the_switch_for_turns(play, turns):
+    assert play.get()["settings"]["turns"] is True
+    play.post("/settings", turns=False)
+    turns.take("One.")
+    play.step(5000)
+    assert play.gateway.asked == []
+
+
+def test_a_turn_that_nobody_told_is_not_drawn(play, turns):
+    turns.engine._finish(turns.engine._store_pending(
+        play.ids.tess, "", verdict(), {"ids": {"Tess": play.ids.tess}, "rolls": [], "facts": [],
+                                       "appears": [], "move_to": "", "changes": []}, "Tess waits."))
+    play.here.look_again()
+    play.step()
+    assert play.gateway.asked == []
+
+
+def test_pictures_of_turns_last_beyond_a_restart(play, turns):
+    turns.take("One.")
+    play.step()
+    before = turns.log()
+    again = pictures.Studio(play.table, clock=lambda: 1e6, thread=False)
+    pictures._studios[play.table] = again
+    again.step()
+    assert turns.log() == before and len(play.gateway.asked) == 1
+    again.shelf.close()
+
+
 # --- by hand, settings, and taste ----------------------------------------------
 
 
@@ -840,3 +1353,13 @@ def test_through_the_real_server(tmp_path, gateway):
         time.sleep(0.02)
     else:
         raise AssertionError("The drawing thread outlives its table")
+
+
+def test_a_turn_is_drawn_when_nothing_of_it_can_change_any_more(play, turns):
+    turns.take("Odile gives Tess a golden key.")
+    play.table.checking = True
+    play.step(200)
+    assert play.gateway.asked == []
+    play.table.checking = False
+    play.step(200)
+    assert len(play.gateway.asked) == 1

@@ -9,6 +9,7 @@ from __future__ import annotations
 import copy
 import random
 import re
+from collections import Counter
 
 from sakaki_gm.checks import (
     ability_modifier,
@@ -24,21 +25,24 @@ DIFFICULTIES = {"very easy": 5, "easy": 10, "medium": 15, "hard": 20, "very hard
 
 REFUSALS = {
     "missing item": "{name} does not have what that needs.",
-    "not possible here": "That cannot be done here and now.",
+    "not possible here": "That cannot be done here and now. {name} can look around first, or try it with what is here.",
     "beyond ability": "That is beyond what {name} can do.",
     "not their character": "{name} cannot decide that for someone else.",
+    "they will not": "Whoever {name} asked will not do that.",
+    "declared result": "Say what {name} tries to do. What comes of it is not for you to decide.",
 }
 
 # Set by code, never offered to the model.
 NOBODY_THERE = "nobody there"
 UNKNOWN_SPELL, NO_SLOT, NO_REST = "unknown spell", "no slot", "no rest"
+NOT_SEEN = "not seen"
 NOT_THEIR_TURN = "not their turn"
 _SENTENCES = {
     **REFUSALS,
-    NOBODY_THERE: "{name} finds nobody like that within reach.",
     UNKNOWN_SPELL: "{name} does not know that spell.",
     NO_SLOT: "{name} is too drained to cast that before a rest.",
     NOT_THEIR_TURN: "It is {name}'s turn, and only {name} can act now.",
+    NOT_SEEN: "Nobody has seen such a thing here. {name} can look or ask for it first.",
     NO_REST: "Nobody can rest with enemies so close.",
 }
 
@@ -47,6 +51,14 @@ UNARMED = "unarmed"
 
 class TurnRefused(ValueError):
     """The turn cannot start; the text can be shown to the player."""
+
+
+def refusal(verdict: dict, name: str) -> TurnRefused:
+    """Why an action cannot be. It is no turn: nobody tells it and no model reads it later."""
+    if verdict["reason"] == NOBODY_THERE:
+        return TurnRefused(verdict["dropped"][0]["refusal"])
+    return TurnRefused(_SENTENCES[verdict["reason"]].format(name=verdict.get("who", name)))
+
 
 # Which weapons a class handles, and its saving throws.
 _ALL = ("simple", "martial")
@@ -88,6 +100,18 @@ def _proficiency(person: Person) -> int:
         return 2
 
 
+def blows_at_once(person: Person) -> int:
+    """How often somebody may strike in one turn, however many blows the player writes."""
+    text = str(person.data.get("class") or person.data.get("char_class") or "").casefold()
+    level = spells.level_of(person.data)
+    if level >= 5 and re.search("barbarian|fighter|monk|paladin|ranger", text):
+        return 3 if level >= 11 and "fighter" in text else 2
+    light = sum(
+        item["quantity"] for item in person.items
+        if "light" in ((person.weapons.get(item["name"]) or {}).get("properties") or ()))
+    return 2 if light > 1 else 1
+
+
 def armor_class(person: Person) -> int:
     """The number on the sheet. Worn armor is not worked out here."""
     try:
@@ -97,8 +121,8 @@ def armor_class(person: Person) -> int:
 
 
 def knows_weapon(person: Person, name: str, weapon: dict) -> bool:
-    """Creatures know their own weapons; the party goes by class."""
-    if not person.party:
+    """People of the story know their own weapons; the players' characters go by class."""
+    if not person.party or person.companion:
         return True
     handled = _class(person)[0]
     category = str(weapon.get("category") or "").casefold()
@@ -267,12 +291,12 @@ class Tally:
 
     def dead(self, person: Person) -> bool:
         return self.down(person) and (
-            not person.party or bool(self.state[person.id].get("dead"))
+            bool(self.state[person.id].get("dead"))
         )
 
     def dying(self, person: Person) -> bool:
         return (
-            self.down(person) and not self.dead(person)
+            person.party and self.down(person) and not self.dead(person)
             and not self.state[person.id].get("stable")
         )
 
@@ -283,9 +307,10 @@ class Tally:
 
     def health(self, person: Person) -> str:
         """How somebody looks, for the story."""
-        if person.party and self.down(person):
+        if self.down(person):
             return (
                 "dead" if self.dead(person)
+                else "unconscious but alive" if not person.party
                 else "unconscious, stable" if self.state[person.id].get("stable")
                 else "unconscious, dying"
             )
@@ -303,6 +328,7 @@ class Tally:
             "focus": self._focus, "lose focus": self._lose_focus,
             "condition": self._condition, "cure": self._cure, "rest": self._rest,
             "tick": self._tick, "surrender": self._surrender, "provoke": self._provoke,
+            "along": self._along,
         }[change["do"]](person, change)
 
     def _use_up(self, person: Person, change: dict) -> str:
@@ -323,8 +349,11 @@ class Tally:
         hp, amount = self.hp[person.id], change["amount"]
         if hp is None or amount <= 0:
             return ""
-        if hp <= 0 and (person.party or person.id in self._fell):
-            if self.dead(person):
+        if hp <= 0 and (person.party or person.id in self._fell or change.get("finish")):
+            if not self.dead(person) and change.get("finish"):
+                self.state[person.id]["dead"] = True
+                return DIES
+            if self.dead(person) or not person.party:
                 return ALREADY_DOWN
             return DIES if self._fail(person, 2 if change.get("critical") else 1) else HURT_WHILE_DOWN
         self.hp[person.id] = max(0, hp - amount)
@@ -334,12 +363,11 @@ class Tally:
         self._fell.add(person.id)
         self._lose_focus(person)
         self._keep(person, lambda c: c["name"] == "poisoned")
-        if not person.party:
-            return FALLS
         # A blow that would have felled an unhurt character kills at once.
         state = self.state[person.id]
-        state.pop("stable", None)
-        state["saves"] = [0, 0]
+        if person.party:
+            state.pop("stable", None)
+            state["saves"] = [0, 0]
         if self.hp_max(person) and amount - hp >= self.hp_max(person):
             state["dead"] = True
             return DIES
@@ -419,6 +447,11 @@ class Tally:
 
     def _provoke(self, person: Person, _change: dict) -> str:
         self.state[person.id].pop("surrendered", None)
+        return ""
+
+    def _along(self, person: Person, change: dict) -> str:
+        """The party takes them along, or leaves them."""
+        self.state[person.id]["along"] = change["on"]
         return ""
 
     def _tick(self, person: Person, change: dict) -> str:
@@ -526,23 +559,36 @@ def _settle(tally: Tally, entry: dict) -> None:
     ends = [tally.apply(change) for change in entry["changes"]]
     entry["end"] = ends[0] if ends else ""
     entry["target_falls"] = entry["end"] == FALLS
+    struck = tally.people.get(entry["damage_to"])
+    entry["health"] = tally.health(struck) if struck else ""
 
 
 class Run:
     """One turn while it is rolled: the outcome so far and everybody's state."""
 
-    def __init__(self, scene: Scene, rng: random.Random):
+    def __init__(self, scene: Scene, rng: random.Random, plans: dict | None = None):
         self.scene = scene
         self.rng = rng
+        # What companions without a player mean to do in a fight, by their id.
+        self.plans = plans or {}
         self.tally = Tally(scene.people)
         self.outcome = {
-            "possible": True,
-            "refusal": "",
             "rolls": [],
             "damage": {},
             "facts": [],
             "appears": [],
             "move_to": "",
+            # Who joins the party or leaves it, or was asked in vain.
+            "party_change": None,
+            # What was only said, and what counts of the action when not all of it does,
+            # see ``prompts.read_verdict``.
+            "said": None, "does": None,
+            # Where the turn began.
+            "at": scene.location,
+            # Whom the party carries or leads, and whom it lets go now.
+            "along": [], "let_go": [],
+            # Whom it wants to take along, and who still stands.
+            "not_along": [],
             # Rounds that passed for conditions, which nobody needs to read.
             "ticks": [],
             # Names are for reading. A rename while the turn waits must not matter.
@@ -570,19 +616,22 @@ class Run:
         return entry
 
     def strike(self, attacker: Person, target: Person, weapon: str, *,
-               reaction: bool = False, edge: int = 0) -> dict | None:
-        """One attack, unless there is nobody left to make or take it."""
-        if self.tally.helpless(attacker) or self.tally.dead(target):
+               reaction: bool = False, edge: int = 0, finish: bool = False) -> dict | None:
+        """One attack, unless there is nobody left to make or take it. Only ``finish``
+        strikes an enemy who lies unconscious, and kills."""
+        spared = self.tally.down(target) and not target.party and not finish
+        if self.tally.helpless(attacker) or self.tally.dead(target) or spared:
             return None
         how = self.aim(attacker, target, _is_near(attacker, weapon), edge)
         result = _attack(self.rng, attacker, target, weapon, how)
-        return self.harm(attacker, "attack", target, reaction=reaction, **result)
+        return self.harm(attacker, "attack", target, reaction=reaction, finish=finish, **result)
 
     @staticmethod
-    def _harm(target: Person, amount: int, critical: bool = False) -> list[dict]:
+    def _harm(target: Person, amount: int, critical: bool = False, finish: bool = False) -> list[dict]:
         if not amount:
             return []
-        return [{"who": target.id, "do": "damage", "amount": amount, "critical": critical}]
+        return [{"who": target.id, "do": "damage", "amount": amount, "critical": critical,
+                 **({"finish": True} if finish else {})}]
 
     def aim(self, attacker: Person, target: Person, near: bool, edge: int = 0) -> dict:
         """What the state of both does to a roll to hit."""
@@ -606,6 +655,10 @@ class Run:
         edge = -1 if ability == "dex" and self.tally.has(person, "restrained") else 0
         roll = _d20(self.rng, bonus, edge, self.tally.has(person, "blessed"))
         return {**roll, "target_number": number, "success": roll["total"] >= number}
+
+    def _out(self, person: Person) -> bool:
+        """Whom a spell no longer looks for: the dead, and enemies who lie there."""
+        return self.tally.dead(person) or (self.tally.down(person) and not person.party)
 
     def cast(self, spell: dict) -> None:
         """A spell with everything it does. The slot is gone, whatever comes of it."""
@@ -634,7 +687,7 @@ class Run:
 
         if facts["how"] in ("attack", "auto"):
             for shot in range(shots):
-                standing = [t for t in targets if not self.tally.dead(t)]
+                standing = [t for t in targets if not self._out(t)]
                 if not standing:
                     break
                 target = standing[shot % len(standing)]
@@ -652,7 +705,7 @@ class Run:
             # One roll for the damage, and a saving throw for each target.
             damage = max(0, roll_dice(self.rng, dice) + adds) if dice else 0
             for target in targets:
-                if self.tally.dead(target):
+                if self._out(target):
                     continue
                 roll = self.save(target, facts["how"], dc)
                 saved = roll["success"]
@@ -683,9 +736,9 @@ class Run:
             self.outcome["ticks"].append(change)
 
     def harm(self, person: Person, kind: str, target: Person, damage: int, damage_type: str,
-             also: list[dict] = (), **more) -> dict:
+             also: list[dict] = (), finish: bool = False, **more) -> dict:
         """Damage with whatever else it does, and the test to keep concentrating."""
-        changes = self._harm(target, damage, more.get("critical", False))
+        changes = self._harm(target, damage, more.get("critical", False), finish)
         # Neither side's word counts any longer.
         also = [*also, *({"who": p.id, "do": "provoke"} for p in (person, target)
                          if self.tally.surrendered(p))]
@@ -866,27 +919,40 @@ def roll_dice(rng: random.Random, dice: str, *, twice: bool = False) -> int:
     return total
 
 
-def resolve(scene: Scene, actor: Person, verdict: dict, rng: random.Random, then=None) -> dict:
+def resolve(scene: Scene, actor: Person, verdict: dict, rng: random.Random, then=None,
+            plans: dict | None = None) -> dict:
     """Roll everything the referee asked for, the player's action first.
 
-    ``then(run, actor)`` plays on in a fight. It says whether there was one.
+    ``then(run, actor)`` plays on in a fight. It says whether there was one. ``plans`` is
+    what ``companions.plan`` gave.
     """
-    run = Run(scene, rng)
+    run = Run(scene, rng, plans)
     outcome = run.outcome
-    if not verdict["possible"]:
-        outcome["possible"] = False
-        outcome["refusal"] = _SENTENCES[verdict["reason"]].format(name=actor.name)
-        return outcome
+    outcome["said"], outcome["does"] = verdict["said"], verdict["does"]
     if verdict.get("yields"):
         run.add(actor, "yield", target=actor, changes=[{"who": actor.id, "do": "surrender"}])
+
+    struck = Counter()
 
     def roll(check: dict) -> bool | None:
         person = scene.by_name(check["character"])
         if check["kind"] == "attack":
+            struck[person.id] += 1
+            if struck[person.id] > (most := blows_at_once(person)):
+                if struck[person.id] == most + 1:
+                    run.add(person, "no target", name=f"{person.name} has no time for more blows.")
+                return None
             entry = run.strike(person, scene.by_name(check["target"]), check["weapon"],
-                               edge=check.get("edge", 0))
+                               edge=check.get("edge", 0), finish=check.get("finish", False))
         else:
             entry = run.test(person, check)
+            if entry and check.get("search"):
+                sought = [i["fact"] for i in verdict["reveals"] if i["check"] == check["id"]]
+                entry["search"] = {"by": person.id, "at": scene.location, "facts": sought}
+                if any((person.id, fact) in scene.searched for fact in sought):
+                    # Nobody rolls until it works. A good roll finds nothing then, as it does
+                    # where nothing is hidden, so it gives nothing away.
+                    return False
         return entry and entry["success"]
 
     if verdict.get("potion"):
@@ -906,6 +972,11 @@ def resolve(scene: Scene, actor: Person, verdict: dict, rng: random.Random, then
     for item in verdict["reveals"]:
         if earned(item) and item["fact"] not in outcome["facts"]:
             outcome["facts"].append(item["fact"])
+    if (item := verdict.get("item")) and earned(item):
+        outcome["item"] = {key: item[key] for key in ("change", "name", "who", "id", "to")}
+        outcome["item"]["holder"] = scene.by_name(item["who"]).id
+        outcome["item"]["to_id"] = scene.by_name(item["to"]).id if item["to"] else None
+    _take_along(run, verdict.get("along"))
     if verdict["move"] is not None and earned(verdict["move"]):
         if run.tally.has(actor, "grappled", "restrained"):
             run.add(actor, "held")
@@ -921,7 +992,7 @@ def resolve(scene: Scene, actor: Person, verdict: dict, rng: random.Random, then
     # Small models forget who waits at a place, so the records decide.
     for person in scene.people if outcome["move_to"] else []:
         hidden = person.lurks or (person.here and not person.visible)
-        if person.party or hidden or person.name in outcome["appears"]:
+        if person.party or hidden or person.name in outcome["appears"] + outcome["along"]:
             continue
         waits_at = scene.location if person.visible else person.place
         if same_area(outcome["move_to"], waits_at):
@@ -935,19 +1006,86 @@ def resolve(scene: Scene, actor: Person, verdict: dict, rng: random.Random, then
         provoked = person.hostile or any(
             entry["target"] == person.name for entry in outcome["rolls"]
         )
+        # Words, coming in and other harmless things provoke only whoever has fought the party
+        # already, or is written that way. Whoever just guards a place answers.
+        if not outcome["rolls"] and not (outcome["move_to"] and person.visible):
+            provoked = person.fought or _fierce(str(person.data.get("notes") or ""))
+        if run.tally.surrendered(person) or person.along:  # a captive answers blows, and no words
+            provoked = any(entry["target"] == person.name and hostile_act(
+                entry["kind"], entry.get("inflicts", ""), person) for entry in outcome["rolls"])
         left_behind = outcome["move_to"] and person.name not in outcome["appears"]
         in_view = person.visible or person.name in outcome["appears"]
         target = scene.by_name(reaction["target"])
         if provoked and in_view and not left_behind and not run.tally.down(target):
             run.strike(person, target, reaction["weapon"], reaction=True)
-    if then is not None and then(run, actor):
-        pass  # a fight keeps its own time
-    elif verdict.get("rest"):
-        run.rest(verdict["rest"] == "long")
-    else:
-        run.time_passes()
+    if then is None or not then(run, actor):  # a fight keeps its own time
+        if verdict.get("rest"):
+            run.rest(verdict["rest"] == "long")
+        else:
+            run.time_passes()
+        _change_party(run, verdict.get("party_change"), earned)
     _name_newcomers(scene, outcome)
     return outcome
+
+
+_FIERCE = re.compile(
+    r"\b(?:attack|ambush|strike|kill|murder|fight|charge)(?:s|es)?\b|\bon sight\b", re.IGNORECASE)
+_TAME = re.compile(
+    r"\b(?:not|never|no|nobody|only|unless|if|when|avoids?|refuses?|hates?|afraid|without|\w+n['’]t)\b", re.IGNORECASE)
+
+
+def _fierce(notes: str) -> bool:
+    """Whether the GM's notes say that somebody strikes first. "Never attacks" does not."""
+    return any(_FIERCE.search(part) and not _TAME.search(part) for part in re.split(r"[.;!?\n]", notes))
+
+
+def _take_along(run: Run, wish: dict | None) -> None:
+    """Whoever lies unconscious or has given up is in the party's hands: they come along
+    from the moment somebody says so, until somebody lets them go."""
+    outcome, tally = run.outcome, run.tally
+    for person in run.scene.visible:
+        # Whoever came to in this turn was in their hands when it began.
+        if person.party or not (person.down or tally.down(person) or tally.surrendered(person)):
+            if not person.party and wish and person.id in wish["takes"]:
+                outcome["not_along"].append(person.name)
+                outcome["ids"][person.name] = person.id
+            continue
+        had = bool(tally.state[person.id].get("along"))
+        has = person.id in wish["takes"] or (had and person.id not in wish["leaves"]) if wish else had
+        if has != had:
+            change = {"who": person.id, "do": "along", "on": has}
+            tally.apply(change)
+            outcome["ticks"].append(change)
+        if has and not (tally.down(person) or tally.surrendered(person)):
+            # Healed or awake again, a captive is still a captive, and nobody's enemy in a fight.
+            change = {"who": person.id, "do": "surrender"}
+            tally.apply(change)
+            outcome["ticks"].append(change)
+        if has or had:
+            outcome["along" if has else "let_go"].append(person.name)
+            outcome["ids"][person.name] = person.id
+
+
+def _change_party(run: Run, wish: dict | None, earned) -> None:
+    """Settled before the story. Whoever cannot join only declines: why is a secret."""
+    person = wish and run.scene.by_name(wish["person"])
+    if not person or not person.seen:
+        return
+    outcome, joins = run.outcome, wish["change"] == "joins"
+    struck = any(
+        entry["target"] == person.name
+        and hostile_act(entry["kind"], entry.get("inflicts", ""), person)
+        for entry in outcome["rolls"]
+    )
+    if not wish["why_not"] and earned(wish) and not (joins and (struck or run.tally.down(person))):
+        change = wish["change"]
+    else:
+        change = "declines" if joins else "stays"
+    outcome["party_change"] = {"person": person.name, "id": person.id, "change": change}
+    outcome["ids"][person.name] = person.id
+    if change == "joins":  # a companion walks beside them, and is no captive any more
+        for key in ("appears", "along", "let_go", "not_along"):
+            outcome[key] = [name for name in outcome[key] if name != person.name]
 
 
 def lie_still(scene: Scene, actor: Person, rng: random.Random) -> dict:
@@ -994,7 +1132,8 @@ def _name_newcomers(scene: Scene, outcome: dict) -> None:
         person = scene.by_id(person_id)
         names[name] = name if person.seen else free_name(person.sheet_name, taken)
     outcome["ids"] = {names[name]: person_id for name, person_id in outcome["ids"].items()}
-    outcome["appears"] = [names[name] for name in outcome["appears"]]
+    for key in ("appears", "along", "let_go", "not_along"):
+        outcome[key] = [names[name] for name in outcome[key]]
     for entry in outcome["rolls"]:
         entry["character"] = names.get(entry["character"], entry["character"])
         entry["target"] = names.get(entry["target"], entry["target"])

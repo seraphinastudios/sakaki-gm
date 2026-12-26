@@ -992,7 +992,8 @@ def _label_mentioned_in_action(label_cf: str, action_cf: str) -> bool:
     return False
 
 
-def _resolve_location_object(db, location_text: str):
+def _resolve_location_object(db, location_text: str, but=()):
+    """The object a location's text names. ``but`` holds types that are no places."""
     text = (location_text or "").strip()
     if not text or text == "Unknown":
         return None
@@ -1004,6 +1005,7 @@ def _resolve_location_object(db, location_text: str):
         ORDER BY length(name) DESC, name
         """
     ).fetchall()
+    rows = [row for row in rows if (row["object_type"] or "").casefold() not in but]
     for row in rows:
         name = (row["name"] or "").strip()
         if len(name) >= 3 and name.casefold() in loc:

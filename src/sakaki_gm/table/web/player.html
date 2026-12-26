@@ -64,6 +64,16 @@
   <form method="dialog"><button>Close</button></form>
 </dialog>
 
+<dialog id="handing" aria-labelledby="handing-title" aria-describedby="handing-text">
+  <form>
+    <h2 id="handing-title"></h2>
+    <p id="handing-text"></p>
+    <p id="handing-problem" role="alert"></p>
+    <button type="button" id="keep">Keep playing them</button>
+    <button type="submit" class="main" id="hand">Give back</button>
+  </form>
+</dialog>
+
 <div id="spoken" class="unseen" role="status" aria-live="polite" aria-atomic="false"></div>
 <noscript><p>This page needs JavaScript. Turn it on and load the page again.</p></noscript>
 </body>

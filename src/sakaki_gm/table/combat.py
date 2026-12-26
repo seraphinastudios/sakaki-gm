@@ -12,7 +12,7 @@ from __future__ import annotations
 import random
 
 from sakaki_gm.checks import ability_modifier, parse_damage_expression
-from sakaki_gm.table import rules, store
+from sakaki_gm.table import companions, rules, store
 from sakaki_gm.table.rules import TurnRefused
 from sakaki_gm.table.store import Person, Scene
 
@@ -53,10 +53,13 @@ def carry_on(run: rules.Run, actor: Person) -> bool:
     return True
 
 
-def pass_turn(scene: Scene, rng: random.Random, person: Person) -> dict:
-    """The turn of somebody who cannot act, or whom the GM passed over."""
-    run = rules.Run(scene, rng)
+def pass_turn(scene: Scene, rng: random.Random, person: Person, plans=None) -> dict:
+    """The turn of somebody who cannot act, or whom the GM passed over. A companion
+    acts without their player."""
+    run = rules.Run(scene, rng, plans)
     if not run.tally.helpless(person):
+        if person.companion:
+            _act(run, person)
         run.end_turn(person)
         _go_on(run, scene.fight, person.id)
     else:
@@ -169,11 +172,15 @@ def _go_on(run: rules.Run, fight: dict, last: int) -> None:
 
 
 def _act(run: rules.Run, person: Person) -> None:
-    """The hardest weapon, against whoever just hurt them or else anybody."""
+    """What a companion planned, or the hardest weapon against whoever just hurt them or
+    else anybody."""
     others = _heroes(run) if not person.party else _foes(run)
     if not others:
         return
-    target = next((
+    plan = run.plans.get(person.id) or {}
+    if companions.follow(run, person, plan, others):
+        return
+    target = next((p for p in others if p.id == plan.get("target")), None) or next((
         other for entry in reversed(run.outcome["rolls"]) if entry["target"] == person.name
         for other in others if entry["damage"] and other.name == entry["character"]
     ), None)
@@ -207,6 +214,7 @@ def _stay(run: rules.Run) -> None:
     outcome["move_to"] = ""
     outcome["appears"] = [n for n in outcome["appears"] if run.scene.by_name(n).here]
     met = {*outcome["appears"], *(entry[k] for entry in outcome["rolls"] for k in ("character", "target"))}
+    met |= {*outcome["along"], *outcome["let_go"], *outcome["not_along"]}
     outcome["ids"] = {name: i for name, i in outcome["ids"].items() if name in met}
 
 
@@ -229,9 +237,9 @@ def for_state(engine) -> dict:
     effects = {}
     for person in scene.visible:
         words = tally.effects(person)
-        if person.party and person.down:
-            words.insert(0, "dead" if person.dead else "stable" if person.state.get("stable")
-                         else "dying")
+        if person.down:
+            words.insert(0, "dead" if person.dead else "unconscious" if not person.party
+                         else "stable" if person.state.get("stable") else "dying")
         if words:
             effects[person.id] = words
     if scene.fight is None:
@@ -244,7 +252,8 @@ def for_state(engine) -> dict:
             "order": [
                 {"id": p.id, "name": p.name, "now": p is now}
                 for p in people
-                if p is not None and p.visible and not p.dead and (p.party or p.hostile)
+                if p is not None and p.visible and not p.dead
+                and (p.party or (p.hostile and not p.down))
             ],
         },
         "effects": effects,

@@ -11,15 +11,27 @@ import json
 import random
 import sqlite3
 import threading
-from dataclasses import dataclass
+import time
+from contextlib import suppress
+from dataclasses import dataclass, replace
 
-from sakaki_gm.gm import _resolve_location_object, _write_events
-from sakaki_gm.table import combat, prompts, rules, spells, store
+from sakaki_gm.character_db import delete_character, update_character
+from sakaki_gm.gm import _write_events
+from sakaki_gm.table import combat, companions, judge, plans, prompts, rules, spells, store
 from sakaki_gm.table.rules import TurnRefused
-from sakaki_gm.table.teller import Answer, NoAnswer, Teller, _clean
+from sakaki_gm.table.teller import Answer, NoAnswer, Question, Teller, _clean
 
 MAX_ACTION = 1000
 RECAP_AFTER_LINES = 30
+# How long the judge may take when the referee has answered, one more quick question, and the
+# referee to think it over: with 15 seconds, most of the thinking was in vain.
+JUDGE_SECONDS = 8
+AGAIN_SECONDS = 15
+THINK_SECONDS = 20
+# How long a told story waits for its check before it is saved, and the check in all.
+CHECK_SECONDS, LATE_SECONDS = 10, 60
+# The role of somebody whose arrival is being told. It counts for nothing.
+ARRIVING = "arriving"
 
 
 class StoryWaiting(RuntimeError):
@@ -71,7 +83,8 @@ class TurnEngine:
 
     ``emit(kind, data)`` receives what the pages show: ``dice`` (public lines),
     ``story`` (a piece of text), ``withdrawn`` (drop the partial story),
-    ``told`` (the final text) and ``undone``. ``gm`` carries what only the GM
+    ``told`` (the final text), ``corrected`` (that text with a slip put right, perhaps after
+    the turn) and ``undone``. ``gm`` carries what only the GM
     page may show. ``dice``, ``told`` and ``gm`` name their turn, because a
     resumed turn sends them again.
 
@@ -85,6 +98,11 @@ class TurnEngine:
         self.db = db
         self.teller = teller
         self.recapper = recapper
+        # Whether a second model reads along: the action beside the referee, and the story.
+        self.asks_twice = hasattr(teller, "aside")
+        # ``later(work)`` runs work() on the engine's thread after the turn. Set by the table.
+        self.later = None
+        self._check: Question | None = None
         self.emit = emit
         self.rng = rng or random.SystemRandom()
         self.snapshots = store.Snapshots(db, db_path)
@@ -102,11 +120,14 @@ class TurnEngine:
 
     def take_turn(self, actor_id: int, controls, action: str) -> Turn:
         """Play one action. ``controls`` holds the ids this player may act for."""
-        action = " ".join(_clean(str(action or "")).split())
+        # Square brackets are for what code says about a story.
+        action = " ".join(_clean(str(action or "")).split()).replace("[", "(").replace("]", ")")
         if not action:
             raise TurnRefused("Say what your character does.")
         if len(action) > MAX_ACTION:
             raise TurnRefused(f"Please keep it under {MAX_ACTION} characters.")
+        if prompts.too_many(action):
+            raise TurnRefused("That is a lot at once. Tell the first part now and the rest on your next turn.")
         with self._one_at_a_time():
             if self.pending():
                 raise TurnRefused("The last turn still waits for its story.")
@@ -127,27 +148,100 @@ class TurnEngine:
                 # Nothing to judge: only the next death save counts, or time.
                 verdict = prompts.no_verdict(f"{actor.name} cannot act.")
                 outcome = (
-                    combat.pass_turn(scene, self.rng, actor) if scene.fight
+                    combat.pass_turn(scene, self.rng, actor, companions.plan(scene, self.teller))
+                    if scene.fight
                     else rules.lie_still(scene, actor, self.rng)
                 )
             else:
-                verdict = self.teller.ask_json(
-                    prompts.referee_messages(scene, actor, mine, action),
-                    prompts.referee_schema(scene, mine),
-                    lambda raw: prompts.read_verdict(raw, scene, actor, mine, action),
-                ).value
-                if verdict["reason"] == rules.NOBODY_THERE:
-                    # Nothing happened, so there is no story, and it is still their turn.
-                    raise TurnRefused(verdict["dropped"][0]["refusal"])
+                verdict = self._verdict(scene, actor, mine, action)
+                if not verdict["possible"]:
+                    raise rules.refusal(verdict, actor.name)
                 if scene.fight or _strikes(verdict, scene):
                     # Enemies have turns of their own in a fight.
                     verdict["reaction"] = None
-                outcome = rules.resolve(scene, actor, verdict, self.rng, combat.carry_on)
+                outcome = rules.resolve(
+                    scene, actor, verdict, self.rng, combat.carry_on,
+                    companions.plan(scene, self.teller))
             turn_id = self._store_pending(actor_id, action, verdict, outcome)
             return self._finish(turn_id)
 
+    def _verdict(self, scene, actor, mine: set[str], action: str) -> dict:
+        """What the referee makes of an action. A judge reads it at the same time, and when
+        the two disagree, the referee thinks it over. Without the judge its answer stands."""
+        asked = judge.judge_messages(scene, actor, action), judge.judge_schema(scene, action)
+        beside = self.asks_twice and Question(self.teller, lambda line: line.ask_json(
+            *asked, lambda raw: judge.read_view(raw, scene, actor, mine, action),
+            max_tokens=1100, attempts=1, deadline=AGAIN_SECONDS).value)
+        messages = plans.for_referee(
+            self.db, scene, prompts.referee_messages(scene, actor, mine, action))
+        schema = prompts.referee_schema(scene, mine, action)
+        answers = []
+
+        def read(raw):
+            answers.append(raw)
+            again = len(answers) > 1  # then the judge can help, for example when no blow is meant
+            return prompts.read_verdict(raw, scene, actor, mine, action, again=again,
+                                        view=beside.wait(0) if beside and again else None)
+
+        def judged(raw, view):
+            return prompts.read_verdict(raw, scene, actor, mine, action, again=True, view=view)
+
+        try:
+            verdict = self.teller.ask_json(messages, schema, read).value
+            view = beside.wait(JUDGE_SECONDS) if beside else None
+        except NoAnswer:
+            # Often it saw a blow and could not say which. The judge may know whether one is meant.
+            view = beside.wait(0) if beside and answers else None
+            if view is None:
+                raise
+            try:
+                return judged(answers[-1], view)
+            except prompts.InvalidAnswer:
+                pass
+            raise
+        finally:
+            if beside:
+                beside.drop()
+        if view is None:
+            return verdict
+        if view["does"] and verdict["reason"] in rules.REFUSALS:
+            # The judge took out what the referee refuses. What is left may be fine.
+            rest = view["does"]
+            with suppress(NoAnswer):
+                return self.teller.ask_json(
+                    plans.for_referee(self.db, scene, prompts.referee_messages(scene, actor, mine, rest)),
+                    prompts.referee_schema(scene, mine, rest),
+                    lambda new: prompts.read_verdict(new, scene, actor, mine, rest, again=True, view=view),
+                    deadline=AGAIN_SECONDS).value
+            return verdict
+        raw = answers[-1]
+        found = judge.doubts(scene, raw, verdict, view)
+        if not found:
+            try:
+                return judged(raw, view) if verdict["possible"] else verdict
+            except prompts.InvalidAnswer:
+                return verdict  # fine by itself, and only not together with the judge's view
+
+        try:
+            return self.teller.ask_json(
+                judge.again_messages(messages, actor.name, action, view, found), judge.again_schema(schema, scene, action),
+                lambda new: judged(new, judge.read_view(new, scene, actor, mine, action)),
+                think=True, deadline=THINK_SECONDS).value
+        except NoAnswer:
+            if verdict["reason"] in ("not their character", "declared result", "not possible here") and (
+                    view["does"] is None and not view["strikes"]):
+                # Nobody could think it over, and the judge finds nothing wrong: plain talk or trying.
+                raw = {**raw, "possible": True, "reason": "none", "checks": [], "involves": ["talk"],
+                       "spell": {}, "potion": {}, "item": {}, "party_change": {}, "reveals": [], "appears": [],
+                       "reaction": {}}
+            try:
+                return judged(raw, view)
+            except prompts.InvalidAnswer:
+                return verdict
+
     def skip_turn(self) -> Turn:
-        """The GM passes over whoever's turn it is, for example somebody who is away."""
+        """The GM passes over whoever's turn it is, for example somebody who is away.
+        For a companion, the game plays the turn instead."""
         with self._one_at_a_time():
             if self.pending():
                 raise TurnRefused("The last turn still waits for its story.")
@@ -157,11 +251,53 @@ class TurnEngine:
             # Whom the pages show, even if a seat changed since the last turn.
             shown = combat.current(store.load_scene(self.db))
             person = scene.by_id(shown.id) if shown else next(p for p in scene.people if p.party)
-            verdict = prompts.no_verdict(f"The Game Master passed over {person.name}.")
-            outcome = combat.pass_turn(scene, self.rng, person)
+            verdict = prompts.no_verdict(
+                f"The game plays this turn of {person.name}." if person.companion
+                else f"The Game Master passed over {person.name}.")
+            outcome = combat.pass_turn(
+                scene, self.rng, person, companions.plan(scene, self.teller, also=person))
             # When nothing happens before the next player, no model is needed.
             story = "" if outcome["rolls"] else f"{person.name} waits."
             return self._finish(self._store_pending(person.id, "", verdict, outcome, story))
+
+    def arrive(self, entries: list[dict]) -> Turn:
+        """New characters come into the story and meet the party, all in one turn.
+
+        Each entry has a checked ``form``, its ``level`` and the ``key`` for the sheet.
+        """
+        with self._one_at_a_time():
+            if self.pending():
+                raise TurnRefused("The last turn still waits for its story.")
+            if store.load_scene(self.db).fight:
+                raise TurnRefused("Nobody new comes in during a fight.")
+            return self._finish(self._store_arrival(entries))
+
+    def store_again(self, row: dict) -> None:
+        """An undone turn waits for its story once more, with the same dice."""
+        outcome = json.loads(row["outcome"])
+        if outcome.get("arrivals"):
+            self._store_arrival(outcome["arrivals"])
+        else:
+            self._store_pending(
+                row["actor_id"], row["action"], json.loads(row["verdict"]), outcome)
+
+    def _store_arrival(self, entries: list[dict]) -> int:
+        from sakaki_gm.table import making  # it needs the server, which needs this file
+
+        outcome = rules.Run(store.load_scene(self.db), self.rng).outcome
+        outcome["arrivals"] = []
+
+        def create() -> int:
+            for entry in entries:
+                form = entry["form"]
+                person_id = making.create(self.db, form, entry["level"], ARRIVING, entry["key"])
+                outcome["ids"][form["name"]] = person_id
+                outcome["arrivals"].append({
+                    "id": person_id, "form": form, "level": entry["level"], "key": entry["key"]})
+            return outcome["arrivals"][0]["id"]
+
+        verdict = prompts.no_verdict("Somebody new comes into the story.")
+        return self._store_pending(None, "", verdict, outcome, create=create)
 
     def end_fight(self) -> None:
         """The GM calls the fight off. Enemies stay where they are."""
@@ -171,12 +307,22 @@ class TurnEngine:
             with self.db:
                 store.no_fight(self.db)
 
-    def resume(self) -> Turn:
-        """Tell the story of a stored turn, with the dice it already has."""
+    def resume(self, *, plainly: bool = False) -> Turn:
+        """Tell the story of a stored turn, with the dice it already has.
+
+        ``plainly`` tells an arrival in one sentence, without a model.
+        """
         with self._one_at_a_time():
             row = self.pending()
             if row is None:
                 raise TurnRefused("No turn is waiting.")
+            if plainly:
+                arrivals = json.loads(row["outcome"]).get("arrivals")
+                if not arrivals:
+                    raise TurnRefused("Only somebody's arrival can be told without a model.")
+                with self.db:
+                    self.db.execute("UPDATE table_turns SET story=? WHERE id=? AND story=''",
+                                    (prompts.plain_arrival(arrivals), row["id"]))
             return self._finish(row["id"])
 
     def drop_pending(self) -> None:
@@ -185,9 +331,17 @@ class TurnEngine:
             row = self.pending()
             if row is None:
                 raise TurnRefused("No turn is waiting.")
-            with self.db:
-                self.db.execute("DELETE FROM table_turns WHERE id=?", (row["id"],))
-            self.snapshots.drop(row["id"])
+            arrivals = json.loads(row["outcome"]).get("arrivals", [])
+            if (arrivals and self.snapshots.exists(row["id"])
+                    and not self.snapshots.edited_meanwhile(row["id"])):
+                self.snapshots.restore(row["id"])
+            else:
+                for person in arrivals:
+                    store.put_public_text(self.db, "character", person["id"], "")
+                    delete_character(self.db, person["id"])
+                with self.db:
+                    self.db.execute("DELETE FROM table_turns WHERE id=?", (row["id"],))
+                self.snapshots.drop(row["id"])
             self.emit("withdrawn", None)
 
     def _one_at_a_time(self):
@@ -204,12 +358,18 @@ class TurnEngine:
 
         return _Release()
 
-    def _store_pending(self, actor_id, action, verdict, outcome, story="") -> int:
+    def _store_pending(self, actor_id, action, verdict, outcome, story="", create=None) -> int:
+        """``create`` makes the people of the turn after the copy and gives the actor's id."""
+        story = story or prompts.only_words(action, outcome)
+        self.drop_check()  # not before: a refused action leaves the last story as it is
         self.db.commit()
         row = self.db.execute("SELECT seq FROM sqlite_sequence WHERE name='table_turns'").fetchone()
         turn_id = (row["seq"] if row else 0) + 1
         self.snapshots.take(turn_id)
         with self.db:
+            if create:
+                actor_id = create()
+                self.snapshots.begin(turn_id)
             self.db.execute(
                 "INSERT INTO table_turns (id, actor_id, action, status, verdict, outcome, story) "
                 "VALUES (?, ?, ?, 'pending', ?, ?, ?)",
@@ -221,7 +381,7 @@ class TurnEngine:
     def _finish(self, turn_id: int) -> Turn:
         row = self.db.execute("SELECT * FROM table_turns WHERE id=?", (turn_id,)).fetchone()
         verdict, outcome = json.loads(row["verdict"]), json.loads(row["outcome"])
-        scene = store.load_scene(self.db)
+        scene = store.load_scene(self.db, self.played)
         scene.use_names(outcome["ids"])
         actor = scene.by_id(row["actor_id"])
         if actor is None:
@@ -230,14 +390,28 @@ class TurnEngine:
         self.emit("dice", {"turn": turn_id, "lines": dice})
         self.emit("gm", {"turn": turn_id, "verdict": verdict, "outcome": outcome})
 
-        if row["story"]:
-            told = Answer(row["story"], row["model"], row["machine"])
+        # A refused action from before an update has no story, only its reason.
+        if known := row["story"] or outcome.get("refusal"):
+            told = Answer(known, row["model"], row["machine"])
         else:
             told = self._tell(row, scene, actor, outcome)
         story = told.value
         self.emit("told", {"turn": turn_id, "text": story})
-        notes = self._take_notes(scene, outcome, story)
-        self._save(row, scene, actor, outcome, dice, story, notes, told)
+        notes, checking = {"event": "", "left": []}, None
+        if told.model:  # nothing worth a note is in a sentence that code wrote
+            story, checking = self._checked(row, scene, actor, outcome, story)
+            notes = self._take_notes(scene, actor, outcome, story, sure=not checking)
+        try:
+            self._save(row, scene, actor, outcome, dice, story, notes, told)
+        except BaseException:
+            if checking:
+                checking.drop()
+            raise
+        if checking and self.later:
+            self._check = checking
+            checking.later(lambda new: self.later(lambda: self._check_is_over(checking, turn_id, story, new)))
+        elif checking:
+            checking.drop()
         return Turn(turn_id, story, dice, outcome, verdict, told.model, told.machine)
 
     def _tell(self, row, scene, actor, outcome) -> Answer:
@@ -246,18 +420,40 @@ class TurnEngine:
         rules.replay(scene, outcome)
         place = scene.place
         if outcome["move_to"]:
-            place = _resolve_location_object(self.db, outcome["move_to"])
+            place = store.find_place(self.db, outcome["move_to"])
             if place is not None:
                 place["public"] = store.public_text(self.db, "place", place["object_id"])
         facts = [scene.facts[fact] for fact in outcome["facts"] if fact in scene.facts]
-        try:
-            told = self.teller.tell(
-                prompts.story_messages(scene, actor, row["action"], outcome, facts, place),
+        newcomers = [scene.by_id(person["id"]) for person in outcome.get("arrivals", [])]
+
+        def tell(scene) -> Answer:
+            return self.teller.tell(
+                prompts.arrival_messages(scene, newcomers, outcome) if newcomers
+                else plans.for_storyteller(self.db, scene, outcome, prompts.story_messages(
+                    scene, actor, row["action"], outcome, facts, place)),
                 lambda text: self.emit("story", text),
                 lambda: self.emit("withdrawn", None),
             )
+
+        try:
+            told = tell(scene)
         except NoAnswer as exc:
             raise StoryWaiting(str(exc)) from exc
+        earlier = [line["message"] for line in scene.lines if line["speaker"] == "GM"]
+        if copied := prompts.repeated(told.value, earlier):
+            # Small models sometimes tell an old story again. Without it in sight they can't.
+            self.emit("withdrawn", None)
+            try:
+                told = tell(replace(scene, lines=[
+                    {**line, "message": "(something else)"} if line["message"] in copied else line for line in scene.lines]))
+            except NoAnswer:
+                self.emit("story", told.value)
+        told.value = prompts.without_empty_end(told.value)
+        if first := prompts.own_result(told.value, actor, outcome):
+            told.value = f"{first} {told.value}"  # the pages take the whole text once it is told
+        if missing := prompts.amend(told.value, scene, outcome):
+            self.emit("story", missing)
+            told.value += missing
         try:
             with self.db:
                 self.db.execute(
@@ -271,22 +467,129 @@ class TurnEngine:
             raise StoryWaiting(f"The campaign file is busy: {exc}") from exc
         return told
 
-    def _take_notes(self, scene, outcome, story: str) -> dict:
-        """Suggestions only. The turn is saved without them when they fail."""
-        names = outcome["appears"] + [
-            p.name for p in scene.visible if not p.party and not outcome["move_to"]
+    def _checked(self, row, scene, actor, outcome, story: str) -> tuple[str, Question | None]:
+        """The story after somebody else read it, and the check itself when that is late.
+
+        The pages show the story already, so only the few wrong sentences change. Once."""
+        if not self.asks_twice:
+            return story, None
+        action = row["action"] if outcome.get("does") is None else outcome["does"]
+        facts = [scene.facts[fact] for fact in outcome["facts"] if fact in scene.facts]
+        true = judge.check_facts(
+            scene, actor, action, outcome, facts, plans.for_checker(self.db, scene, outcome))
+        asked = judge.check_messages(scene, story, true)
+
+        def read_along(line):
+            until = time.monotonic() + LATE_SECONDS
+            slips, goes = line.ask_json(
+                asked, judge.check_schema(story),
+                lambda raw: judge.slips(raw, story, scene, actor, action, outcome, true),
+                max_tokens=900, attempts=1, deadline=LATE_SECONDS).value
+
+            def corrected(raw):
+                return judge.corrected(raw, slips, goes, story, scene, outcome, true)
+
+            with suppress(NoAnswer):
+                if slips and (left := until - time.monotonic()) > 1:
+                    return line.ask_json(
+                        judge.fix_messages(asked, story, slips), judge.fix_schema(slips), corrected,
+                        max_tokens=500, attempts=1, deadline=left, think=True).value
+            return corrected({})
+
+        check = Question(self.teller, read_along)
+        new = check.wait(CHECK_SECONDS)
+        if new is None:
+            return story, None if check.is_over else check
+        if new == story:
+            return story, None
+        try:
+            with self.db:
+                self.db.execute("UPDATE table_turns SET story=? WHERE id=?", (new, row["id"]))
+        except sqlite3.OperationalError:
+            return story, None  # another program holds the file
+        self._tell_correction(row["id"], story, new)
+        return new, None
+
+    def _tell_correction(self, turn_id: int, story: str, new: str, late: bool = False) -> None:
+        old = judge.sentences(story)
+        self.emit("corrected", {"turn": turn_id, "text": new, "late": late, "changed": [
+            sentence.strip() for sentence in judge.sentences(new) if sentence not in old]})
+
+    def _check_is_over(self, check: Question, turn_id: int, story: str, new: str | None) -> None:
+        try:
+            self.correct(turn_id, story, new)
+        finally:
+            if self._check is check:  # and not the one of a later turn
+                self._check = None
+
+    def correct(self, turn_id: int, story: str, new: str) -> None:
+        """A check that came after its turn was saved. Too late when anything went on since."""
+        row = self.db.execute("SELECT * FROM table_turns ORDER BY id DESC LIMIT 1").fetchone()
+        if new in (None, story) or not row or (row["id"], row["status"], row["story"]) != (turn_id, "done", story):
+            return
+        edited = self.snapshots.changed_since(turn_id)
+        with self.db:
+            self.db.execute("UPDATE table_turns SET story=? WHERE id=?", (new, turn_id))
+            self.db.execute(
+                "UPDATE log SET message=? WHERE message=? AND id=("
+                "SELECT log_id FROM table_tellings WHERE turn_id=? ORDER BY rowid DESC LIMIT 1)",
+                (new, story, turn_id))
+        if edited is not None:  # this was the turn itself, and nobody's edit
+            self.snapshots.mark_done(turn_id, edited, self.snapshots.fingerprint())
+        self._tell_correction(turn_id, story, new, late=True)
+
+    @property
+    def is_checking(self) -> bool:
+        """The last story may still be corrected. True until the correction is in the campaign."""
+        return self._check is not None
+
+    def forget_check(self) -> None:
+        """A check that ended while nobody listened is no longer waited for."""
+        if self._check and self._check.is_over:
+            self._check = None
+
+    def drop_check(self) -> None:
+        """The story goes on, so nobody waits for the check of the last part any more."""
+        if self._check:
+            self._check.drop()
+            self._check = None
+
+    def _take_notes(self, scene, actor, outcome, story: str, sure: bool = True) -> dict:
+        """Suggestions only. The turn is saved without them when they fail. Of a story that
+        is not ``sure`` yet, only what code knows is noted.
+
+        Blows, falls and deaths are noted by code: a model believes the story.
+        """
+        known = prompts.fight_event(outcome)
+        change = outcome.get("party_change") or {}
+        # Nobody leaves while somebody new comes in, or whoever meets the party where it arrives.
+        names = [] if outcome.get("arrivals") or outcome["move_to"] else outcome["appears"] + [
+            p.name for p in scene.visible if not p.party and p.id != change.get("id")
         ]
+        # Whoever lies unconscious or is led by the party goes nowhere alone.
+        tally = rules.replay(scene, outcome)
+        lying = {p.name for p in scene.people if tally.down(p)} | set(outcome.get("along", ()))
+        names = [name for name in names if name not in lying]
         if outcome.get("fight"):
             # Nobody slips out of a fight because a small model says so.
             fighting = {p.name for p in scene.people if p.id in outcome["fight"]["order"]}
             names = [name for name in names if name not in fighting]
+        if not sure or known is not None and not names:
+            # With one machine, another question would wait behind the check.
+            return {"event": known or "", "left": []}
         try:
-            return self.teller.ask_json(
-                prompts.notes_messages(story), prompts.notes_schema(names),
+            notes = self.teller.ask_json(
+                prompts.notes_messages(story, prompts.how_it_ends(scene, actor, outcome)),
+                prompts.notes_schema(names),
                 lambda raw: prompts.read_notes(raw, names), max_tokens=200,
             ).value
         except NoAnswer:
-            return {"event": "", "left": []}
+            notes = {"event": "", "left": []}
+        if known is not None:
+            notes["event"] = known
+        elif prompts.told_dead(notes["event"], scene):
+            notes["event"] = ""
+        return notes
 
     def _save(self, row, scene, actor, outcome, dice, story, notes, told) -> None:
         db = self.db
@@ -299,11 +602,13 @@ class TurnEngine:
             for speaker, message in [
                 *([(actor.name, row["action"])] if row["action"] else []), *(("Dice", line) for line in dice), ("GM", story),
             ]:
-                db.execute(
+                line = db.execute(
                     "INSERT INTO log (timestamp, speaker, message, visibility) "
                     "VALUES (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), ?, ?, 'table')",
                     (speaker, message),
                 )
+            place = outcome["move_to"] or scene.location
+            store.put_telling(db, row["id"], line.lastrowid, place)
             if store.load_scene(db).fight is None:
                 store.no_fight(db)  # also when the GM ended it by hand
             # Counted from what is there now; the GM may have changed it meanwhile.
@@ -315,6 +620,15 @@ class TurnEngine:
                 store.put_state(db, person_id, tally.state[person_id])
             for person_id, item in tally.used:
                 store.use_up(db, person_id, item)
+            if item := outcome.get("item"):
+                if item["change"] == "gets":
+                    store.hand_over(db, item["holder"], item["name"])
+                elif item.get("to_id"):
+                    store.pass_on(db, item["holder"], item["id"], item["to_id"])
+                else:
+                    store.use_up(db, item["holder"], item["id"])
+            # Before they travel: whoever joined comes along, and whoever left stays here.
+            companions.settle(db, outcome.get("party_change"))
             if outcome["move_to"]:
                 db.execute(
                     "INSERT OR REPLACE INTO world (key, value) VALUES ('location', ?)",
@@ -328,6 +642,8 @@ class TurnEngine:
                         store.put_on_scene(db, person.id, False)
             for name in outcome["appears"]:
                 store.put_on_scene(db, ids[name], True)
+            for person in outcome.get("arrivals", []):
+                self._welcome(person["id"])
             for name, person_id in ids.items():
                 store.keep_label(db, person_id, name)
             for roll in outcome["rolls"]:
@@ -340,7 +656,7 @@ class TurnEngine:
                     )
             for name in notes["left"]:
                 person_id = ids.get(name) or scene.by_name(name).id
-                db.execute("DELETE FROM table_scene WHERE character_id=?", (person_id,))
+                store.go_away(db, person_id)
                 store.put_home(db, person_id, "")
             for fact in outcome["facts"]:
                 db.execute(
@@ -360,6 +676,12 @@ class TurnEngine:
             after = self.snapshots.fingerprint()
         self.snapshots.mark_done(row["id"], edited, after)
 
+    def _welcome(self, person_id: int) -> None:
+        """Whoever arrived belongs to the party from now on. Part of a transaction."""
+        row = self.db.execute("SELECT * FROM characters WHERE id=?", (person_id,)).fetchone()
+        update_character(self.db, person_id, row["name"], json.loads(row["data"]), "player",
+                         commit=False)
+
     # -- afterwards --
 
     def undo(self, *, lose_edits: bool = False) -> int:
@@ -374,6 +696,7 @@ class TurnEngine:
             changed = self.snapshots.changed_since(turn_id)
             if changed != [] and not lose_edits:
                 raise ChangedSinceTurn(changed)
+            self.drop_check()
             self.snapshots.restore(turn_id)
             self.emit("undone", turn_id)
             return turn_id
@@ -408,10 +731,10 @@ class TurnEngine:
     def tell_recap(self, work: dict) -> str | None:
         """Asks the model and touches nothing, so it may run on another thread."""
         try:
-            return self.recapper.tell(
+            return prompts.read_recap(self.recapper.tell(
                 prompts.recap_messages(work["text"], work["lines"]),
                 max_tokens=400, temperature=0.2,
-            ).value
+            ).value)
         except NoAnswer:
             return None
 
@@ -421,6 +744,7 @@ class TurnEngine:
         now = store.public_lines(self.db, after=work["through"])[:len(lines)]
         if self._recap() != (work["text"], work["through"]) or now != lines:
             return False
+        text = prompts.true_recap(text, store.load_scene(self.db))
         with self.db:
             self.db.execute(
                 "INSERT OR REPLACE INTO table_recap (id, text, through_log_id) VALUES (1, ?, ?)",

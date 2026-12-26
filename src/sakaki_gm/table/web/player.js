@@ -13,12 +13,14 @@ const newestId = (lines) => (lines.length ? lines[lines.length - 1].id : 0);
 
 /* The server's last lines are the truth: an undone turn disappears here too. Older
    lines stay only when nothing can be missing between them and the new ones. An undo
-   gives numbers out again, so the line where they meet must also be the same one. */
-function mergeLog(old, fresh) {
+   gives numbers out again, so the line where they meet must also be the same one. The
+   state also tells which of the older lines, from the asked one on, have a picture now. */
+function mergeLog(old, fresh, asked, pictures = {}) {
   if (fresh.length < PAGE_OF_LOG) return { lines: fresh, more: false };
   const from = fresh[0].id;
   const joined = old.some((line) => line.id === from && line.text === fresh[0].text);
-  const kept = joined ? old.filter((line) => line.id < from) : [];
+  const kept = (joined ? old.filter((line) => line.id < from) : [])
+    .map((line) => (line.id >= asked ? { ...line, picture: pictures[line.id] } : line));
   return { lines: [...kept, ...fresh], more: null };
 }
 
@@ -36,6 +38,8 @@ function step(live, kind, data) {
       return { ...turn, story: (turn.done ? "" : turn.story) + (data.text || ""), done: false };
     case "withdrawn": return live && { ...live, story: "", done: false };
     case "told": return { ...turn, story: data.text || "", done: true };
+    // A few words of it were put right after a second reading.
+    case "corrected": return live && { ...live, story: data.text || live.story };
     default: return live;
   }
 }
@@ -60,11 +64,16 @@ function readDice(text) {
   return note && { what: note[1], sum: "", total: "", result: note[2], won: null };
 }
 
+/* Who plays somebody of the party. */
+const playedBy = (one) => (one.player ? `Played by ${one.player}`
+  : one.companion ? "Companion, played by the storyteller" : "");
+
 /* Whose turn it is in a fight, or null when anybody may act. */
 const onTurn = (state) => state?.fight?.order?.find((one) => one.now) || null;
 
 /* Why nothing can be sent now, or "" when it can. */
-function whyNot({ state, online, sending, slow, length, me }) {
+function whyNot({ state, online, elsewhere, sending, slow, length, me }) {
+  if (elsewhere) return "Nothing can be sent to this campaign now. Your text is kept.";
   if (!state) return "Opening the table…";
   if (!online) return "The connection is lost. Your text is kept while the page tries again.";
   if (!state.mine.length) return "You have no character yet. Ask your Game Master for one.";
@@ -116,6 +125,7 @@ function page() {
   let live = null;
   let whispers = [];      // whispers that the log does not hold yet
   let online = false;
+  let elsewhere = false;  // the table plays a campaign without a seat for this device
   let ended = false;
   let sending = false;
   let slow = false;
@@ -130,9 +140,9 @@ function page() {
     node.append(...children);
     return node;
   }
-  function photo(address, alt = "") {
+  function photo(address, alt = "", more = {}) {
     if (typeof address !== "string" || !address.startsWith("/pictures/")) return null;
-    const image = make("img");
+    const image = Object.assign(make("img"), more);
     image.alt = alt;
     image.src = address;
     image.addEventListener("error", () => image.remove());
@@ -149,7 +159,7 @@ function page() {
   /* ---- Kept on this device: drafts and sent texts ---- */
 
   const memory = {
-    key: (name) => `table.${state.seat.id}.${name}`,
+    key: (name) => `table.${state.campaign}.${state.seat.id}.${name}`,
     get(name) {
       try { return JSON.parse(localStorage.getItem(this.key(name))); } catch { return null; }
     },
@@ -188,15 +198,37 @@ function page() {
   const atEnd = () => story.scrollHeight - story.scrollTop - story.clientHeight < 80;
   const toEnd = () => { story.scrollTop = story.scrollHeight; };
 
-  /* Follows new text only for a reader who is at the end. */
+  /* Follows new text only for a reader who is at the end. For everybody else the line at
+     the top stays where it is, also when a picture appears above it. In the turn that is
+     being told, which is drawn anew each time, that is the end of the last line before it. */
   function keepingPlace(draw, isNew = true) {
     const follow = atEnd();
     const before = story.scrollHeight;
+    const edge = story.getBoundingClientRect().top;
+    const inLog = [...$("log").children].find((node) => node.getBoundingClientRect().bottom > edge);
+    const read = follow ? null : inLog || $("log").lastElementChild;
+    const place = () => read.getBoundingClientRect()[inLog ? "top" : "bottom"];
+    const was = read && place();
     draw();
+    if (read?.isConnected) story.scrollTop += place() - was;
     const grew = story.scrollHeight > before;
     if (follow) toEnd();
     else if (grew && isNew) $("newest").hidden = false;
     if (grew && isNew && !wide.matches && body.dataset.view !== "story") $("news").hidden = false;
+  }
+
+  /* The picture of a turn comes later than its text, which stays as it is. */
+  function placePicture(one, picture) {
+    const now = JSON.stringify(picture ?? null);
+    if (one.picture === now) return;
+    one.picture = now;
+    one.node.querySelector(".enlarge")?.remove();
+    if (!picture) return;
+    const { address, alt, width, height } = picture;
+    const button = enlarging(address, alt, { loading: "lazy", width, height });
+    // It may only have been a short outage: the next state tries again.
+    button?.firstChild.addEventListener("error", () => { one.picture = undefined; });
+    one.node.append(...some(button));
   }
 
   function drawLog() {
@@ -217,6 +249,7 @@ function page() {
         one = { node, text: line.text, kind: line.kind, who: line.who };
         shown.set(line.id, one);
       }
+      placePicture(one, line.picture);
       if (one.node === place) place = place.nextSibling;
       else $("log").insertBefore(one.node, place);
     }
@@ -250,7 +283,7 @@ function page() {
     button.disabled = true;
     const first = lines[0].id;
     try {
-      const answer = await fetch(`/api/log?before=${encodeURIComponent(first)}`);
+      const answer = await fetch(`/api/log?before=${encodeURIComponent(first)}&campaign=${state.campaign}`);
       if (!answer.ok) throw new Error();
       const older = (await answer.json()).log.filter((line) => line.id < first);
       if (lines.length && lines[0].id === first) {
@@ -261,6 +294,7 @@ function page() {
         drawLog();
         story.scrollTop = story.scrollHeight - fromEnd;
         if (!more && focused) story.focus({ preventScroll: true });
+        load();     // a picture may have changed meanwhile, and nothing told about these lines
       }
       button.textContent = "Earlier in the story";
     } catch {
@@ -295,6 +329,9 @@ function page() {
   const vital = (name, value, look, ...extra) =>
     make("div", look, null, make("dt", "", name), make("dd", "", value, ...extra));
 
+  /* A bite is a weapon to the rules, but nobody carries it. */
+  const isAttack = (item) => /^Bite( \(.+\))?$/.test(item);
+
   function drawSheet(me) {
     const kind = [me.race, me.class].filter(Boolean).join(" ");
     const about = [me.level ? `Level ${me.level}` : "", kind].filter(Boolean).join(" ");
@@ -323,13 +360,60 @@ function page() {
     })) : null;
     return make("article", "sheet", null, ...some(
       make("div", "top", null, ...some(photo(me.picture),
-        make("div", "", null, make("h2", "", me.name), ...some(about && make("p", "quiet", about))))),
+        make("div", "", null, make("h2", "", me.name), ...some(about && make("p", "quiet", about),
+          me.companion && make("p", "quiet", "A companion of the party"))))),
       vitals.childElementCount && vitals, bar, abilities,
       block("Trained in", list(me.skills, "words-list")),
-      block("Carries", list(me.items, "items")),
+      block("Attacks", list(asList(me.items).filter(isAttack), "items")),
+      block("Carries", list(asList(me.items).filter((item) => !isAttack(item)), "items")),
       block("Spells", words(asList(me.spells).join("\n"))),
       block("Features", words(asList(me.features).join("\n"))),
-      block("Notes", words(asList(me.notes).join("\n")))));
+      block(me.companion ? "What is known" : "Notes", words(asList(me.notes).join("\n"))),
+      me.companion && giveBack(me)));
+  }
+
+  function giveBack(me) {
+    const button = make("button", "", `Give ${me.name} back`);
+    button.type = "button";
+    button.addEventListener("click", () => {
+      $("handing-title").textContent = `Give ${me.name} back?`;
+      $("handing-text").textContent = "From now on the storyteller plays them again. " + (state.mine.length > 1
+        ? "Only your Game Master can give them back to you."
+        : "You leave the story until you have chosen somebody else to play.");
+      $("handing-problem").textContent = "";
+      $("handing").querySelector("form").onsubmit = (event) => { event.preventDefault(); handBack(me); };
+      $("handing").showModal();
+      $("keep").focus();
+    });
+    return button;
+  }
+
+  async function handBack(me) {
+    if ($("hand").disabled) return;
+    $("hand").disabled = true;
+    $("handing-problem").textContent = "";
+    let trouble = "";
+    try {
+      const answer = await fetch("/api/companion/back", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ character: me.id, campaign: state.campaign }),
+        redirect: "manual",
+        signal: AbortSignal.timeout(20000),
+      });
+      if (answer.type === "opaqueredirect") trouble = SIGN_IN;
+      else if (!answer.ok) trouble = (await answer.json().catch(() => ({}))).error || "That did not work. Try again.";
+    } catch {
+      trouble = "The table does not answer. Try again.";
+    }
+    $("hand").disabled = false;
+    $("handing-problem").textContent = trouble;
+    if (!trouble) {
+      $("handing").close();
+      document.querySelector('nav [data-view="sheet"]').focus();
+      say(`The storyteller plays ${me.name} again.`);
+    }
+    load();
   }
 
   function drawPerson(person, more) {
@@ -357,7 +441,7 @@ function page() {
 
     panel("people", [s.party, s.here, s.seats], () => some(
       s.party.length && make("section", "", null, make("h2", "", "Your party"),
-        make("ul", "", null, ...s.party.map((one) => drawPerson(one, one.player && `Played by ${one.player}`)))),
+        make("ul", "", null, ...s.party.map((one) => drawPerson(one, playedBy(one))))),
       make("section", "", null, make("h2", "", "Also here"), s.here.length
         ? make("ul", "", null, ...s.here.map((one) => drawPerson(one, one.text)))
         : make("p", "quiet", "Nobody else that you can see.")),
@@ -381,6 +465,11 @@ function page() {
 
   const scenePhoto = () => enlarging(state.scene_picture, "The scene");
 
+  /* A picture that was hidden or removed does not stay open either. */
+  function closeOldPicture() {
+    const address = $("picture").querySelector("img").getAttribute("src");
+    if ($("picture").open && !JSON.stringify([state, lines]).includes(address)) $("picture").close();
+  }
   function enlarge(address, name) {
     const image = $("picture").querySelector("img");
     image.src = address;
@@ -388,8 +477,8 @@ function page() {
     $("picture").setAttribute("aria-label", name);
     $("picture").showModal();
   }
-  function enlarging(address, name) {
-    const image = photo(address);
+  function enlarging(address, name, more) {
+    const image = photo(address, "", more);
     if (!image) return null;
     const button = make("button", "enlarge", null, image);
     button.type = "button";
@@ -449,7 +538,7 @@ function page() {
   const chosen = () => state?.mine.find((one) => key(one) === $("who").value) ?? null;
 
   function drawAct() {
-    const reason = ended ? "" : whyNot({ state, online, sending, slow, length: squeeze(field.value).length, me: chosen() });
+    const reason = ended ? "" : whyNot({ state, online, elsewhere, sending, slow, length: squeeze(field.value).length, me: chosen() });
     const can = !ended && reason === "";
     $("send").disabled = !can || !field.value.trim();
     $("reason").textContent = reason
@@ -551,7 +640,7 @@ function page() {
     const text = field.value.trim();
     const me = chosen();
     if (!text || !me || sending || ended
-        || whyNot({ state, online, sending, slow, length: squeeze(text).length, me })) return;
+        || whyNot({ state, online, elsewhere, sending, slow, length: squeeze(text).length, me })) return;
     // The same text after a lost answer keeps its request, so it can never count twice.
     const last = memory.get("sent");
     const again = last && !last.accepted && last.text === text && last.character === me.id && last.who === me.name;
@@ -571,7 +660,7 @@ function page() {
       const answer = await fetch("/api/act", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ character: sent.character, text, request: sent.request }),
+        body: JSON.stringify({ character: sent.character, text, request: sent.request, campaign: state.campaign }),
         redirect: "manual",
         signal: AbortSignal.timeout(20000),
       });
@@ -611,6 +700,15 @@ function page() {
 
   /* ---- The server ---- */
 
+  /* A character who is not in the story yet has a page of its own. */
+  async function waitsOutside(answer) {
+    if (answer.status !== 403 || !(await answer.json().catch(() => ({}))).waiting) return false;
+    ended = true;
+    stream?.close();
+    location.replace("/waiting");
+    return true;
+  }
+
   let loading = false;
   let loadAgain = false;
   let current = false;   // the state belongs to this connection
@@ -625,13 +723,17 @@ function page() {
       do {
         loadAgain = false;
         if (current) missed = [];
-        const answer = await fetch("/api/state",
+        const asked = lines[0]?.id;
+        const answer = await fetch(asked ? `/api/state?from=${asked}` : "/api/state",
           { cache: "no-store", redirect: "manual", signal: AbortSignal.timeout(20000) });
         if (answer.status === 401) { end(); return; }
+        if (await waitsOutside(answer)) return;
         signedOut = answer.type === "opaqueredirect";
+        elsewhere = answer.status === 409;
         if (!answer.ok) throw new Error();
         const fresh = await answer.json();
-        if (stream === from) take(fresh);
+        if (state && fresh.campaign !== state.campaign) { leave(); return; }
+        if (stream === from) take(fresh, asked);
         else loadAgain = true;
       } while (loadAgain && stream === from);
     } catch {
@@ -642,7 +744,7 @@ function page() {
     }
   }
 
-  function take(fresh) {
+  function take(fresh, asked) {
     const first = !state;
     for (const name of ["mine", "party", "here", "quests", "handouts", "known", "seats", "log", "exits"]) {
       if (!Array.isArray(fresh[name])) fresh[name] = [];
@@ -650,7 +752,7 @@ function page() {
     const hadMore = more;
     const before = newestId(lines);
     state = fresh;
-    const merged = mergeLog(lines, fresh.log);
+    const merged = mergeLog(lines, fresh.log, asked, fresh.older_pictures);
     const keptOlder = merged.lines.length > fresh.log.length;
     more = merged.more ?? (keptOlder ? hadMore : true);
     lines = merged.lines;
@@ -674,9 +776,19 @@ function page() {
     keepingPlace(() => { drawLog(); drawLive(); }, first ? false : newestId(lines) > before);
     if (first) { toEnd(); requestAnimationFrame(toEnd); }
     drawSide();
+    closeOldPicture();
     checkSent();
     watchWaiting();
     drawAct();
+  }
+
+  /* Another campaign is played, and this device has a seat there too. Nothing of this
+     one may stay on the page. */
+  function leave() {
+    ended = true;
+    stream?.close();
+    clearTimeout(retry);
+    location.reload();
   }
 
   /* The seat was given to another device, or taken away. */
@@ -694,6 +806,7 @@ function page() {
 
   // The table never sends a page elsewhere. A sign-in in front of it does when it runs out.
   const SIGN_IN = "Your sign-in has run out. Reload this page to sign in again. Your text is kept.";
+  const ELSEWHERE = "Another campaign is being played right now. This page keeps looking for yours.";
   let signedOut = false;
   let stream = null;
   let retry = 0;
@@ -708,7 +821,7 @@ function page() {
     online = false;
     current = false;
     missed = [];
-    $("link").textContent = signedOut ? SIGN_IN : state ? "Reconnecting…" : "Connecting…";
+    $("link").textContent = signedOut ? SIGN_IN : elsewhere ? ELSEWHERE : state ? "Reconnecting…" : "Connecting…";
     drawAct();
     clearTimeout(retry);
     retry = setTimeout(connect, wait);
@@ -724,7 +837,7 @@ function page() {
     missed = [];
     heard = Date.now();
     drawAct();
-    const mine = new EventSource("/api/events");
+    const mine = new EventSource(state ? `/api/events?campaign=${state.campaign}` : "/api/events");
     stream = mine;
     retry = setTimeout(() => { if (stream === mine) lost(); }, 15000);
     mine.addEventListener("open", async () => {
@@ -780,9 +893,13 @@ function page() {
   async function checkSeat() {
     try {
       const answer = await fetch("/api/state", { cache: "no-store", redirect: "manual" });
-      if (answer.status === 401) end();
+      if (answer.status === 401) { end(); return; }
+      if (await waitsOutside(answer)) return;
+      if (answer.ok && state && (await answer.json()).campaign !== state.campaign) { leave(); return; }
       signedOut = answer.type === "opaqueredirect";
-      if (signedOut) $("link").textContent = SIGN_IN;
+      elsewhere = answer.status === 409;
+      if (signedOut || elsewhere) $("link").textContent = signedOut ? SIGN_IN : ELSEWHERE;
+      drawAct();
     } catch { /* Not reachable: the next try comes by itself. */ }
   }
 
@@ -826,6 +943,10 @@ function page() {
     story: turnEvent("story"),
     withdrawn: turnEvent("withdrawn"),
     told: turnEvent("told"),
+    corrected(data) {
+      keepingPlace(() => { live = step(live, "corrected", data); drawLive(); }, false);
+      say(`A few words of the story were put right: ${(data.changed || []).join(" ") || data.text}`);
+    },
     status({ status, acting }) {
       if (!state) return;
       // Nothing but the pause can have changed then, and only the state tells.
@@ -866,6 +987,7 @@ function page() {
     if (following) $("newest").hidden = true;
   }, { passive: true });
   new ResizeObserver(() => { if (following) toEnd(); }).observe(story);
+  $("keep").addEventListener("click", () => $("handing").close());
   $("scene").addEventListener("click", () => enlarge(state.scene_picture, "The scene"));
   $("act").addEventListener("submit", (event) => { event.preventDefault(); send(); });
   $("who").addEventListener("change", () => { choose($("who").value); drawAct(); });
@@ -884,7 +1006,7 @@ function page() {
     send();
   });
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && !$("picture").open && body.dataset.view !== "story" && !wide.matches) {
+    if (event.key === "Escape" && !document.querySelector("dialog[open]") && body.dataset.view !== "story" && !wide.matches) {
       show("story");
       document.querySelector('nav [data-view="story"]').focus();
     }
@@ -920,7 +1042,7 @@ function page() {
 }
 
 if (typeof document === "undefined") {
-  module.exports = { mergeLog, step, unfinished, readDice, onTurn, whyNot, fate };
+  module.exports = { mergeLog, step, unfinished, readDice, onTurn, playedBy, whyNot, fate };
 } else {
   page();
 }
