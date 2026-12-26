@@ -6,7 +6,7 @@ import pytest
 import recorded
 from exam import SCENES, build
 
-from sakaki_gm.table import moves, prompts, store, world
+from sakaki_gm.table import moves, prompts, reading, store, world
 from sakaki_gm.table import questions as q
 
 
@@ -29,13 +29,13 @@ class At:
     def ref(self, name):
         return self.sheet.at(self.n(name)).ref
 
-    def picks(self, *picked):
-        """Judge A picks these."""
-        raw = [{"at": 1, "it": "nothing", "using": "nothing", "to": "nothing", "number": "1", "words": "", **one} for one in picked]
-        return q.settle_counts(q.which(self.scene, self.sheet, self.say)[2]({"moves": raw}), self.now)
+    def picks(self, *said):
+        """The reading, one entry for each part: what is done, and the words for it, to whom and with what."""
+        empty = {"it": "", "to": "", "using": "", "number": "1", "by": self.actor.id}
+        return q.settle_counts(reading.as_moves(self.sheet, [{**empty, "at": n, "does": does, **words} for n, (does, words) in enumerate(said, 1)], {}), self.now)
 
     def sees(self, *parts):
-        """Judge B sees this, one entry for each part."""
+        """The second judge sees this, one entry for each part."""
         return q.seen(q.read_parts({"parts": {str(number): {
             "does": does, **dict(zip(("it", "to"), names))}
             for number, (does, *names) in enumerate(parts, 1)}}, self.sheet, len(parts)))
@@ -58,7 +58,7 @@ def at(tmp_path):
 
 def test_the_list_has_what_the_hero_sees_and_nothing_hidden(at):
     t = at("search")
-    text = q.which(t.scene, t.sheet, "I pick up the silver bell.")[0][1]["content"]
+    text = q.different(t.scene, t.sheet, "I pick up the silver bell.")[0][1]["content"]
     assert "people: Tess (the one who acts) | " in text and "Barrel" in text and "The mill" in text
     assert "ilver bell" not in t.sheet.text()
     assert not any(line.name == "Silver bell" for line in t.sheet.rest)
@@ -87,61 +87,62 @@ def test_what_the_action_names_comes_first_when_there_is_no_room(at, monkeypatch
 
 def test_the_prompts_are_short(at):
     t = at("fight", "Bram", "I smash the soup bowl.")
-    for ask, most in ((q.which, 1300), (q.different, 900)):
+    for ask, most in ((reading.read, 2000), (q.different, 900)):
         messages, schema, _ = ask(t.scene, t.sheet, t.say)
         assert sum(prompts.estimate_tokens(m["content"]) for m in messages) < most and json.dumps(schema)
 
 
-def test_only_moves_that_make_sense_are_offered(at):
-    t = at("inn")
-    assert not {"let go", "give up"} & set(q.offered(t.scene, t.sheet))
-    assert "rest an hour" in q.offered(t.scene, t.sheet)
+def test_only_what_makes_sense_is_offered(at):
+    offered = reading.offered(at("inn").scene)
+    assert "rests" in offered and not {"frees", "surrenders", "kills helpless"} & set(offered)
+
+
+def test_nobody_rests_in_a_fight(at):
+    offered = reading.offered(at("fight").scene)
+    assert "surrenders" in offered and "rests" not in offered
 
 
 def test_a_move_is_read_into_what_the_code_does(at):
     t = at("inn", "Tess", "I hand Bram the bell.")
-    found = t.picks({"do": "give", "it": "Silver bell", "to": "Bram"})
+    found = t.picks(("hands over", {"it": "Silver bell", "to": "Bram"}))
     outcome = moves.play(t.db, t.scene, t.actor, found, random.Random(1))
     assert outcome["deeds"] and t.differ(found, t.sees(("gives", "Silver bell", "Bram"))) == (set(), set())
 
 
 @pytest.mark.parametrize("count, many", [("half", 10), ("all", 20), ("5", 5), ("three", 3), ("many", "?"), ("-3", "?"), ("²", "?")])
 def test_counts(at, count, many):
-    assert at("inn").picks({"do": "give", "it": "Gold pieces", "to": "Bram", "number": count})[0]["count"] == many
+    assert at("inn").picks(("hands over", {"it": "Gold pieces", "to": "Bram", "number": count}))[0]["count"] == many
 
 
 def test_what_is_not_on_the_list_is_missing(at):
     t = at("search")
-    missing = t.picks({"do": "take", "words": "silver bell"})[0]
+    missing = t.picks(("takes", {"it": "silver bell"}))[0]
     assert (missing["move"], missing["for"], missing["words"]) == ("missing", "take", "silver bell")
-    assert t.picks({"do": "take", "it": "Odile", "words": "Odile"})[0]["move"] == "missing"
-    assert t.picks({"do": "strike", "to": "Odile"})[0]["what"] == t.ids["Odile"]
 
 
-@pytest.mark.parametrize("raw", [None, [], {}, {"moves": 3}, {"moves": [3]}, {"moves": [{"do": "fly"}]}, {"moves": []}])
+@pytest.mark.parametrize("raw", [None, [], {}, {"parts": 3}, {"parts": {"1": 3}}, {"parts": {"1": {"does": "flies"}}}])
 def test_an_answer_that_is_none_is_asked_again(at, raw):
     t = at("inn")
-    with pytest.raises(prompts.InvalidAnswer):
-        q.read_moves(raw, t.sheet)
     with pytest.raises(prompts.InvalidAnswer):
         q.read_parts(raw, t.sheet, 1)
 
 
 def test_odd_values_do_no_harm(at):
     t = at("inn")
-    odd = {"do": "give", "at": "x", "it": 99, "using": True, "to": "x", "number": None, "words": "a hat"}
-    assert q.read_moves({"moves": [odd] * 9}, t.sheet)[0]["move"] == "missing"
+    odd = {"does": "hands over", "it": 99, "using": True, "to": ["x"], "number": None, "by": 4}
+    said = reading.read(t.scene, t.sheet, t.say)[2]({"reading": {"1": odd}})
+    assert reading.as_moves(t.sheet, said, {})[0]["move"] == "missing"
     assert q.seen(q.read_parts({"parts": {"1": {"does": "hits", "it": -1, "to": "x"}, "2": {"does": "gives"}}}, t.sheet, 2)) == set()
 
 
 def test_talk_and_looks_change_nothing(at):
     t = at("inn")
-    assert t.differ(t.picks({"do": "say", "to": "Odile"}, {"do": "look"}, {"do": "try"}), t.sees()) == (set(), set())
+    assert t.differ(t.picks(("says", {"to": "Odile"}), ("looks", {}), ("tries", {})), t.sees()) == (set(), set())
 
 
 def test_a_table_chopped_or_a_person_struck_is_a_difference_that_matters(at):
     t = at("inn", "Tess", "I chop the table.")
-    struck = t.picks({"do": "strike", "it": "Odile", "using": "Dagger"})
+    struck = t.picks(("hits", {"it": "Odile", "using": "Dagger"}))
     only_a, only_b = t.differ(struck, t.sees(("breaks", "Oak table")))
     assert only_a == {("hurt", t.ids["Odile"])} and only_b == {("broken", t.ref("Oak table"))}
     other = q.as_moves(only_b, struck, t.actor, t.now, {})
@@ -152,21 +153,21 @@ def test_a_table_chopped_or_a_person_struck_is_a_difference_that_matters(at):
 
 def test_leaving_and_sleeping_matter_and_an_hour_does_not(at):
     t = at("inn")
-    assert t.differ(t.picks({"do": "go", "to": "The mill"}), t.sees(("leaves",))) == (set(), set())
-    assert t.differ(t.picks({"do": "sleep the night"}), t.sees())[0] == {("sleeps the night",)}
-    assert t.differ(t.picks({"do": "rest an hour"}), t.sees()) == (set(), set())
+    assert t.differ(t.picks(("sets out", {"to": "The mill"})), t.sees(("leaves",))) == (set(), set())
+    assert t.differ(t.picks(("sleeps", {})), t.sees())[0] == {("sleeps the night",)}
+    assert t.differ(t.picks(("rests", {})), t.sees()) == (set(), set())
 
 
 def test_a_new_place_keeps_its_words(at):
-    assert at("inn").picks({"do": "go", "words": "the old tower"})[0]["to"] == "the old tower"
+    assert at("inn").picks(("sets out", {"to": "the old tower"}))[0]["to"] == "the old tower"
 
 
 def test_a_spell_finds_its_target(at):
     t = at("Snikket stands there", "Bram", "I cast Sacred Flame at Snikket.")
-    cast = t.picks({"do": "cast", "it": "Sacred Flame", "to": "Snikket"})
+    cast = t.picks(("casts", {"it": "Snikket", "using": "Sacred Flame"}))
     assert (cast[0]["spell"], cast[0]["what"]) == ("Sacred Flame", t.ids["Snikket"])
     assert t.differ(cast, t.sees(("hits", "Snikket"))) == (set(), set())
-    assert t.picks({"do": "cast", "it": "Cure Wounds"})[0]["what"] == t.ids["Bram"]
+    assert t.picks(("casts", {"using": "Cure Wounds"}))[0]["what"] == t.ids["Bram"]
 
 
 def test_the_small_questions_read_only_fixed_choices(at):
@@ -193,7 +194,7 @@ def test_somebodys_notes_reach_only_the_question_about_them(at):
     odile = t.scene.by_id(t.ids["Odile"])
     odile.data["notes"] = "She sold her brother."
     assert "sold her brother" in q.what_now("Tess", odile, "x", [])[0][1]["content"]
-    for ask in (q.which(t.scene, t.sheet, "x"), q.different(t.scene, t.sheet, "x"), q.surely_here(t.scene, "x"),
+    for ask in (reading.read(t.scene, t.sheet, "x"), q.different(t.scene, t.sheet, "x"), q.surely_here(t.scene, "x"),
                 q.how_hard(t.scene, t.actor, "x", {"move": "say", "what": None, "to": odile.id}, "talks")):
         assert "sold her brother" not in str(ask[0])
 
@@ -211,37 +212,39 @@ def test_the_last_of_a_thing_with_a_state_can_be_used_up(at, count):
     world.check(before, world.look(t.db, t.scene.people), spent)
 
 
-def test_a_slip_in_the_form_is_put_right(at):
-    """Seen with real models: the weapon stood where the person belongs, and the like."""
+def test_what_the_second_judge_sees_is_put_in_its_place(at):
     t = at("fight")
-    snikket, dagger, bowl = t.ids["Snikket"], t.ref("Dagger"), t.ref("Soup bowl")
-    for picked in ({"it": "Dagger", "to": "Snikket"}, {"it": "Dagger", "to": "Snikket", "using": "Dagger"},
-                   {"it": "Greatclub", "to": "Snikket", "using": "Dagger"}, {"it": "Snikket", "using": "Dagger"}):
-        struck = t.picks({"do": "strike", **picked})[0]
-        assert (struck["what"], struck["with"]) == (snikket, dagger)
-    broken = t.picks({"do": "break", "it": "Dagger", "to": "Soup bowl", "using": "Dagger"})[0]
-    assert (broken["what"], broken["with"]) == (bowl, dagger)
-    assert t.picks({"do": "grab", "it": "Soup bowl"})[0]["move"] == "take"
-    assert [move["move"] for move in t.picks({"do": "shove"}, {"do": "go"}, {"do": "use"})] == ["look"]
-    assert len(t.picks({"do": "say", "to": "Snikket"}, {"do": "say", "to": "Snikket", "at": 2})) == 1
+    snikket = t.ids["Snikket"]
     assert t.sees(("hits", "Greatclub", "Snikket")) == {("hurt", snikket)}
     assert t.sees(("hits", "Greatclub")) == {("broken", t.ref("Greatclub"))}
     assert t.sees(("takes", "Dagger"), ("gives", "Greatclub", "Tess"), ("leaves",), ("words", "Snikket")) == {("leaves this place",)}
 
 
+def test_a_reading_becomes_what_is_done(at):
+    t = at("fight")
+    snikket, dagger = t.ids["Snikket"], t.ref("Dagger")
+    for words in ({"it": "Snikket", "using": "Dagger"}, {"it": "Snikket"}):  # the own weapon when none is named
+        struck = t.picks(("hits", words))[0]
+        assert (struck["what"], struck["with"]) == (snikket, dagger)
+    assert t.picks(("kicks", {"it": "Snikket"}))[0]["with"] is None
+    assert [move["move"] for move in t.picks(("pushes over", {}), ("sets out", {}), ("drinks potion", {}))] == ["look"]
+    assert len(t.picks(("says", {"to": "Snikket"}), ("says", {"to": "Snikket"}))) == 1
+    assert [move["move"] for move in t.picks(("readies", {"it": "Dagger"}), ("hits", {"it": "Snikket"}))] == ["strike"]
+    assert t.picks(("readies", {"it": "Greatclub"}))[0]["move"] == "take", "what another holds is taken"
+
+
 def test_a_recording_still_fits_when_the_list_has_grown(at):
     t = at("inn")
-    messages, schema, read = q.which(t.scene, t.sheet, t.say)
-    raw = {"moves": [{"at": 1, "do": "give", "it": t.n("Silver bell"), "number": "1", "to": t.n("Bram"), "using": "nothing", "words": ""}]}
-    said = recorded.to_names(raw, messages, "moves")
-    assert (said["moves"][0]["it"], said["moves"][0]["to"], said["moves"][0]["using"]) == ("Silver bell", "Bram", "nothing")
+    raw = {"reading": {"1": {"does": "hands over", "it": "bell", "number": "1", "to": "Bram", "using": ""}}}
+    messages, _schema, _read = reading.read(t.scene, t.sheet, t.say)
+    kept = {"reading": {"mark": recorded.mark(messages), "said": recorded.to_names(raw, messages, "reading")}}
     world.add(t.db, {"person": t.ids["Tess"]}, "Apple")
     t.db.commit()
     t.look("Tess", "I wait.")
-    messages, schema, read = q.which(t.scene, t.sheet, t.say)
-    played = recorded.Playback({"moves": {"mark": recorded.mark(messages), "said": said}})
-    move = played.ask_json(messages, schema, read).value[0]
-    assert (move["what"], move["to"]) == (t.ref("Silver bell"), t.ids["Bram"]) and not played.old
+    messages, schema, read = reading.read(t.scene, t.sheet, t.say)
+    played = recorded.Playback(kept)
+    said = played.ask_json(messages, schema, read).value[0]
+    assert (said["does"], said["it"], said["to"]) == ("hands over", "bell", "Bram") and not played.old
     messages[0] = {**messages[0], "content": messages[0]["content"] + "Something new."}
     played.ask_json(messages, schema, read)
-    assert played.old == {"moves"}
+    assert played.old == {"reading"}

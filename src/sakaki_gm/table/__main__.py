@@ -38,7 +38,7 @@ def _arguments(argv):
     parser.add_argument("--model", action="append", required=True,
                         help="may be given several times, best first; NAME@none sends reasoning_effort")
     parser.add_argument("--by-list", action="store_true",
-                        help="a trial: two judges pick moves over the list of the world, instead of the referee")
+                        help="a trial: actions are read part by part and looked up on the list of the world, instead of the referee")
     parser.add_argument("--first-words", type=float, default=30,
                         help="seconds to wait for a model before asking the next one")
     parser.add_argument("--seat", action="append", default=[], metavar="PLAYER=CHARACTER[,CHARACTER]",

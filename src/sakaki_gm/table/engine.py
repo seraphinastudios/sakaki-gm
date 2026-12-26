@@ -248,7 +248,7 @@ class TurnEngine:
             return self._finish(turn_id)
 
     def _by_list(self, scene, actor, controls: set[int], action: str, choice: int | None) -> tuple:
-        """Who acts and their moves, from two judges or from the button that the player took."""
+        """Who acts and their moves, from the reading and the second judge or from the button that the player took."""
         search.remember(self.db, scene, action)
         decider = deciding.Decider(self.db, scene, actor, action, self.teller, self.asks_twice, controls)
         waiting = self._choices.pop(actor.id, None)
@@ -260,13 +260,13 @@ class TurnEngine:
             found = options[choice][1]
             if who is not actor:
                 decider = deciding.Decider(self.db, scene, who, action, self.teller, self.asks_twice)
-            # The story follows the button, not the unclear text. For talk and tries it needs the words.
-            deed = any(move["move"] not in (*moves.FREE, "try") for move in found)
+            # The story follows the button, not the unclear text. Only for talk and tries it needs the words.
+            deed = any(move["move"] not in (*moves.FREE, "try") for move in found) or all(move["move"] == "look" for move in found)
             decider.does = f"{options[choice][0]}." if deed else does
         try:
             if choice is None:
                 found = decider.decide()
-            done = decider.finish(found, sure=choice is not None)
+            done = decider.finish(found)
         except deciding.Ask as ask:
             self._choices[actor.id] = action, ask.options, decider.actor.id, decider.does
             raise
