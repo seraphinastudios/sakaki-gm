@@ -1668,12 +1668,20 @@ def _things_for_gm(scene: Scene) -> list[str]:
     return found[:MOST_AROUND]
 
 
+def _meant_thing(things: list[dict], words: set[str]) -> dict | None:
+    """The one of these things that the words name: "lantern" and "old brass lantern" are the brass
+    lantern. What everybody sees goes before what is hidden."""
+    named = [(thing, set(_words(thing["name"]))) for thing in things] if words else []
+    for fits in (lambda name: words == name, lambda name: words < name, lambda name: name < words):
+        found = [thing for thing, name in named if name and fits(name)]
+        found = [thing for thing in found if not thing.get("hidden")] or found
+        if found:
+            return found[0] if len({thing["name"].casefold() for thing in found}) == 1 else None
+    return None
+
+
 def _listed(scene: Scene, words: set[str]) -> dict | None:
-    """The one thing on the list of this place that these words name: "lantern" is the brass lantern."""
-    fitting = [thing for thing in scene.things if words and words <= set(_words(thing["name"]))]
-    exact = [thing for thing in fitting if words == set(_words(thing["name"]))]
-    seen = [thing for thing in exact or fitting if not thing["hidden"]] or exact or fitting
-    return seen[0] if len({thing["name"].casefold() for thing in seen}) == 1 else None
+    return _meant_thing(scene.things, words)
 
 
 def _lies_here(scene: Scene, words: set[str], secret: bool = True) -> str:
@@ -1752,8 +1760,9 @@ def _read_item(raw: dict, scene: Scene, actor: Person, controls: set[str], actio
             return None
         if shown["when"] != "always":
             found |= {"when": shown["when"], "check": shown["check"]}
-    if listed:
-        return {**found, "name": listed["name"], "who": actor.name, "id": None}
+    # Somebody here may have just this thing. Then it is theirs that changes hands, and not a second one.
+    if listed := listed or _meant_thing([item for p in scene.visible if not p.party for item in p.items], words):
+        return {**found, "name": listed["name"], "who": actor.name, "id": listed["id"]}
     # The referee knows all secrets, so its name for the thing keeps only words that players know now.
     stories = [line["message"] for line in scene.lines if line["speaker"] == "GM"]
     seen = set(_words(" ".join([*(scene.facts[r["fact"]] for r in verdict["reveals"]), *scene.known, *stories,

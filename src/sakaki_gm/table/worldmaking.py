@@ -35,7 +35,7 @@ from pathlib import Path
 
 from sakaki_gm.db import get_db
 from sakaki_gm.object_graph_db import create_object_link
-from sakaki_gm.table import gm_actions, making, search, store
+from sakaki_gm.table import gm_actions, making, prompts, search, store
 from sakaki_gm.table import world as world_list
 from sakaki_gm.table.gm_actions import PRESETS
 from sakaki_gm.table.making import _printable, _short
@@ -131,7 +131,7 @@ text: one sentence, only what the opening or the place tells them.
 ASK_THINGS = PUBLIC + f"""
 What stands or lies at THE PLACE? Heroes may use everything on this list, and nothing else.
 things: {STANDING[0]} to {STANDING[1]} plain things that surely belong there: furniture, tools, dishes, food, something to
-climb, burn, tie or hide behind. Also what its text already names. No weapon, money, key, letter or
+climb, burn, tie or hide behind. Also what its text already names. No weapon, money, key, potion, letter or
 treasure, no people or animals, and no door.
 name: one to three words, such as "oak table". text: at most ten words: how it looks.
 owner: whose it is, or "{NOBODY}".
@@ -182,7 +182,7 @@ where: the one place where it is now, or the person who has it. It fits "where_n
 hidden: true when nobody sees it without searching. spot: where exactly it is hidden there, in at most ten words, else "".
 owner: whose it really is, or "{NOBODY}".
 opens: for a key the door it opens, else "{NOTHING}".
-lost: true only for the thing that "where_now" is about.
+lost: true only for the thing that "where_now" is about. A person is no thing: then it is false for all.
 """
 ASK_SECRETS = SECRET + """
 people: everybody on the list once, as THE STORY needs them. Write full sentences of at most 18
@@ -614,8 +614,9 @@ def read_things(world: dict, place: str, raw) -> dict:
     taken = {known.casefold() for known in (*people, *_names(world["places"]))}
     for entry in _entries(raw, "things"):
         name = _name(entry.get("name"))
-        # A sword on the wall would be one without numbers.
-        if name and name.casefold() not in _THINGS and name.casefold() not in taken and len(things) < STANDING[1]:
+        # A sword on the wall would be one without numbers, and a potion would heal.
+        dear = name.casefold() in _THINGS or _weapon(name) not in ("", "Net") or prompts._is_wealth(set(_words(name)))
+        if name and not dear and name.casefold() not in taken and len(things) < STANDING[1]:
             things.setdefault(name.casefold(), {
                 "name": name, "text": _field(entry, "text", 120), "sort": world_list.PLAIN, "place": place,
                 "owner": _meant(entry.get("owner"), people)})
@@ -702,7 +703,10 @@ def check_things(world: dict, matters: list[dict]) -> dict:
               "things": [thing for thing in world["things"] if thing["name"].casefold() not in names]}
     if lost:
         # The one sentence that all secrets are written from comes from the list, not from the model.
-        story = {**world["story"], "where_now": _whereabouts(next(thing for thing in found if thing["lost"]))}
+        # Only of somebody who has vanished the list cannot say where the story keeps them.
+        now, said = _whereabouts(next(thing for thing in found if thing["lost"])), world["story"]["where_now"]
+        missing = {word for person in world["people"] if person.get("gone") for word in _words(person["name"])}
+        story = {**world["story"], "where_now": f"{now} {said}" if missing & set(_words(said)) else now}
         result |= {"story": story, "truth": _truth(story)}
     return result
 
@@ -1101,6 +1105,7 @@ class Maker:
                 return None
             if draft.questions is None:
                 draft.questions = stage.ask(draft.world)
+                stage.size = max(len(draft.questions), 1)
 
             def ask(questions, think):
                 teller.patiently(_ask_all, teller, questions, draft.answers, think)

@@ -78,7 +78,9 @@ class Turn:
 
 def _still_there(now: world.List, item: dict) -> bool:
     """Whether a thing can still change hands, or the Game Master took it or its holder away."""
-    return item["holder"] in now.people and (item["change"] == "gets" or now.has(item["holder"], item["id"]))
+    if item["change"] == "gets":
+        return item["holder"] in now.people and (not item["id"] or any(held.thing == item["id"] for held in now.things))
+    return item["holder"] in now.people and now.has(item["holder"], item["id"])
 
 
 def turn_changes(now: world.List, people: list, outcome: dict, tally: rules.Tally, left=()) -> list[dict]:
@@ -97,10 +99,10 @@ def turn_changes(now: world.List, people: list, outcome: dict, tally: rules.Tall
             to = {"person": item["to_id"]} if item.get("to_id") in by_id else {"place": place}
             changes.append({"do": "hand", "who": who, "thing": item["id"], "to": to, "amount": item.get("amount", 1)})
         # A thing that lies here is this thing, and not a second one.
-        elif there := next((h for h in now.lying(place) if h.name.casefold() == item["name"].casefold()), None):
+        elif there := next((h for h in now.lying(place) if h.thing == item["id"] or not item["id"] and h.name.casefold() == item["name"].casefold()), None):
             changes.append({"do": "pick up", "who": who, "place": place, "thing": there.thing})
         elif held := next(((p.id, i["id"]) for p in people if p.visible and not p.party for i in p.items
-                           if i["name"].casefold() == item["name"].casefold()), None):
+                           if i["id"] == item["id"] or not item["id"] and i["name"].casefold() == item["name"].casefold()), None):
             changes.append({"do": "hand", "who": held[0], "thing": held[1], "to": {"person": who}, "amount": 1})
         else:
             changes.append({"do": "get", "who": who, "name": item["name"]})
@@ -558,6 +560,11 @@ class TurnEngine:
         facts = [scene.facts[fact] for fact in outcome["facts"] if fact in scene.facts]
         true = judge.check_facts(
             scene, actor, action, outcome, facts, plans.for_checker(self.db, scene, outcome))
+        # The storyteller read this, so nobody made it up.
+        there = outcome["move_to"] and world.place_id(self.db, outcome["move_to"])
+        things = prompts.around(world.things_at(self.db, there) if there else [] if outcome["move_to"] else scene.things)
+        if things:
+            true.append(f"At this place there are also: {', '.join(things)}.")
         asked = judge.check_messages(scene, story, true)
 
         def read_along(line):
