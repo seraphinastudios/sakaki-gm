@@ -214,8 +214,6 @@ class TurnEngine:
                 if not verdict:
                     search.remember(self.db, scene, action)
                     verdict = self._verdict(scene, actor, mine, action)
-                    verdict = prompts.answered_from_afar(
-                        scene, action, verdict, store.known_names(self.db, scene)) or verdict
                 if not verdict["possible"]:
                     raise rules.refusal(verdict, actor.name)
                 if scene.fight or _strikes(verdict, scene):
@@ -266,6 +264,8 @@ class TurnEngine:
                 beside.drop()
         if view is None:
             return verdict
+        if view["afar"] and not verdict["move"]:
+            return {**prompts.no_verdict(""), "possible": False, "reason": rules.NOT_HERE, "who": view["afar"]}
         if view["does"] and verdict["reason"] in rules.REFUSALS:
             # The judge took out what the referee refuses. What is left may be fine.
             rest = view["does"]

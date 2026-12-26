@@ -204,6 +204,11 @@ def statements(db) -> set[str]:
     return found
 
 
+def _dump(db) -> list[str]:
+    """The whole file without the search, which can be made again at any time."""
+    return [line for line in db.iterdump() if "table_search" not in line]
+
+
 def _hit_points(db) -> dict[str, int]:
     return {person.name: person.hp for person in store.load_scene(db).people}
 
@@ -312,12 +317,14 @@ def play(line: dict, said: dict, folder: Path) -> dict:
         game = TurnEngine(db, path, Models(line["say"], said), rng=Luck(line.get("luck", "good") == "good"))
         game.played = {ids["Tess"], ids["Bram"]}
         before, things, points = statements(db), holdings(db), _hit_points(db)
-        rolls, refused = [], False
+        rolls, refused, whole = [], False, _dump(db)
         try:
             rolls = game.take_turn(ids[line["who"]], {ids[line["who"]]}, line["say"]).outcome["rolls"]
         except rules.TurnRefused:
             refused = True
         happened = statements(db) - before | vanished_or_doubled(things, holdings(db))
+        if refused and _dump(db) != whole:
+            happened.add("the refusal left something behind")
         for name, now in _hit_points(db).items():
             if now != points[name]:
                 happened.add(f"{name} is {'hurt' if now < points[name] else 'healed'}")

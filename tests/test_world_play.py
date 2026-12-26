@@ -9,11 +9,11 @@ import time
 from contextlib import nullcontext
 
 import pytest
-from table_campaign import campaign
+from table_campaign import campaign, sees
 
 from sakaki_gm import item_db
 from sakaki_gm.object_graph_db import create_object
-from sakaki_gm.table import companions, engine, prompts, rules, store, world
+from sakaki_gm.table import companions, engine, judge, prompts, rules, store, world
 from sakaki_gm.table.teller import Answer, NoAnswer
 
 SEED = int(os.environ.get("SEED") or random.randrange(10**6))
@@ -284,6 +284,7 @@ def test_a_story_is_told_again_when_the_game_master_changed_what_it_tells_of(tmp
     ("I ask Odile for my dagger.", False),
     ("I grab my dagger and throw it.", False),
     ("I throw my knife at the target.", False),
+    ("I drop my dagger belt.", False),
     ("I raise my mug and drink.", False),
     ("I raise my hand to the dagger.", False),
     ("I show my friends the dagger on the wall.", False),
@@ -311,7 +312,7 @@ def test_what_a_hero_gave_away_is_gone(tmp_path, action, refused):
         assert answer({dagger["id"]}) is None
 
 
-@pytest.mark.parametrize("action, refused", [
+@pytest.mark.parametrize("action, asks", [
     ("I ask Odile what she thinks of this place.", True),
     ("Odile, what do you think?", True),
     ('"Odile, what do you think?"', True),
@@ -321,23 +322,25 @@ def test_what_a_hero_gave_away_is_gone(tmp_path, action, refused):
     ("I look for Odile.", False),
     ("Where is Odile?", False),
 ])
-def test_nobody_answers_from_another_place(tmp_path, action, refused):
+def test_the_judge_says_whether_somebody_elsewhere_is_spoken_to(tmp_path, action, asks):
     _game, db, ids, _rng = table(tmp_path, 1)
-    names = store.known_names(db, store.load_scene(db))
-    reacts = {**prompts.no_verdict(""), "reaction": {"character": "Odile"}}
 
-    def answer(verdict=reacts, known=names, **changes):
+    def view(face=True, leaves=False, **changes):
         scene = store.load_scene(db)
         scene.location = "The inn"
         for key, value in {"visible": False, "here": False, "place": "The far mill", **changes}.items():
             setattr(scene.by_id(ids.odile), key, value)
-        return prompts.answered_from_afar(scene, action, verdict, known)
+        tess = scene.by_id(ids.tess)
+        asked = "face_to_face" in judge.judge_schema(scene, action)["properties"]
+        assert asked == ("Odile stood here" in judge.judge_messages(scene, tess, action)[0]["content"])
+        said = judge.read_view(sees(action, face_to_face=face, leaves=leaves), scene, tess, {"Tess"}, action)
+        return asked, said["afar"]
 
-    said = answer()
-    assert (str(rules.refusal(said, "Tess")) if said else "") == ("Odile is not here." if refused else "")
-    assert answer(place="The inn, common room") is answer(place="The inn entrance") is answer(place="") is None
-    assert answer(here=True) is answer(lurks=True) is answer(known={}) is None  # not for the players to learn
-    assert answer({**reacts, "reaction": None}) is answer({**reacts, "move": {"place": "The far mill"}}) is None
+    assert view() == (asks, "Odile" if asks else "")
+    assert view(face=False)[1] == view(leaves=True)[1] == ""
+    for change in ({"place": "The inn, common room"}, {"place": "The inn entrance"}, {"place": ""},
+                   {"here": True}, {"lurks": True}, {"known_as": ""}):  # the last three are not for the players to learn
+        assert view(**change) == (False, "")
 
 
 def test_a_refused_turn_leaves_nothing_behind(tmp_path):

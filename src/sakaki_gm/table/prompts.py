@@ -20,7 +20,6 @@ from sakaki_gm.table.rules import (
     NO_REST,
     NO_SLOT,
     NOBODY_THERE,
-    NOT_HERE,
     NOT_THEIRS,
     NOT_THEIR_TURN,
     REFUSALS,
@@ -1919,28 +1918,30 @@ def uses_what_is_gone(scene: Scene, actor: Person, controls: set[str], action: s
             name = _stems(item["name"])
             # "My trusty dagger", but not "my friends the dagger". Another blade of theirs will do as well.
             if item["id"] in given and name and not any(word.endswith(name[-1]) for word in owned) and re.match(
-                    rf"(?:(?!(?:the|an?|to|at|of|on|in|and|with|from|for)\b)\w+\s+){{0,2}}?{re.escape(name[-1])}s?\b(?!['’])",
+                    rf"(?:(?!(?:the|an?|to|at|of|on|in|and|with|from|for)\b)\w+\s+){{0,2}}?{re.escape(name[-1])}s?\b"
+                    # and not "my dagger belt"
+                    r"(?=\s*(?:$|[^\w\s'’])|\s+(?:a[st]|to|into|onto|on|in|and|from|for|over|through|against|behind|under|away|aside|"
+                    r"down|out|off|up|with|while|until|then|but|so|across|towards?|like)\b)",
                     uses[1], re.IGNORECASE):
                 return {**no_verdict(""), "possible": False, "reason": NOT_THEIRS}
     return None
 
 
-def answered_from_afar(scene: Scene, action: str, verdict: dict, met: dict[int, str]) -> dict | None:
-    """Refuses to speak to somebody whom the list has at another place. The action has to address
-    them, and the referee to let them react, so talking about them or going there is fine. ``met``
-    says by which names the players know people. Whoever hides, here or there, is not given away."""
-    person = verdict["possible"] and not verdict["move"] and scene.by_name((verdict["reaction"] or {}).get("character"))
-    if not person or person.party or person.here or person.lurks or person.id not in met or not (
-            person.place and scene.location) or person.name in [entry["character"] for entry in verdict["appears"]]:
+def addressed_from_afar(scene: Scene, action: str) -> Person | None:
+    """Whom the action addresses although the list has them at another place. Only somebody the
+    players have met, and nobody who hides, here or there: that is not for the players to learn."""
+    if not scene.location or _addressed([p for p in scene.people if p.party or p.here], action):
         return None
-    there, here = set(_words(person.place)), set(_words(scene.location))
-    if there <= here or here <= there or same_area(person.place, scene.location) or same_area(
-            scene.location, person.place):
-        return None  # another corner of the same place
-    if _addressed([p for p in scene.people if p.party or p.here], action) or not _addressed(
-            [replace(person, name=met[person.id])], action):
-        return None
-    return {**no_verdict(""), "possible": False, "reason": NOT_HERE, "who": met[person.id]}
+    here = set(_words(scene.location))
+    for person in scene.people:
+        there = set(_words(person.place))
+        if (person.known_as and there and not (person.party or person.here or person.lurks)
+                # Not another corner of the same place.
+                and not (there <= here or here <= there or same_area(person.place, scene.location)
+                         or same_area(scene.location, person.place))
+                and _addressed([replace(person, name=person.known_as)], action)):
+            return person
+    return None
 
 
 def _really_missing(thing: str, actor: Person) -> None:
