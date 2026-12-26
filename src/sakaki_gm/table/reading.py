@@ -224,9 +224,8 @@ def look_up(listed: q.Sheet, action: str, wanted: dict[str, list[str]]) -> tuple
 def _price(words: str, name: str) -> str:
     """How many of the coins. What can't be read for sure, such as "a hundred gold", stays so, and is asked about."""
     said = [word for word in re.findall(r"\d+|[^\W\d]+", words.casefold()) if word not in ("the", "my", "of")]
-    digits = [word for word in said if word.isdigit()]
-    if digits:
-        return digits[0] if len(digits) == 1 else "some"
+    if said and said[0].isdigit():
+        return "some" if any(word.isdigit() or word in ("hundred", "thousand", "dozen") for word in said[1:]) else said[0]
     known = {word.removesuffix("s") for word in (*prompts._words(name), "coin", "piece")}
     plain = said and q._count(said[0]) != "?" and all(word.removesuffix("s") in known for word in said[1:])
     return said[0] if plain else "some"
@@ -235,7 +234,7 @@ def _price(words: str, name: str) -> str:
 def _deeds(listed: q.Sheet, reading: list[dict], known: dict[str, str | None]) -> list[dict]:
     """What is done in each part, with lines of the list in place of the words."""
     actor, found = listed.actor, []
-    held = {line.ref for line in listed.lines if line.kind == "mine"}
+    held, took = {line.ref for line in listed.lines if line.kind == "mine"}, {}
 
     def meant(one: dict, key: str) -> q.Line | str | None:
         lines, phrase = choices(listed, one["does"], key), one[key]
@@ -250,7 +249,9 @@ def _deeds(listed: q.Sheet, reading: list[dict], known: dict[str, str | None]) -
 
     for one in reading:
         does, it, to, tool = one["does"], meant(one, "it"), meant(one, "to"), meant(one, "using")
-        do, number = _DOES[does][1], one["number"] or "all"  # "his coins" are all of them
+        do = _DOES[does][1]
+        # "His coins" are all of them, and "I give them to Bram" is as many as were just taken.
+        number = one["number"] or do == "give" and isinstance(it, q.Line) and took.get(it.ref) or "all"
         if it == ABSENT:
             raise TurnRefused(NOBODY)
         if it == THING:  # a match, a stool, a wall
@@ -263,7 +264,7 @@ def _deeds(listed: q.Sheet, reading: list[dict], known: dict[str, str | None]) -
             raise TurnRefused("One after the other, please. Who gets how many?")
         elif does in ("hands over", "drinks potion") and one["to"] and not to:  # never on the floor or for the hero in place of a king
             raise TurnRefused(NOBODY)
-        elif does == "hands over" and it and to and holds(to, it):
+        elif does == "hands over" and it and to and holds(to, it) and it.ref not in held:
             continue  # they have it
         elif does == "hands over" and it and to and it.ref not in held:  # "I hand Bram the lantern from the counter"
             add(one, "take", it, number=number)
@@ -273,6 +274,7 @@ def _deeds(listed: q.Sheet, reading: list[dict], known: dict[str, str | None]) -
             do, to = "take", None
         if do == "take" and it:
             held.add(it.ref)
+            took[it.ref] = number
         if does == "more":
             continue
         if do in ("look", "claim", "try"):

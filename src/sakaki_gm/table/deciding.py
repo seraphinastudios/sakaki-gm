@@ -134,7 +134,8 @@ class Decider:
                 or move["move"] == "try" and (blow or any(one["move"] == "cast" for one in found) or fight and deeds)
                 or move["move"] == "say" and fight and deeds
                 # Bram has the rope already.
-                or move["move"] == "give" and held and move["to"] is not None and self.now.root(held.holder) == f"person {move['to']}")
+                or move["move"] == "give" and held and move["to"] is not None and self.now.root(held.holder) == f"person {move['to']}"
+                and not any(one["move"] == "take" and one["what"] == move["what"] for one in kept))
             if not idle:
                 kept.append(move)
         return kept or [{"move": "look", "part": 1}]

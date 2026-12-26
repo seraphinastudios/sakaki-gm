@@ -1100,7 +1100,7 @@ def test_what_was_just_taken_is_passed_on(play):
 
 @pytest.mark.parametrize("words, count", [
     ("10gp", "10"), ("the ten coins", "ten"), ("a coin", "a"), ("a gold piece", "a"), ("all my gold", "all"), ("half of my gold pieces", "half"), ("fifty coins", "some"),
-    ("zwei Münzen", "some"), ("a hundred gold pieces", "some"), ("a few coins", "some"), ("two hundred gold", "some"), ("twenty five gold", "some"), ("", "some")])
+    ("zwei Münzen", "some"), ("a hundred gold pieces", "some"), ("a few coins", "some"), ("two hundred gold", "some"), ("twenty five gold", "some"), ("half of my 20 gold pieces", "some"), ("all but 5 coins", "some"), ("5 hundred", "some"), ("my 2 Goldmünzen", "2"), ("", "some")])
 def test_a_price_is_read_or_asked_about(words, count):
     assert reading._price(words, "Gold pieces") == count
 
@@ -1194,3 +1194,20 @@ def test_who_buys_a_mace_does_not_get_the_one_of_bram(play):
     t = play()
     judges = Judges([{"does": "buys", "it": "Mace", "to": "Odile", "using": "2 Gold pieces"}], None)
     assert "no Mace in sight" in str(t.refused(judges, "I buy a mace from Odile for 2 gold pieces."))
+
+
+@pytest.mark.parametrize("sees", [None, [("takes", "Gold coins", "", "5"), ("gives", "Gold coins", "Bram")]])
+@pytest.mark.parametrize("number, many", [("5", 5), ("half", 10)])
+def test_as_many_are_passed_on_as_were_taken(play, sees, number, many):
+    t = play("Snikket lies there")
+    if sees:
+        sees = [("takes", "Gold coins", "", number), sees[1]]
+    t.do(Judges([{"does": "takes", "it": "Gold coins", "number": number}, {"does": "hands over", "it": "Gold coins", "to": "Bram"}], sees),
+         "I take some of the gold coins. I give them to Bram.")
+    assert t.has("Bram", "Gold coins") == many and t.has("Tess", "Gold coins") == 0
+
+
+def test_what_is_taken_and_given_back_is_back(play):
+    t = play("inn, Odile has a rope")
+    t.do(Judges([{"does": "takes", "it": "Rope"}, {"does": "hands over", "it": "Rope", "to": "Odile"}], None), "I take the rope. I give it back to Odile.")
+    assert t.has("Odile", "Rope") == 1 and t.has("Tess", "Rope") == 0
