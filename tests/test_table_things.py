@@ -45,6 +45,8 @@ def played(tmp_path, *more):
     create_object(db, "inn", "The inn", "location")
     create_object(db, "mill", "The mill", "location")
     create_object_link(db, "route", "inn", "mill")
+    with db:
+        world.put(db, ids.odile, "inn")
     assert things.prepare(db) is None, "nothing was told yet"
     game.take_turn(ids.tess, {ids.tess}, "I sit down.")
     return game, db, ids
