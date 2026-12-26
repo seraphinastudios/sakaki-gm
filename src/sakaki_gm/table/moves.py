@@ -210,7 +210,7 @@ class _Hand(Sight):
         """A thing in this person's own hands."""
         held = self.thing(person, thing)
         if (who := self.holder(held)) is not person:
-            raise Cannot(f"{who.name} has the {held.name}." if who else f"{person.name} does not have the {held.name}.")
+            raise Cannot(f"{who.name} has the {held.name}, not {person.name}." if who else f"{person.name} does not have the {held.name}.")
         return held
 
     def someone(self, person: Person, who) -> Person:

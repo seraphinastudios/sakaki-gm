@@ -14,7 +14,7 @@ from sakaki_gm.table.teller import Answer, NoAnswer
 
 # A question is known by one key of its answer.
 KINDS = {"moves": "moves", "parts": "changes", "how_hard": "hard", "secret": "secret", "surely": "here",
-         "made_of": "left", "like": "like", "meant": "meant", "does": "now"}
+         "made_of": "left", "like": "like", "meant": "meant", "does": "now", "deed": "deed"}
 
 
 def kind(schema: dict) -> str:

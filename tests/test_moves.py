@@ -100,7 +100,7 @@ def test_a_thing_is_handed_over(inn):
     outcome = play(db, ids.tess, {"move": "give", "what": ids.rope, "to": ids.bram, "count": 2})
     assert has(db, ids.tess)["rope"] == 1 and has(db, ids.bram)["rope"] == 2
     assert moves.told(store.load_scene(db), outcome) == ["Tess gives Bram 2 × rope."]
-    assert refused(db, ids.tess, {"move": "give", "what": ids.nails, "to": ids.odile}) == "Bram has the nails."
+    assert refused(db, ids.tess, {"move": "give", "what": ids.nails, "to": ids.odile}) == "Bram has the nails, not Tess."
     # Only Bram's player decides about it.
     assert "Bram decides" in refused(db, ids.tess, {"move": "take", "what": ids.nails})
 

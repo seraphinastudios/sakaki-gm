@@ -173,7 +173,7 @@ class TurnEngine:
         # Whether the judges pick moves over the list, or the referee of before decides.
         self.by_list = False
         # The buttons that wait for a player: who, the action, what each of them does, and which hero does it.
-        self._choices: dict[int, tuple[str, list, int, str | None]] = {}
+        self._choices: dict[int, tuple[str, list, int]] = {}
         self._check: Question | None = None
         self.emit = emit
         self.rng = rng or random.SystemRandom()
@@ -253,21 +253,21 @@ class TurnEngine:
         decider = deciding.Decider(self.db, scene, actor, action, self.teller, self.asks_twice, controls)
         waiting = self._choices.pop(actor.id, None)
         if choice is not None:
-            said, options, hero, does = waiting or ("", [], 0, None)
+            said, options, hero = waiting or ("", [], 0)
             who = scene.by_id(hero)
             if said != action or not 0 <= choice < len(options) or who is None or hero not in {actor.id, *controls}:
                 raise TurnRefused("Things have changed since. Please say it again.")
             found = options[choice][1]
             if who is not actor:
                 decider = deciding.Decider(self.db, scene, who, action, self.teller, self.asks_twice)
-            decider.does = does
+            decider.does = f"{options[choice][0]}."  # the story follows the button, not the text that was unclear
         else:
             try:
                 found = decider.decide()
             except deciding.Ask as ask:
-                self._choices[actor.id] = action, ask.options, decider.actor.id, decider.does
+                self._choices[actor.id] = action, ask.options, decider.actor.id
                 raise
-        done = decider.finish(found)
+        done = decider.finish(found, sure=choice is not None)
         return decider.actor, {**prompts.no_verdict(""), "moves": done, "does": decider.does, "lost": decider.lost}
 
     def _as_if_here(self, actor, who, action: str) -> bool:

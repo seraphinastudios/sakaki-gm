@@ -116,12 +116,19 @@ class Decider:
         if any(move["move"] == "missing" and move["for"] == "cast" for move in first):
             raise TurnRefused(_SENTENCES[UNKNOWN_SPELL].format(name=self.actor.name))
         found = self.tidy(q.settle_counts(self.on_the_list(first), self.now), parts)
+        touched = {effect[1] for _kind, effect, _many in parts.values() if effect[1:]}
+        for move in found:
+            held = self.now.find(move["what"]) if isinstance(move.get("what"), str) else None
+            if move["move"] == "strike" and held and (held.sort == "money" or move["what"] not in touched and not self.named(held.name)):
+                raise TurnRefused("There is nobody like that here.")  # never a thing in place of a goblin
+            if move["move"] == "use" and held and move["what"] not in touched and self.is_unnamed(move["what"], alone=True):
+                raise self.not_there(move["words"])
         for move in found:
             if move.get("count") == "?":
                 move["count"] = next((q.of_parts(parts, self.now).get(one, "?") for one in q.effects([move], self.actor, self.now)), 1)
                 if move["count"] == "?":
                     raise TurnRefused(f"How many of the {self.name(move['what'])}? Please say it with a number.")
-        if parts and {kind for kind, _effect, _many in parts.values()} == {"claim"} and all(move["move"] in ("say", "look") for move in found):
+        if parts and {kind for kind, _effect, _many in parts.values()} == {"claim"} and all(move["move"] in ("say", "look", "search", "missing") for move in found):
             return [{**move, "move": "claim"} for move in found]
         return found
 
@@ -235,6 +242,8 @@ class Decider:
                 # To hold somebody is not to tie them up too, unless a rope is named.
                 or move["move"] == "tie" and kept and kept[-1]["move"] == "grab" and kept[-1]["what"] == move["what"] and not (
                     tool and set(prompts._words(tool.name)) & set(prompts._words(self.action)))
+                # They are there already.
+                or move["move"] == "go" and len(found) > 1 and world._same(str(move["to"])) == self.now.party
                 # A place that is no way on the list, and nobody leaves: a corner of this one.
                 or move["move"] == "go" and move["to"] not in shown and parts and not leaves
                 # A stool that is in the way: nobody needs to have it.
@@ -245,28 +254,30 @@ class Decider:
                 or move["move"] == "break" and self.scene.fight and self.unnamed(move) and any(one["move"] == "strike" for one in found)
                 # Bram has the rope already.
                 or move["move"] == "give" and held and move["to"] is not None and self.now.root(held.holder) == f"person {move['to']}")
+            if move["move"] == "rest" and any(sees == "sleeps" for sees, _effect, _many in parts.values()):
+                move = {**move, "how": "night"}
             if not idle:
                 kept.append(move)
         return kept or [{"move": "look", "part": 1}]
 
-    def is_unnamed(self, ref) -> bool:
+    def named(self, name: str) -> bool:
+        said = set(prompts._words(self.action))
+        return any(word in said or len(word) > 3 and any(len(one) > 3 and (one in word or word in one) for one in said)
+                   for word in prompts._words(name))
+
+    def is_unnamed(self, ref, alone: bool = False) -> bool:
         """The action names something else on the list, but not this thing or place. A model that finds
-        no line for a wall takes the oak table. When nothing at all is named, code can't tell."""
+        no line for a wall takes the oak table. When nothing at all is named, code can't tell, and only ``alone`` counts it."""
         line = next((one for one in self.sheet.lines if one.ref == ref), None)
         if not line or line.kind in ("person", "away", "spell"):
             return False
-        said = set(prompts._words(self.action))
-
-        def named(name: str) -> bool:
-            return any(word in said or len(word) > 3 and any(len(one) > 3 and (one in word or word in one) for one in said)
-                       for word in prompts._words(name))
-
+        said, named = set(prompts._words(self.action)), self.named
         if named(line.name) or line.kind != "way" and said & _IT:
             return False
         held = self.now.find(ref) if line.kind != "way" else None
         if held and held.sort == "money":
             return False
-        return any(named(one.name) for one in self.sheet.lines)
+        return alone or any(named(one.name) for one in self.sheet.lines)
 
     def unnamed(self, move: dict) -> bool:
         """Judge A took one thing for another: the oak table for a wall, or the gold pieces for a chest of gold."""
@@ -344,15 +355,18 @@ class Decider:
 
     # --- the small questions ---
 
-    def finish(self, found: list[dict]) -> list[dict]:
-        """Everything that these moves need to know, asked side by side."""
+    def finish(self, found: list[dict], sure: bool = False) -> list[dict]:
+        """Everything that these moves need to know, asked side by side. ``sure``: the player took a button."""
         found = [dict(move) for move in found]
         asked: list[tuple[Question, object]] = []
 
         def ask(what: tuple, then) -> None:
             asked.append((self.ask(what), then))
 
+        deed = []
         try:
+            if not sure and all(move["move"] in ("say", "look") for move in found):
+                ask(q.any_deed(self.actor, self.action), deed.append)
             for move in found:
                 # What somebody says who gives up is no threat and no lie.
                 if move["move"] != "say" or all(one["move"] != "give up" for one in found):
@@ -363,6 +377,8 @@ class Decider:
         finally:
             for question, _then in asked:
                 question.drop()
+        if deed == [True]:  # else the story tells what never happened
+            raise TurnRefused(f"What exactly does {self.actor.name} do, and with what? Please say it in other words.")
         if gone := next((move for move in found if move["move"] == "missing"), None):
             before = found[:found.index(gone)]
             if all(move["move"] in moves.FREE for move in before):

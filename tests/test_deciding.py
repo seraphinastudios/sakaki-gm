@@ -722,7 +722,7 @@ def test_only_what_both_judges_saw_is_done_when_nothing_settles_it(play):
     t = play()
     judges = Judges([{"do": "say", "to": "Odile"}, {**GIVE, "at": 2, "to": "Odile"}], [("words", ""), ("takes", "Mace")], meant={"meant": "neither"})
     ask = t.refused(judges, "I greet Odile. I show her my silver bell and mace.")
-    assert [label for label, _ in ask.options] == ["Tess talks to Odile and gives the Silver bell to Odile"]
+    assert [label for label, _ in ask.options] == ["Tess gives the Silver bell to Odile"]
 
 
 def test_how_much_is_taken_counts_also_when_some_is_passed_on(play):
@@ -790,3 +790,57 @@ def test_a_purse_that_nobody_showed_is_on_no_list(play):
     scene = store.load_scene(t.db)
     text = deciding.Decider(t.db, scene, scene.by_id(t.ids["Tess"]), "I steal Snikket's gold coins.", Judges([])).sheet.text()
     assert "Gold coins" not in text
+
+
+@pytest.mark.parametrize("say, move", [("I drink my healing potion.", "say"), ("We all set off along the road.", "say"), ("I lay my mace down.", "look")])
+def test_a_deed_that_no_move_says_is_never_played_as_talk(play, say, move):
+    t = play()
+    judges = Judges([{"do": move}], [("words", "")], deed={"deed": "does something"})
+    assert "What exactly does Tess do" in str(t.refused(judges, say))
+    judges = Judges([{"do": move}], [("words", "")], deed={"deed": "only talks"})
+    t.do(judges, "I wonder whether to drink my potion.")
+    assert "nobody leaves this place" in judges.story and "deed" in judges.asked
+
+
+def test_the_story_follows_the_button(play):
+    t = play()
+    say = "I keep three gold pieces for myself, and Bram gets the others."
+    judges = Judges([{"do": "give", "it": "Gold pieces", "to": "Bram", "number": "17"}], [("gives", "Gold pieces", "Bram", "all")])
+    ask = t.refused(judges, say)
+    t.do(judges, say, choice=[label for label, _ in ask.options].index("Tess gives all 20 Gold pieces to Bram"))
+    assert "keep three" not in judges.story and "Tess gives all 20 Gold pieces to Bram." in judges.story
+
+
+def test_a_goblin_who_is_not_here_is_never_swapped_for_a_thing(play):
+    t = play()
+    for thing in ("Gold pieces", "Oak table"):
+        for sees in ((), [("breaks", "Gold pieces")]):
+            said = t.refused(Judges([{"do": "strike", "it": thing, "using": "Dagger"}], sees), "I attack the goblin with my dagger.")
+            assert "nobody like that here" in str(said)
+
+
+def test_a_potion_that_the_hero_does_not_have_is_not_drunk(play):
+    t = play()
+    said = t.refused(Judges([{"do": "use", "it": "Silver bell", "words": "healing potion"}], [("drinks", "")]), "I drink my healing potion.")
+    assert "no healing potion in sight" in str(said)
+
+
+def test_small_slips_of_the_second_unseen_set(play):
+    t = play()
+    t.do(Judges([{"do": "take", "it": "Dagger", "to": "Oak table"}], [("gives", "Dagger")]), "I lay my dagger on the oak table.")
+    assert t.has("The inn", "Dagger") == 1
+    t.do(Judges([{"do": "give", "it": "Gold pieces", "to": "The mill", "number": "2"}], [("gives", "Gold pieces", "", "2")]), "I leave two gold pieces here.")
+    assert t.has("The inn", "Gold pieces") == 2
+    t.do(Judges([{"do": "take", "words": "mug"}, {"do": "give", "at": 2, "words": "mug"}], [("takes", ""), ("gives", "")],
+                here={"kind": "plain", "surely": True}), "I take a mug. I put it in my bag.")
+    assert t.has("Tess", "mug") == 1
+    judges = Judges([{"do": "go", "to": "The inn"}, {"do": "rest an hour", "at": 2}], [("sleeps", ""), ("sleeps", "")])
+    t.do(judges, "We camp here. We stay for the night.")
+    assert "no time" not in judges.story and "long rest" in str(t.db.execute("SELECT outcome FROM table_turns ORDER BY id DESC").fetchone()[0])
+
+
+def test_a_spell_by_its_name_in_another_field_is_found(play):
+    t = play("Snikket stands there")
+    judges = Judges([{"do": "cast", "to": "Snikket", "words": "sacred flame"}], [("casts", "Snikket")])
+    t.do(judges, "I use scared flame on the goblin.", who="Bram")
+    assert "Sacred Flame" in judges.story
