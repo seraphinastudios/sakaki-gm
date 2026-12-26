@@ -1530,7 +1530,8 @@ def _handed(scene: Scene, actor: Person, controls: set[str], action: str, thing:
             (p for p in mine if p is not to), key=lambda p: (not _called(p, named), p is not actor))
         for whole in (True, False):  # "the silver key" before any other key
             for giver in givers:
-                for item in giver.items:
+                # Of two keys, the one that the referee named.
+                for item in sorted(giver.items, key=lambda i: not thing <= set(_stems(i["name"]))):
                     name = _stems(item["name"])
                     if not to.party and not thing & set(name):
                         continue  # "a dagger thrust" and "my dagger between the ribs" are no gifts

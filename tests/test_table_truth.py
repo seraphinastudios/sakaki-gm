@@ -164,6 +164,16 @@ def test_a_gift_to_somebody_of_the_story_is_theirs(tmp_path, action):
     assert names(db, ids.tess) == [] and "Dagger" in names(db, ids.odile)
 
 
+@pytest.mark.parametrize("to", ["Odile", "Bram"])
+def test_of_two_keys_the_named_one_goes(tmp_path, to):
+    def keys(db, ids):
+        for name in ("iron key", "silver key"):
+            give(db, ids.tess, name)
+
+    _done, db, ids, _script = one(tmp_path, f"I give {to} the key.", verdict(item=thing("silver key", "gives")), ready=keys)
+    assert names(db, ids.tess) == ["Dagger", "iron key"]
+
+
 # --- blows ------------------------------------------------------------------------------
 
 
