@@ -8,18 +8,19 @@ A line of the exam:
 
 - ``name``, ``scene`` (see ``SCENES``), ``who`` acts and what they ``say``;
 - ``after``: every statement about the world that is true after the turn and was not before, see
-  ``statements``. Nothing else may have changed, and nothing may vanish or double;
-- ``rolls``: dice that must be among those of the turn;
+  ``statements``. No other statement may be new, and nothing may vanish or double. How many hit points
+  a blow costs and which spell slots are left is not said here: the tests of the rules know that;
+- ``rolls``: all dice of the turn, without what they show;
 - ``refused``: true when it can be no turn, "maybe" when a refusal is as good. Otherwise it must be played;
 - ``luck``: "good" or "bad", how the dice of this turn fall;
 - ``told``: the story of the turn before, and ``secrets`` that wait to be found;
-- ``known``: why the program fails here today. Such a line must fail. Once it passes, ``known`` goes.
+- ``known``: why the program fails here today, and ``today``: what comes of the line instead. Anything
+  else is an error, also when it is worse. Once the line passes, both go.
 """
 from __future__ import annotations
 
 import json
 import random
-import threading
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -35,7 +36,7 @@ from sakaki_gm.table.engine import TurnEngine
 from sakaki_gm.table.teller import Answer, NoAnswer
 
 HERE = Path(__file__).parent
-KEYS = {"name", "scene", "who", "say", "after", "rolls", "refused", "luck", "told", "secrets", "known"}
+KEYS = {"name", "scene", "who", "say", "after", "rolls", "refused", "luck", "told", "secrets", "known", "today"}
 PLACES = ("The inn", "The mill", "The docks")
 
 
@@ -185,21 +186,20 @@ def holdings(db) -> dict[tuple[str, str], int]:
 def statements(db) -> set[str]:
     """What is so in the campaign file. Each fact has one sentence at a time, so a changed fact brings a new one."""
     scene = store.load_scene(db)
-    found = {f"the party is at {scene.location}"} | {f"the players know: {fact}" for fact in scene.known}
+    found = {f"the party is at {scene.location}", "a fight goes on" if scene.fight else "nobody fights"} | {f"the players know: {fact}" for fact in scene.known}
     for (holder, thing), count in holdings(db).items():
         found.add(f"{holder} {'has' if holder in SHEETS else 'holds'} {_count(thing, count)}")
     for person in scene.people:
         if not person.party:
             found.add(f"{person.name} is {'here' if person.visible else 'not here'}")
             found.add(f"{person.name} {'comes along as a captive' if person.along else 'is nobody’s captive'}")
+            found.add(f"{person.name} {'was attacked' if person.fought else 'was not attacked'}")
         else:
             found.add(f"{person.name} belongs to the party")
-        if person.dead:
-            found.add(f"{person.name} is dead")
-        elif person.down:
-            found.add(f"{person.name} lies there")
-        if person.state.get("surrendered"):
-            found.add(f"{person.name} gave up")
+        found.add(f"{person.name} {'is dead' if person.dead else 'lies there' if person.down else 'is up'}")
+        found.add(f"{person.name} {'gave up' if person.state.get('surrendered') else 'has not given up'}")
+        ills = sorted(ill["name"] for ill in person.state.get("conditions") or ())
+        found.add(f"{person.name} is {' and '.join(ills) or 'free of conditions'}")
     return found
 
 
@@ -207,16 +207,16 @@ def _hit_points(db) -> dict[str, int]:
     return {person.name: person.hp for person in store.load_scene(db).people}
 
 
-def check_things(before: dict, after: dict, gone: set[str]) -> None:
-    """Nothing vanishes and nothing doubles. What is broken or used up must be said to be."""
+def vanished_or_doubled(before: dict, after: dict) -> set[str]:
+    """What there is less or more of in the whole world, whoever holds it. What is new altogether
+    has a statement of its own by whoever holds it."""
     was, now = Counter(), Counter()
-    for (_holder, thing), count in before.items():
-        was[thing] += count
-    for (_holder, thing), count in after.items():
-        now[thing] += count
-    for thing in was:
-        expected = was[thing] - (thing.lower() in gone)
-        assert now[thing] == expected, f"{thing}: there were {was[thing]}, there should be {expected}, and there are {now[thing]}"
+    for held, found in ((before, was), (after, now)):
+        for (_holder, thing), count in held.items():
+            found[thing] += count
+    return {f"{_count(thing, was[thing] - now[thing])} {'is' if was[thing] - now[thing] == 1 else 'are'} gone"
+            for thing in was if now[thing] < was[thing]} | {
+        f"there is more {thing.lower()} than before" for thing in was if now[thing] > was[thing]}
 
 
 # --- playing a line ---------------------------------------------------------------------
@@ -239,15 +239,14 @@ class Luck(random.Random):
 class Models:
     """Gives the answers that were typed in, each to its question.
 
-    ``referee`` may be a list when it was asked again after a broken answer. ``again`` is the
-    second, thinking round of both. Without it nobody thought it over in time.
+    ``referee`` may be a list when it was asked again after a broken answer. The second, thinking
+    round of both never came in time.
     """
 
     def __init__(self, action: str, said: dict):
         self.referee = said.get("referee", {})
         self.referee = [verdict(**raw) for raw in (self.referee if isinstance(self.referee, list) else [self.referee])]
         self.action, self.said = action, said
-        self.judged = threading.Event()
 
     def aside(self):
         return self
@@ -273,23 +272,15 @@ class Models:
         asked = schema["properties"]
         if "reaction" in asked:
             if think:
-                again = self.said.get("again")
-                if again is None:
-                    raise NoAnswer("nobody could think it over in time")
-                return Answer(read({**verdict(**again), **self.view(self.said["judge"])}), "fake", "here")
-            for number, raw in enumerate(self.referee):
-                if number:
-                    self.judged.wait(5)  # by then the judge has answered, too
+                raise NoAnswer("nobody could think it over in time")
+            for raw in self.referee:
                 try:
                     return Answer(read(raw), "fake", "here")
                 except prompts.InvalidAnswer as exc:
                     trouble = exc
             raise NoAnswer(str(trouble))
         if "strikes" in asked:
-            try:
-                return Answer(read(self.view(self.said.get("judge", {}))), "fake", "there")
-            finally:
-                self.judged.set()
+            return Answer(read(self.view(self.said.get("judge", {}))), "fake", "there")
         if "sentences" in asked:
             return Answer(read({"sentences": {}}), "fake", "there")
         if "event" in asked and "notes" in self.said:
@@ -302,8 +293,9 @@ class Models:
         return Answer(story, "fake", "here")
 
 
-def play(line: dict, said: dict, folder: Path) -> None:
-    """Plays one line of the exam with these answers. An AssertionError says what is wrong."""
+def play(line: dict, said: dict, folder: Path) -> dict:
+    """Plays one line of the exam with these answers, and says what came of it as a line would:
+    ``after``, ``rolls`` and ``refused``."""
     path = folder / "camp.db"
     db, ids = build(path, SCENES[line["scene"]], line.get("secrets", ()))
     try:
@@ -314,28 +306,25 @@ def play(line: dict, said: dict, folder: Path) -> None:
         game = TurnEngine(db, path, Models(line["say"], said), rng=Luck(line.get("luck", "good") == "good"))
         game.played = {ids["Tess"], ids["Bram"]}
         before, things, points = statements(db), holdings(db), _hit_points(db)
-        rolls, sentence = [], ""
+        rolls, refused = [], False
         try:
             rolls = game.take_turn(ids[line["who"]], {ids[line["who"]]}, line["say"]).outcome["rolls"]
-        except rules.TurnRefused as exc:
-            sentence = str(exc)
-        wants = line.get("refused", False)
-        assert wants == "maybe" or bool(sentence) == wants, f"refused: {sentence}" if sentence else "it was played"
-
-        happened = {statement for statement in statements(db) if statement not in before}
+        except rules.TurnRefused:
+            refused = True
+        happened = statements(db) - before | vanished_or_doubled(things, holdings(db))
         for name, now in _hit_points(db).items():
             if now != points[name]:
                 happened.add(f"{name} is {'hurt' if now < points[name] else 'healed'}")
         happened |= {f"the party rests until {'morning' if roll['name'] == 'long rest' else 'an hour has passed'}"
                      for roll in rolls if roll["kind"] == "rest"}
-        expected = set(line["after"])
-        gone = {words.removeprefix("the ").removesuffix(" is gone") for words in expected if words.endswith(" is gone")}
-        if gone:  # what is left of it may lie there
-            known = {thing.lower() for _holder, thing in things}
-            happened = {words for words in happened if " holds " not in words or any(thing in words for thing in known)}
-        assert happened == {words for words in expected if not words.endswith(" is gone")}
-        check_things(things, holdings(db), gone)
-        made = {rules.dice_line(roll).split(" — ")[0] for roll in rolls}
-        assert set(line.get("rolls", ())) <= made, f"the dice were {sorted(made)}"
+        return {"after": sorted(happened), "refused": refused,
+                "rolls": sorted({rules.dice_line(roll).split(" — ")[0] for roll in rolls
+                                 if roll["kind"] not in ("initiative", "fight over")})}  # a statement says so
     finally:
         db.close()
+
+
+def wanted(line: dict, came: dict) -> dict:
+    """What the line asks for, in the form of what ``came`` of it."""
+    return {"after": sorted(line["after"]), "rolls": sorted(line.get("rolls", ())),
+            "refused": came["refused"] if line.get("refused") == "maybe" else line.get("refused", False)}

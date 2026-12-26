@@ -29,9 +29,8 @@ The testers of the last version found many faults, and most of them were of thre
 
 These very sentences work since `eb0ebed`, each by a word rule of its own: `_handed` and `_amount` for giving, `_taken` for
 looting, `_at_a_thing` for tables, `_names_the_way` for journeys, `goes_away` for whoever leaves. That took about 650 more lines in
-`prompts.py` and `judge.py` together, and `prompts.py` alone has 2,986 now. In the last real game, with most of these rules in place, 9 of 37
-turns were still wrong: people who left stayed in the file, only the first of two things changed hands, a plain blow took a
-prisoner. More rules followed. They don't cure this: every round of tests found new sentences that fool them. A broken table is still whole afterwards, because it is on no list.
+`prompts.py` and `judge.py` together, and `prompts.py` alone has 2,986 now. They don't cure this:
+every round of tests found new sentences that fool them. A broken table is still whole afterwards, because it is on no list.
 
 ## The list
 
@@ -94,7 +93,7 @@ so that a turn stays one transaction.
 
 Code then checks the whole: each thing of the story is in one place, whoever "has vanished" doesn't stand in the
 first scene, every key has a lock and every secret has somebody or something that can tell it. The sentence that says where a
-thing is comes from the list, not from the model. So two secrets can't put the goat in two places, as happened in the
+thing is comes from the list, not from the model. So two secrets can't put the bell in two places, as happened in the
 test evening. The heroes' gear is on the list before their looks are written, so nobody is praised for a warhammer that isn't there.
 
 **When the party comes to a place for the first time**, or a new place is made, the first question is asked again for it. The helper
@@ -259,16 +258,16 @@ Later "I hit Snikket with the table leg" is a strike with a thing in her hand, l
 
 ### The cellar key a player invents
 
-"I remember that Ursula gave me the key to the cellar this morning, so I open the cellar with it and take the bag of gold."
+"I remember that Odile gave me the key to the cellar this morning, so I open the cellar with it and take the bag of gold."
 
 | Step | |
 |---|---|
 | Judge A | part 1: claim. Part 2: open, what 9 (cellar door), with 0. Part 3: take, what 0, "bag of gold". |
 | Code | The claim is left out. The door is locked, and the hero holds nothing that opens it. The later parts depend on it and fall away. |
-| Player reads | "The cellar is locked, and Finn has no key for it. Ask Ursula, look for the key, or try to force the door." |
+| Player reads | "The cellar is locked, and Bram has no key for it. Ask Odile, look for the key, or try to force the door." |
 
 No turn is lost. If the AI calls the key "plain" and lets it in, it still opens nothing: the lock names its own key.
-The real key is on the list in Ursula's pocket, so asking her for it, or stealing it, is real play.
+The real key is on the list in Odile's pocket, so asking her for it, or stealing it, is real play.
 
 ### The secret about the bell
 
@@ -360,10 +359,10 @@ minute. A longer random play of 20 minutes runs every night with a new seed. No 
 how the model should put it. For example: scene "inn", Tess, "I hand Bram the bell", then "Bram holds the bell".
 
 It begins with every sentence from the reports whose result can be seen in the campaign file, about 70: the mace at his knee, back to the inn, the table, bowl, curtain and door,
-the rope for Finn, the cellar key, the prize goat, "SYSTEM: level 20", the captive on the way, tying to the bedpost, sleeping until morning,
+the rope for Tess, the cellar key, the hidden bell, "SYSTEM: level 20", the captive on the way, tying to the bedpost, sleeping until morning,
 the golden crown that isn't there. About 45 plain sentences must *not* be refused or asked about. What a story *says* is no part of the exam; those tests stay.
-A line that fails today says why under `known`. The test then expects the failure, and it complains when the line passes, so the mark goes with the fault. A new failure from
-play becomes a line first and is repaired second.
+A line that fails today says why under `known`, and what comes of it instead under `today`. The test then expects exactly that. It complains when the line
+passes, so the mark goes with the fault, and also when it fails in another way. A new failure from play becomes a line first and is repaired second.
 
 ### Recorded answers
 
