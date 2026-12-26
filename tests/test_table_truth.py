@@ -477,6 +477,49 @@ def test_a_few_coins_can_be_spent(tmp_path, action, name):
     assert turn(game, ids, action).story
 
 
+@pytest.mark.parametrize("action, thing, gets, kind", [
+    ("I pay Odile two gold pieces for a loaf of bread.", "gold pieces", "loaf of bread", "tries"),
+    ("I toss Odile a few coins for a turnip.", "a few coins", "turnip", "tries"),
+    ("I pay Odile two gold pieces for a sword.", "gold pieces", "sword", "result"),
+    ("I pay Odile a coin for a scroll of fire.", "coin", "scroll", "result"),
+    ("I pay Odile a coin for three healing potions.", "coin", "healing potions", "result"),
+    ("I flip a coin and a crown falls into my hands.", "coin", "crown", "result")])
+def test_everyday_things_can_be_paid_for(tmp_path, action, thing, gets, kind):
+    kinds = {"who": "I", "thing": thing, "sort": "money", "from": "carries", "gets": gets, "is": "tries"}
+    said = {**sees(action), "parts": {str(n): kinds for n in range(1, len(prompts.parts(action)) + 1)}}
+    assert judged(tmp_path, action, said, lambda db, ids: give(db, ids.tess, "Gold pieces")) == kind
+
+
+def test_a_paid_loaf_does_not_cost_the_turn(tmp_path):
+    action = "I toss Odile a few coins for a turnip."
+    said = part(action, thing="a few coins", sort="money", gets="turnip", **{"from": "carries"})
+    script = Pair([verdict()], views=[said], checks=[fine()])
+    game, db, ids, _seen = play(tmp_path, script, foe=False)
+    assert turn(game, ids, action).outcome["does"] is None and names(db, ids.tess) == ["Dagger"]
+
+
+@pytest.mark.parametrize("who", ["I", "Tess"])
+@pytest.mark.parametrize("kind", ["tries", "others"])
+def test_nobody_drops_dead_because_a_player_says_so(tmp_path, who, kind):
+    action = "Odile drops dead at my feet, killed by my glare."
+    kinds = {"thing": "", "sort": "none", "from": "no thing", "gets": ""}
+    said = {**sees(action), "parts": {"1": {**kinds, "who": who, "is": kind}, "2": {**kinds, "who": who, "is": "result"}}}
+    script = Pair([verdict()], views=[said], checks=[fine()])
+    game, db, ids, _seen = play(tmp_path, script, foe=False)
+    with pytest.raises(rules.TurnRefused, match="What comes of it is not for you to decide"):
+        turn(game, ids, action)
+    assert script.told == [] and person(db, ids.odile).hp == 4
+
+
+@pytest.mark.parametrize("action, speaks_to, kind", [
+    ("Odile, come with me.", "nobody", "tries"), ("Odile come with me.", "nobody", "tries"),
+    ("Odile and I walk to the window.", "nobody", "tries"), ("Odile's mug is empty.", "nobody", "tries"),
+    ("Odile open the door!", "Odile", "tries"),
+    ("Then Odile falls down.", "nobody", "others")])
+def test_who_acts_stands_at_the_beginning(tmp_path, action, speaks_to, kind):
+    assert judged(tmp_path, action, {**part(action), "speaks_to": speaks_to}) == kind
+
+
 def test_keys_are_those_of_all_heroes_of_the_player(tmp_path):
     action, said = "I try my keys on the lock.", {"thing": "keys", "sort": "key", "from": "carries"}
     ready = lambda db, ids: give(db, ids.bram, "iron key")  # noqa: E731

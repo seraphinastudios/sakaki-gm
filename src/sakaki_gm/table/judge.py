@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 
+from sakaki_gm.rules_5e_equipment import DEFAULT_5E_EQUIPMENT
 from sakaki_gm.table import prompts, spells
 from sakaki_gm.table.rules import NO_REST, NOT_SEEN, REFUSALS, Tally, replay
 from sakaki_gm.table.store import Person, Scene
@@ -132,8 +133,8 @@ def read_view(raw, scene: Scene, actor: Person, mine: set[str], action: str) -> 
     spans = prompts.parts(action)
     if isinstance(kinds, dict):
         texts = {str(n): action[a:b] for n, (a, b) in enumerate(spans, 1)}
-        kinds = {n: _kind(part, scene, actor, mine, action, texts.get(n, "")) if isinstance(part, dict) else part
-                 for n, part in kinds.items()}
+        kinds = {n: _kind(part, scene, actor, mine, action, texts.get(n, ""), str(raw.get("speaks_to")))
+                 if isinstance(part, dict) else part for n, part in kinds.items()}
     if not isinstance(kinds, dict) or any(kinds.get(str(n)) not in KINDS for n in range(1, len(spans) + 1)):
         raise prompts.InvalidAnswer(f'"parts" must say one of {", ".join(KINDS)} for each number.')
     if raw.get("sleeps") not in RESTS or not all(isinstance(raw.get(key), bool) for key in FLAGS):
@@ -163,6 +164,10 @@ _SEEKS = re.compile(r"\b(?:ask|look|search|want|need|wish|where|wonder|hope|beg|
 # What must not come out of a player's memory.
 _WORTH = frozenset("key gold silver coin money purse gem jewel ruby diamond treasure map".split())
 _SMALL_CHANGE = frozenset("gold silver coin money purse".split())
+_WEAPONS = frozenset({"weapon", "sword", "blade", "armor", "armour"}) | {
+    prompts._words(entry["name"].split(",")[0])[-1].removesuffix("s")
+    for entry in DEFAULT_5E_EQUIPMENT if "weapon" in entry["properties"]}
+_PAYS = re.compile(r"\b(?:pay|buy|purchase|spend|rent|hire|order)s?\b|\bfor\b", re.IGNORECASE)
 _REQUEST = re.compile(r"\?|\bplease\b|\b(?:give|hand|pass|lend|throw|show|tell|bring) (?:me|us)\b", re.IGNORECASE)
 
 
@@ -183,7 +188,14 @@ def _single(text) -> set[str]:
     return {word.removesuffix("s") for word in prompts._words(text)}
 
 
-def _kind(part: dict, scene: Scene, actor: Person, mine: set[str], action: str, text: str = "") -> str | None:
+def _does(person: Person, text: str) -> bool:
+    """Whether a part of an action begins with this person as whoever does it."""
+    return bool(re.match(rf"\W*(?:(?:and|then|so|but|now|the)\s+)*(?:{prompts._name_pattern(person) or '(?!)'})\b"
+                         r"(?!['’]|\s+(?:and\s+)?(?:i|we|please|come)\b)\s+\w", text, re.IGNORECASE))
+
+
+def _kind(part: dict, scene: Scene, actor: Person, mine: set[str], action: str, text: str = "",
+          speaks_to: str = "") -> str | None:
     """What it is, also when the judge names somebody else and draws no conclusion from it."""
     kind, who = part.get("is"), set(prompts._words(str(part.get("who"))))
     # In a fight everybody has a turn of their own.
@@ -194,6 +206,9 @@ def _kind(part: dict, scene: Scene, actor: Person, mine: set[str], action: str, 
         return TRIES  # to ask for a thing is only talk
     if own and prompts.takes_what_is_there(scene, actor, text):
         return TRIES
+    if own and kind in (TRIES, OTHERS) and any(
+            p.name != speaks_to and _does(p, text) and not prompts._addressed([p], text) for p in _strangers(scene)):
+        return OTHERS  # "Odile drops dead at my feet" is not the hero's to try, whoever the judge takes for the subject
     if own and kind == OTHERS:
         kind = TRIES
     if own and kind == RESULT and _TIES.search(text) and any(
@@ -228,7 +243,10 @@ def _kind(part: dict, scene: Scene, actor: Person, mine: set[str], action: str, 
     gets = set(prompts._words(str(part.get("gets") or ""))) - {"no", "none", "nothing"}
     carried = set(prompts._words(items))
     lies_there = part.get("from") == "story" or part.get("from") == "plain" and sort in SORTS[:3]
-    return RESULT if gets and not gets & carried and not lies_there else kind
+    # Whoever pays for a loaf may say so. Whether they get it is told later.
+    buys = _PAYS.search(text) and set(prompts._words(part.get("thing"))[-1:]) & (prompts._MONEY | {"purse"}) and not (
+        _single(" ".join(gets)) & (_WORTH | _WEAPONS | {"scroll"}) or gets & prompts._POTION_WORDS)
+    return RESULT if gets and not gets & carried and not lies_there and not buys else kind
 
 
 def _what_counts(scene: Scene, actor: Person, action: str, kinds: list[str]) -> dict:

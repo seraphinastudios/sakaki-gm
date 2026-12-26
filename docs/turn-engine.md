@@ -143,12 +143,15 @@ Players say what their hero tries, and never what comes of it.
   tells it, no line of it is kept for the models, and it costs no turn in a fight.
 - **Declared results** ("I fall ill and die", "Odile gives me her purse", "I find a golden cup") don't count.
   The judge marks such parts, and an action that holds nothing else is refused.
+- **Others act for themselves.** A part that begins with somebody in view as the one who does it ("Odile drops dead") is never the
+  hero's own try, whatever the judge says, unless the hero speaks to them.
 - **The rest of the action happens**. `outcome["does"]` holds what counts, and only that reaches the models,
   now and in later turns. It is `None` when all of it counts. The page keeps what the player wrote. When
   nothing is left and no dice were called for, the action is refused.
 - **Things nobody has told of.** Money, keys, weapons, powers and the like cannot be taken or used before
-  a story or a sheet of the player's heroes names them (`not theirs`). A few coins may be spent without that, and to ask somebody
-  for a thing is only talk. The player hears that they can look or ask first.
+  a story or a sheet of the player's heroes names them (`not theirs`). Money may be spent or offered without that, whatever
+  the sum: no sheet changes by it, and what the other side says to it is told. To pay for something everyday is a try, too, but nobody just buys
+  money, a key, a potion, a map or a weapon. To ask somebody for a thing is only talk. The player hears that they can look or ask first.
 - **The reason is checked.** "That is for somebody else to decide" needs somebody else in the action.
 - **What a hero missed stays missed** for that hero at that place, until the party leaves or rests. Another hero
   may look, and the same hero may look for something else. A later roll is made as usual and finds nothing, as it
