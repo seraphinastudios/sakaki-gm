@@ -173,6 +173,15 @@ It matters when somebody would be hit, held or hurt, something changes hands, br
 
 This replaces the second, thinking round of the referee, which took up to 20 seconds and often came too late. Thinking stays for making worlds and for plans.
 
+### Solved sentences
+
+With `--meaning MODEL`, an embedding model of the same local server picks for each action the most similar of about 200 solved sentences
+(`examples.py`), and the reading sees them after its fixed examples. Without that model, or when it does not answer, only the fixed ones are there.
+They are written for this and share less than half of their words with any sentence of the exam, or the exam would measure nothing.
+When the judges disagree and the player takes a button, the action and the button's words are kept as one more solved sentence. They stay in
+`table_taught` in that campaign's own file, go only to its own models, and go away when the turn is taken back.
+A solved sentence shows how words were meant. It never says what is true, and code checks the moves as always.
+
 ### Not on the list
 
 A player's thing is not on the list. Code goes through these steps:

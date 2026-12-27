@@ -50,7 +50,7 @@ _TITLES = frozenset(
 )
 
 # Bookkeeping that may change after a turn without anybody losing work.
-_NOT_COMPARED = frozenset({"desk_occupancy", "session_state", "table_recap", "table_chapters", "table_plans", "table_vectors"})
+_NOT_COMPARED = frozenset({"desk_occupancy", "session_state", "table_recap", "table_chapters", "table_plans", "table_taught", "table_vectors"})
 
 
 def ensure_tables(db) -> None:
@@ -119,6 +119,11 @@ def ensure_tables(db) -> None:
     CREATE TABLE IF NOT EXISTS table_whispers (
         log_id INTEGER PRIMARY KEY REFERENCES log(id) ON DELETE CASCADE,
         seat_id INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS table_taught (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        text TEXT NOT NULL,
+        shown TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS table_recap (
         id INTEGER PRIMARY KEY CHECK (id = 1),

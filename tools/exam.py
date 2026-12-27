@@ -22,6 +22,7 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tests")]
 import exam  # noqa: E402
 from recorded import AsNow, Recorder  # noqa: E402
 
+from sakaki_gm.table.meaning import Meaning  # noqa: E402
 from sakaki_gm.table.teller import Model, NoAnswer, Teller  # noqa: E402
 
 
@@ -38,6 +39,7 @@ def main():
     parser.add_argument("--write", action="store_true")
     parser.add_argument("--show", action="store_true", help="print the answers to what went wrong")
     parser.add_argument("--as-now", action="store_true", help="the game without the list, to compare; nothing is written")
+    parser.add_argument("--meaning", default="", metavar="MODEL", help="an embedding model of the same server, to show the most similar solved sentences")
     args = parser.parse_args()
     if args.write and (args.as_now or args.lines):
         parser.error("only answers to the questions over the list and to tests/exam.jsonl are kept")
@@ -47,11 +49,13 @@ def main():
         models.append(Model(name, {"reasoning_effort": effort} if effort else {}))
     key = args.key_file.read_text().strip() if args.key_file else "local"
     lines = [line for line in exam.lines(args.lines) if args.only.casefold() in f"{line['name']} {line['say']}".casefold()]
+    meaning = Meaning({"base_url": args.url, "api_key": key}, args.meaning) if args.meaning else None
     seconds, recorded = [], {}
 
     def one(job):
         line, number = job
         teller = Teller({"base_url": args.url, "api_key": key}, models, first_words=args.first_words)
+        teller.meaning = meaning
         asker = (AsNow if args.as_now else Recorder)(teller, seconds=seconds)
         with tempfile.TemporaryDirectory() as folder:
             began = time.monotonic()

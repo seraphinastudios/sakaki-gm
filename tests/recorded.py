@@ -68,6 +68,10 @@ class Recorder:
     def cancel(self):
         self.teller.cancel()
 
+    @property
+    def meaning(self):
+        return self.teller.meaning
+
     def ask_json(self, messages, schema, read, **options):
         what = kind(schema)
         if not what:

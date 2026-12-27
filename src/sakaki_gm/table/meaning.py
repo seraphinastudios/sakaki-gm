@@ -30,10 +30,19 @@ class Meaning:
         self._clock = clock
         self._lock = threading.Lock()
         self._not_before = -math.inf
+        self._asked: dict[str, list[float]] = {}  # what was looked for last: one turn looks several times
 
     def of(self, texts: list[str], *, asked: bool = False, deadline: float = SECONDS) -> list[list[float]]:
         """One vector of length 1 for each text, or ``NoAnswer``. ``asked`` marks what is looked for;
         without it the texts are those that can be found. ``deadline`` is for all of them together."""
+        if asked:
+            known = self._asked if len(self._asked) < AT_ONCE else {}
+            if new := [text for text in dict.fromkeys(texts) if text not in known]:
+                known = self._asked = {**known, **dict(zip(new, self._of(new, True, deadline), strict=True))}
+            return [known[text] for text in texts]
+        return self._of(texts, False, deadline)
+
+    def _of(self, texts: list[str], asked: bool, deadline: float) -> list[list[float]]:
         if self._clock() < self._not_before:
             raise NoAnswer(f"{self.model}: it did not answer a moment ago")
         texts, end, found = [self._marked(text, asked) for text in texts], self._clock() + deadline, []

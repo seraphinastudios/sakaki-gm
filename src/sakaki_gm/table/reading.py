@@ -9,7 +9,7 @@ from __future__ import annotations
 import difflib
 import re
 
-from sakaki_gm.table import moves, prompts, spells
+from sakaki_gm.table import examples, moves, prompts, spells
 from sakaki_gm.table import questions as q
 from sakaki_gm.table.judge import _WEAPONS
 from sakaki_gm.table.prompts import InvalidAnswer
@@ -93,9 +93,10 @@ def offered(scene: Scene) -> list[str]:
     return [does for does, (_text, move) in _DOES.items() if not gone.get(move)]
 
 
-def read(scene: Scene, listed: q.Sheet, action: str, heroes=()) -> tuple:
+def read(scene: Scene, listed: q.Sheet, action: str, heroes=(), near=()) -> tuple:
     """The messages, the schema and what reads the answer: for each part what is done, and the words
-    for it. ``heroes`` are the ids of those that this player acts for, when they are several."""
+    for it. ``heroes`` are the ids of those that this player acts for, when they are several.
+    ``near`` are solved sentences like this one, shown after those that are always there."""
     kinds, name, text = offered(scene), listed.actor.name, {"type": "string"}
     own = {line.name: line.ref for line in listed.lines if line.ref in heroes} if len(heroes) > 1 else {}
     each = prompts._object({**({"by": prompts._choice(tuple(own))} if own else {}), "does": prompts._choice(kinds),
@@ -104,8 +105,8 @@ def read(scene: Scene, listed: q.Sheet, action: str, heroes=()) -> tuple:
     told = prompts.newest([line["message"] for line in scene.lines if line["speaker"] == "GM"][-2:], 1500)
     people = " | ".join(line.name + (f" ({line.more})" if line.more else "") for line in listed.lines if line.kind in ("person", "away"))
     places = " | ".join(line.name for line in listed.lines if line.kind == "way")
-    system = _READ.replace("{does}", "\n".join(f'"{kind}": {_DOES[kind][0]}' for kind in kinds)).replace(
-        "{examples}", "\n".join(_EXAMPLES)).replace("NAME", name)
+    system = _READ.replace("{does}", "\n".join(f'"{kind}": {_DOES[kind][0]}' for kind in kinds)).replace("NAME", name).replace(
+        "{examples}", "\n".join((*_EXAMPLES, *near)))  # last, since players wrote some of them
     if own:
         system += (f'\n"by": who does it. This player also plays others than {name}, so "Cole hits the guard" is done by Cole. '
                    f'Asking or telling one of them something is done by {name}.')
@@ -446,8 +447,9 @@ def who_acts(judge, reading: list[dict]):
 def decide(judge) -> list[dict]:
     """One reading, the looking up, and the second judge as a check."""
     second = judge.ask(q.different(judge.scene, judge.sheet, judge.action), 400) if judge.aside else None
+    near = examples.COLLECTION.like(getattr(judge.teller, "meaning", None), judge.action, offered(judge.scene), examples.taught(judge.db))
     try:
-        reading = judge.teller.ask_json(*read(judge.scene, judge.sheet, judge.action, judge.heroes), max_tokens=600, deadline=FIRST).value
+        reading = judge.teller.ask_json(*read(judge.scene, judge.sheet, judge.action, judge.heroes, near), max_tokens=600, deadline=FIRST).value
         if (other := who_acts(judge, reading)).id != judge.actor.id:
             return judge.as_other(other)
         wanted = phrases(judge.sheet, reading)

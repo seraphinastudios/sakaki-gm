@@ -18,7 +18,7 @@ from dataclasses import dataclass, replace
 
 from sakaki_gm.character_db import delete_character, update_character
 from sakaki_gm.gm import _write_events
-from sakaki_gm.table import combat, companions, deciding, judge, moves, plans, prompts, rules, search, spells, store, world
+from sakaki_gm.table import combat, companions, deciding, examples, judge, moves, plans, prompts, rules, search, spells, store, world
 from sakaki_gm.table.rules import TurnRefused
 from sakaki_gm.table.teller import Answer, NoAnswer, Question, Teller, _clean
 
@@ -172,8 +172,8 @@ class TurnEngine:
         self.later = None
         # Whether the judges pick moves over the list, or the referee of before decides.
         self.by_list = False
-        # The buttons that wait for a player: who, the action, what each of them does, and which hero does it.
-        self._choices: dict[int, tuple[str, list, int, str | None]] = {}
+        # The buttons that wait for a player: who, the action, what each of them does, which hero does it, and whether they teach what was meant.
+        self._choices: dict[int, tuple[str, list, int, str | None, bool]] = {}
         self._check: Question | None = None
         self.emit = emit
         self.rng = rng or random.SystemRandom()
@@ -204,6 +204,7 @@ class TurnEngine:
         with self._one_at_a_time():
             if self.pending():
                 raise TurnRefused("The last turn still waits for its story.")
+            taught = ""
             scene = store.load_scene(self.db, self.played)
             actor = scene.by_id(actor_id)
             mine = {p.name for p in scene.people if p.party and p.id in set(controls)}
@@ -227,6 +228,7 @@ class TurnEngine:
                 )
             elif self.by_list:
                 actor, verdict = self._by_list(scene, actor, set(controls), action, choice)
+                taught = verdict.pop("taught")
                 actor_id = actor.id
                 outcome = moves.play(self.db, scene, actor, verdict["moves"], self.rng, combat.carry_on,
                                      companions.plan(scene, self.teller))
@@ -245,19 +247,25 @@ class TurnEngine:
                 outcome = (moves.play(self.db, scene, actor, verdict["moves"], *rest) if verdict.get("moves")
                            else rules.resolve(scene, actor, verdict, *rest))
             turn_id = self._store_pending(actor_id, action, verdict, outcome)
+            if taught:
+                with self.db:
+                    examples.teach(self.db, action, taught)
             return self._finish(turn_id)
 
     def _by_list(self, scene, actor, controls: set[int], action: str, choice: int | None) -> tuple:
         """Who acts and their moves, from the reading and the second judge or from the button that the player took."""
-        search.remember(self.db, scene, action, getattr(self.teller, "meaning", None))
+        similar = getattr(self.teller, "meaning", None)
+        examples.ask(similar, action)
+        search.remember(self.db, scene, action, similar)
         decider = deciding.Decider(self.db, scene, actor, action, self.teller, self.asks_twice, controls)
-        waiting = self._choices.pop(actor.id, None)
+        waiting, taught = self._choices.pop(actor.id, None), ""
         if choice is not None:
-            said, options, hero, does = waiting or ("", [], 0, None)
+            said, options, hero, does, unclear = waiting or ("", [], 0, None, False)
             who = scene.by_id(hero)
             if said != action or not 0 <= choice < len(options) or who is None or hero not in {actor.id, *controls}:
                 raise TurnRefused("Things have changed since. Please say it again.")
             found = options[choice][1]
+            taught = options[choice][0] if unclear else ""
             if who is not actor:
                 decider = deciding.Decider(self.db, scene, who, action, self.teller, self.asks_twice)
             # The story follows the button, not the unclear text. Only for talk and tries it needs the words.
@@ -268,9 +276,9 @@ class TurnEngine:
                 found = decider.decide()
             done = decider.finish(found)
         except deciding.Ask as ask:
-            self._choices[actor.id] = action, ask.options, decider.actor.id, decider.does
+            self._choices[actor.id] = action, ask.options, decider.actor.id, decider.does, str(ask) != deciding.TOGETHER
             raise
-        return decider.actor, {**prompts.no_verdict(""), "moves": done, "does": decider.does, "lost": decider.lost}
+        return decider.actor, {**prompts.no_verdict(""), "moves": done, "does": decider.does, "lost": decider.lost, "taught": taught}
 
     def _as_if_here(self, actor, who, action: str) -> bool:
         """Whether the action talks to somebody who is at another place. A short question, asked
