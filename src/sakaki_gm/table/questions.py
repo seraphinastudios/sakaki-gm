@@ -132,7 +132,7 @@ _NUMBERS = ("one", "two", "three", "four", "five", "six", "seven", "eight", "nin
             "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty")
 
 
-_FRACTIONS = {"half": 2, "third": 3, "quarter": 4}
+_FRACTIONS = {"half": 2, "a half": 2, "a third": 3, "one third": 3, "quarter": 4, "a quarter": 4}  # "the third" is one of them
 
 
 def _count(text: str) -> int | str:
@@ -140,7 +140,7 @@ def _count(text: str) -> int | str:
     if text.startswith(("all but ", "all except ")):
         kept = _count(text.split()[-1])
         return -kept if isinstance(kept, int) else "?"
-    if (text := text.removeprefix("a ")) in ("all", *_FRACTIONS):
+    if text in ("all", *_FRACTIONS):
         return text
     if text in _NUMBERS:
         return _NUMBERS.index(text) + 1

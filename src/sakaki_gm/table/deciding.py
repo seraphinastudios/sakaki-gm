@@ -54,6 +54,7 @@ class Decider:
         self.tally = Tally(scene.people)
         # What the story hears of the action when a part of it was only claimed, and what of it did not happen, as sentences.
         self.does, self.notes = None, []
+        self.speaks = True  # the hero of whoever wrote the action
 
     def ask(self, asked: tuple, tokens: int = 200) -> Question:
         messages, schema, read = asked
@@ -161,13 +162,14 @@ class Decider:
                 # They are there already.
                 or move["move"] == "go" and len(found) > 1 and world._same(str(move["to"])) == self.now.party
                 # A stool that is in the way: nobody needs to have it.
-                or move["move"] == "missing" and fight and blow
                 # Whoever climbs over the table to strike somebody strikes, and in a fight there is time for one thing.
                 or move["move"] == "try" and (blow or any(one["move"] == "cast" for one in found) or fight and deeds)
                 or move["move"] == "say" and fight and deeds)
             if (move["move"] == "give" and held and move["to"] is not None and self.now.root(held.holder) == f"person {move['to']}"
                     and not any(one["move"] == "take" and one["what"] == move["what"] for one in kept)):
                 self.notes.append(f"{self.scene.by_id(move['to']).name} has the {held.name} already.")
+            elif move["move"] == "missing" and fight and blow:
+                self.notes.append(self.nothing_of(move))
             elif not idle:
                 kept.append(move)
         if not kept and self.notes:
@@ -190,6 +192,7 @@ class Decider:
         if self.scene.fight:
             raise TurnRefused(f"It is {self.actor.name}'s turn. {other.name} has to wait.")
         self.__init__(self.db, self.scene, other, self.action, self.teller, self.aside)
+        self.speaks = False
         return self.decide()
 
     def harsh(self, found: list[dict]) -> bool:
@@ -272,25 +275,28 @@ class Decider:
         finally:
             for question, _then in asked:
                 question.drop()
-        # What a button does is asked about again, so it is kept as it was before the answers.
-        rest = self.without_missing(found, None if sure else [now if move["move"] == "missing" else move for move, now in zip(said, found)])
+        # A button's moves are asked about again, so they are kept as they were before the answers.
+        rest = self.without_missing(found, None if sure else [move for move, now in zip(said, found) if now["move"] != "missing"])
         return [self.earned(move) for move in rest]
 
+    def nothing_of(self, move: dict) -> str:
+        return f"There is no {self.bare(move['words']) or 'such thing'} in sight, so nothing comes of that."
+
     def without_missing(self, found: list[dict], button: list[dict] | None) -> list[dict]:
-        """What isn't there falls away, and the story hears that. What somebody wanted to have or to make may be
-        needed for what follows, so the player is asked with the ``button`` whether to do only the rest."""
+        """What isn't there falls away, and the player and the story hear that. A deed after it may lean on it:
+        then the player is asked with the ``button`` whether to do only the rest. Without one they were asked."""
         gone = [move for move in found if move["move"] == "missing"]
         rest = [move for move in found if move["move"] != "missing"]
         if not gone:
             return found
         deeds, matter = [move for move in rest if move["move"] not in moves.FREE], [move for move in gone if not move.get("aside")]
-        if not rest or matter and not deeds and button is not None:
-            raise self.not_there((matter or gone)[0]["words"])
-        last = max((found.index(move) for move in deeds), default=-1)
-        needed = next((move for move in matter if move["for"] in ("take", "make") and found.index(move) < last), None)
-        if needed and button is not None:
-            raise Ask(self.choose(button).options, f"There is no {self.bare(needed['words']) or 'such thing'} in sight. Shall {self.actor.name} do only the rest?")
-        self.notes += [f"There is no {self.bare(move['words']) or 'such thing'} in sight, so nothing comes of that." for move in gone]
+        # Nobody pays for what isn't there.
+        bought = [move for move in gone if move.get("bought")]
+        if not rest or bought or matter and not deeds and button is not None:
+            raise self.not_there((bought or matter or gone)[0]["words"])
+        self.notes += map(self.nothing_of, gone)
+        if button is not None and matter and deeds and found.index(matter[0]) < found.index(deeds[-1]):
+            raise Ask(self.choose(button).options, f"There is no {self.bare(matter[0]['words']) or 'such thing'} in sight. Shall {self.actor.name} do only the rest?")
         return rest
 
     def needs(self, move: dict, ask) -> None:

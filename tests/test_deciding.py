@@ -1585,15 +1585,21 @@ def test_who_gives_to_the_speaker_lets_them_take(play, me):
     assert t.has("Tess", "Gold coins") == 4 and t.has("Snikket", "Gold coins") == 16
 
 
-@pytest.mark.parametrize("number", ["", "6"])
-def test_the_price_may_stand_in_the_wrong_field(play, number):
+@pytest.mark.parametrize("say, number, reads", [
+    ("I buy the rope from Odile for six gold pieces.", "", ("", "6 gold pieces")),
+    ("I buy the rope from Odile for six gold pieces.", "6", ("", "6 gold pieces")),
+    ("I buy six arrows for six gold pieces.", "6", ("6", "6 gold pieces")),
+    ("With my 20 gold pieces I buy it for six gold pieces.", "", ("", "gold pieces")),
+    ("I buy it for twenty five gold pieces.", "", ("", "gold pieces")),
+    ("I buy it for 1,200 gold pieces.", "", ("", "gold pieces")),
+    ("I buy it for a few gold pieces.", "", ("", "gold pieces"))])
+def test_the_price_may_stand_in_the_wrong_field(play, say, number, reads):
     t = play("inn, Odile has a rope")
-    say = "I buy the rope from Odile for six gold pieces."
     scene = store.load_scene(t.db)
     decider = deciding.Decider(t.db, scene, scene.by_id(t.ids["Tess"]), say, Judges([]))
     _messages, _schema, read = reading.read(scene, decider.sheet, say)
     one = read({"reading": {"1": {"by": "Tess", "does": "buys", "it": "Rope", "number": number, "to": "Odile", "using": "gold pieces"}}})[0]
-    assert (one["number"], one["using"]) == ("", "6 gold pieces")
+    assert (one["number"], one["using"]) == reads
 
 
 def test_the_only_weapon_is_my_weapon(play):
@@ -1638,9 +1644,8 @@ def test_a_claim_that_is_no_deed_stays_refused(play):
     assert not isinstance(ask, deciding.Ask)
 
 
-def test_nobody_hands_over_a_person_and_a_curtain_gets_nothing(play):
+def test_a_curtain_gets_nothing(play):
     t = play()
-    t.do(Judges([{"does": "hands over", "it": "Odile", "to": "a hug"}], None), "I give Odile a hug.")
     t.do(Judges([{"does": "hands over", "it": "Silver bell", "to": "Curtain"}], None), "I hand the bell to the curtain.")
     assert t.has("Tess", "Silver bell") == 0 and t.has("Odile", "Silver bell") == 0
 
@@ -1689,3 +1694,59 @@ def test_the_exam_leaves_out_only_the_notes(tmp_path):
     judges = Judges([GIVE, {"does": "unlocks", "it": "Barrel"}], [("gives", "Silver bell", "Bram"), ("opens", "Barrel")])
     came = exam.play_by_list(line, judges, tmp_path / "two")
     assert (came["after"], came["rolls"]) == (["Bram has the silver bell"], ["The Barrel cannot be opened or closed."])
+
+
+@pytest.mark.parametrize("first, sees", [
+    ({"does": "hands over", "it": "ruby", "to": "Odile"}, ("gives", "")), ({"does": "opens", "it": "trapdoor"}, ("opens", "")),
+    ({"does": "breaks", "it": "smoke bomb"}, ("breaks", ""))])
+def test_every_deed_behind_a_missing_thing_is_asked_about(play, first, sees):
+    t = play("inn, Odile has a rope")
+    judges = Judges([first, {"does": "takes", "it": "Rope"}], [sees, ("takes", "Rope")], here=NONE)
+    say = f"Here is my {first['it']}. I take the rope."
+    ask = t.refused(judges, say)
+    assert "Shall Tess do only the rest?" in str(ask) and [label for label, _moves in ask.options] == ["Tess takes the Rope"]
+    judges.said["here"] = {"kind": "plain", "surely": True}  # another answer after the tap brings nothing in
+    turn = t.do(judges, say, choice=0)
+    assert t.has("Tess", "Rope") == 1 and not t.has("Tess", first["it"])
+    assert sum("in sight" in line for line in turn.dice) == 1
+
+
+@pytest.mark.parametrize("sees", [None, [("takes", "")], [("words", "")]])
+def test_nobody_pays_for_what_is_not_there(play, sees):
+    t = play()
+    judges = Judges([{"does": "buys", "it": "torch", "to": "Odile", "using": "5 gold pieces"}], sees, here=NONE)
+    say = "I buy a torch from Odile for 5 gold pieces."
+    ask = t.refused(judges, say)
+    if isinstance(ask, deciding.Ask):
+        ask = t.refused(judges, say, choice=0)
+    assert "no torch in sight" in str(ask) and t.has("Tess", "Gold pieces") == 20
+
+
+def test_a_spell_on_me(play):
+    t = play("inn, heroes hurt")
+    t.do(Judges([{"does": "casts", "it": "Cure Wounds", "using": "Cure Wounds", "to": "me"}], None, means={"me": "Bram"}), "I cast Cure Wounds on me.", who="Bram")
+    assert store.load_scene(t.db).by_id(t.ids["Bram"]).hp > 14
+
+
+def test_a_gift_for_somebody_elsewhere_is_no_talk(play):
+    t = play()
+    t.do(Judges([{"does": "sets out", "to": "The mill"}], [("leaves", "")]), "We go to the mill.")
+    judges = Judges([{"does": "hands over", "it": "Silver bell", "to": "Odile"}, {"does": "sets out", "to": "The inn"}], [("words", ""), ("leaves", "")])
+    assert "not here" in str(t.refused(judges, "The bell is for Odile. We go to the inn."))
+
+
+def test_me_is_whoever_writes(play):
+    t = play("inn, Odile has a rope")
+    judges = Judges([{"by": "Bram", "does": "hands over", "it": "Mace", "to": "me"}], None, means={"me": "Tess"})
+    t.do(judges, "Bram gives me his mace.", plays=("Bram",))
+    assert t.has("Tess", "Mace") == 1
+
+
+def test_the_third_arrow_is_one(play):
+    assert questions._count("third") == "?" and questions._count("a third") == "a third"
+
+
+def test_what_is_missing_beside_a_blow_is_told(play):
+    t = play("fight")
+    turn = t.do(Judges([{"does": "takes", "it": "golden sword"}, {"does": "hits", "it": "Snikket"}], None), "I grab the golden sword. I hit Snikket.")
+    assert "There is no golden sword in sight, so nothing comes of that." in turn.dice

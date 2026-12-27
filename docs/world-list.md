@@ -197,8 +197,8 @@ A player's thing is not on the list. Code goes through these steps:
 Often only one part of an action names a thing that isn't there. Then the rest isn't refused with it:
 
 - The second judge saw only talk or looks in that part ("I sip from my cup"): the part falls away and the rest is played.
-- The player wanted to have the thing or to make it, and a deed follows that may lean on it: the player is asked whether to do only the rest.
-- No deed is left without it: it is refused as above.
+- Otherwise a deed that follows may lean on it ("I hand Odile my ruby. I take her rope."): the player is asked whether to do only the rest.
+- No deed is left without it, or it was to be bought: it is refused as above.
 
 Nothing comes into the world in this way. A line beside the story says that the thing isn't there, and the story is told the same. The same goes for whatever else code drops:
 "Bram has the rope already", or that what should have followed a failed try does not happen.
