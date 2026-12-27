@@ -188,11 +188,14 @@ A player's thing is not on the list. Code goes through these steps:
 
 1. Is it on the longer list of this place, cut from the question? Then it takes that.
 2. Does the hero, or somebody here, hold it? Then it says so: "Bram has the bell."
-3. Otherwise the Game Master AI gets one question: *Would this surely be here?* It sees the place's public text, its things and
-   the last two stories, and answers yes or no and the sort.
-4. **Only `plain` things can come in this way**, one for each action, without any powers. "I grab a mug" in an inn works. A key, money, a
+3. Is it one of the *everyday things* of this place? Between the turns the AI writes down once for each place what small plain things
+   are surely there: cups, plates and bread at an inn. Nobody sees that list, and nothing on it exists until somebody reaches for it.
+   A name on it needs no question.
+4. Otherwise the Game Master AI gets one question: *Would this surely be here?* It sees the place's public text, its things, the
+   everyday things and the last two stories, and answers yes or no and the sort.
+5. **Only `plain` things can come in this way**, one for each action, without any powers. "I grab a mug" in an inn works. A key, money, a
    weapon or a letter does not, whatever the model says.
-5. Anything else gets one sentence, and no turn is lost: "There is no golden crown in sight. Look around, or ask somebody."
+6. Anything else gets one sentence, and no turn is lost: "There is no golden crown in sight. Look around, or ask somebody."
 
 The sentence is the same whether the thing exists somewhere or not, so it gives no secret away. If the model wrongly calls a
 crown "plain", the hero has a worthless thing named crown. That is the point of "a name gives nothing".

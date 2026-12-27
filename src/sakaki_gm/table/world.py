@@ -46,6 +46,7 @@ NOWHERE = "place:nowhere"
 # Marks a thing that somebody came by in the story.
 FROM_STORY = "from_story"
 # What a thing is. Plain ones are furniture, dishes, tools and food; the others are worth something.
+EVERYDAY = "everyday"  # in a place's properties
 PLAIN = "plain"
 WEIGHTY = ("weapon", "money", "key", "potion", "writing", "treasure", "quest")
 DOOR_STATES = ("open", "closed", "locked")
@@ -106,6 +107,13 @@ def _all_places(db, name: str) -> list[str]:
         return [NOWHERE]
     return [row["object_id"] for row in db.execute("SELECT object_id, name, object_type FROM objects ORDER BY object_id")
             if _same(row["name"]) == _same(name) and row["object_id"] != NOWHERE and row["object_type"] not in _NO_HOLDERS]
+
+
+def everyday(db) -> list[str]:
+    """Names of small things that nobody listed but that are surely where the party is."""
+    row = db.execute("SELECT properties FROM objects WHERE object_id=?", (party_place(db),)).fetchone()
+    found = _read(row["properties"]).get(EVERYDAY) if row else None
+    return [name for name in found if isinstance(name, str)] if isinstance(found, list) else []
 
 
 def party_place(db, make: bool = False) -> str | None:

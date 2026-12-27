@@ -261,7 +261,13 @@ class Decider:
                     move.update(move=move["for"], what=None, adds=" ".join(move["words"].split()))
 
             if move["words"]:
-                ask(q.surely_here(self.scene, move["words"]), here)
+                usual = world.everyday(self.db)
+                # "Odile's cup" is nobody's everyday cup, so that one is asked about.
+                if name := reading.bound({name: q.Line(name, name, "everyday") for name in usual}, move["words"]):
+                    move["words"] = name
+                    here(True)
+                else:
+                    ask(q.surely_here(self.scene, move["words"], usual), here)
             return
         target = move.get("to") if kind == "say" else what
         other = self.scene.by_id(target) if isinstance(target, int) else None

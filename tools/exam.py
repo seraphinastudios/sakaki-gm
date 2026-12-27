@@ -40,6 +40,7 @@ def main():
     parser.add_argument("--write", action="store_true")
     parser.add_argument("--show", action="store_true", help="print the answers to what went wrong")
     parser.add_argument("--as-now", action="store_true", help="the game without the list, to compare; nothing is written")
+    parser.add_argument("--everyday", action="store_true", help="first ask what small things each place has, as the table does")
     parser.add_argument("--meaning", default="", metavar="MODEL", help="an embedding model of the same server, to show the most similar solved sentences")
     args = parser.parse_args()
     if args.write and (args.as_now or args.lines or args.meaning):
@@ -62,6 +63,11 @@ def main():
 
     examples.COLLECTION.like = counted
     seconds, recorded = [], {}
+    small = None
+    if args.everyday:
+        with tempfile.TemporaryDirectory() as folder:
+            small = exam.everyday(Teller({"base_url": args.url, "api_key": key}, models, first_words=args.first_words), Path(folder))
+        print("\n".join(f"{place}: {', '.join(names)}" for place, names in small.items()))
 
     def one(job):
         line, number = job
@@ -71,7 +77,7 @@ def main():
         with tempfile.TemporaryDirectory() as folder:
             began = time.monotonic()
             try:
-                came = exam.play_by_list(line, asker, Path(folder), not args.as_now)
+                came = exam.play_by_list(line, asker, Path(folder), not args.as_now, small)
             except NoAnswer as exc:
                 came = {"after": [f"no answer: {str(exc)[:120]}"], "rolls": [], "refused": False}
             took = time.monotonic() - began

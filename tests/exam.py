@@ -32,7 +32,7 @@ from sakaki_gm import item_db
 from sakaki_gm.character_db import create_character
 from sakaki_gm.db import get_db
 from sakaki_gm.object_graph_db import create_object, create_object_link
-from sakaki_gm.table import prompts, rules, store, world
+from sakaki_gm.table import prompts, rules, store, things, world
 from sakaki_gm.table.engine import TurnEngine
 from sakaki_gm.table.teller import Answer, NoAnswer
 
@@ -337,12 +337,28 @@ def _before(db, ids: dict, first: str) -> None:
             world.hand(db, ids["Tess"], dagger, {"person": ids["Odile"]})
 
 
-def play_by_list(line: dict, models, folder: Path, by_list: bool = True) -> dict:
+def everyday(teller, folder: Path) -> dict[str, list[str]]:
+    """What a model says is surely found at each place of the exam, asked as the table asks between the turns."""
+    db, _ids = build(folder / "camp.db", SCENES["inn"])
+    try:
+        found = {}
+        for place in PLACES:
+            about = {"THE PLACE": {"name": place, "text": ""}, "on the list": list(FURNITURE) if place == PLACES[0] else []}
+            found[place] = things.think(teller, {"do": "everyday", "about": about})
+        return found
+    finally:
+        db.close()
+
+
+def play_by_list(line: dict, models, folder: Path, by_list: bool = True, small: dict | None = None) -> dict:
     """The same with the questions over the list, asked of ``models``. Without ``by_list`` the game is
     asked as it was before the list."""
     path = folder / "camp.db"
     db, ids = build(path, SCENES[line["scene"]], line.get("secrets", ()))
     try:
+        with db:
+            for place, names in (small or {}).items():
+                things._set(db, place, **{world.EVERYDAY: names})
         if "first" in line:
             _before(db, ids, line["first"])
         game = TurnEngine(db, path, Quiet(line.get("told", "")), rng=Luck(True))

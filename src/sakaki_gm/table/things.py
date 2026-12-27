@@ -21,6 +21,7 @@ from sakaki_gm.table.teller import NoAnswer
 SORTS = (world.PLAIN, *world.WEIGHTY)
 NEW = "new"  # in a thing's properties, until the Game Master has seen it
 FILLED = "filled"  # in a place's properties
+LEAST_EVERYDAY, MOST_EVERYDAY = 5, 30
 # In ``metadata``: what the last stories spoke of and nobody has, or [] once that was asked.
 MAYBE = "table_maybe"
 MOST_MAYBE = 6
@@ -33,6 +34,14 @@ Whatever TOLD HERE names as standing or lying there belongs on the list; what so
 ASK_SPECIAL = """special: at most one thing worth something that one would find at just such a place, and often none. sort:
 what it is. hidden: true when nobody sees it without searching. spot: where exactly it is hidden, else "".
 It solves no riddle and has no magic of its own.
+"""
+ASK_EVERYDAY = f"""You prepare a place for a game of Dungeons & Dragons. Answer in JSON. All names are in the language
+of THE PLACE and its description.
+things: 20 to {MOST_EVERYDAY} small everyday things that nobody mentions, but that would surely be found at THE PLACE when somebody
+needs one: dishes, food, cloth, wood, simple tools, whatever people there use, waste or leave lying about.
+name: one or two words for a single one, such as "cup" or "loaf of bread". Nothing that is "on the list" already.
+sort: plain for what costs next to nothing. No weapons, money, keys, potions, medicine, letters, maps, jewels,
+nothing rare, nothing that a story could turn on, no people or animals.
 """
 ASK_MAYBE = f"""STORIES were told at a table of Dungeons & Dragons. Answer in JSON.
 things: at most {MOST_MAYBE} things that heroes took, bought or were given in STORIES and that are not under
@@ -58,17 +67,21 @@ def _set(db, object_id: str, **values) -> None:
 
 
 def _new_places(db, scene: store.Scene) -> list[dict]:
-    """This place and those next door that nobody has asked about yet."""
+    """Those that nobody has asked about yet."""
+    return [place for place in _places_near(db, scene) if not _properties(db, place["id"]).get(FILLED)]
+
+
+def _places_near(db, scene: store.Scene) -> list[dict]:
+    """This place and those next door."""
     here, found = world.party_place(db), []
     if here in (None, world.NOWHERE):
         return []
     ways = [exit_["target"] for exit_ in get_navigation_exits(db, here)
             if exit_["target"]["name"] in scene.exits]
     for ref, name in ((here, scene.location), *((way["object_id"], way["name"]) for way in ways)):
-        if not _properties(db, ref).get(FILLED):
-            exits = scene.exits if ref == here else [
-                exit_["target"]["name"] for exit_ in get_navigation_exits(db, ref) if exit_["target"]["name"] in scene.places]
-            found.append({"id": ref, "name": name, "ways": exits, "here": ref == here})
+        exits = scene.exits if ref == here else [
+            exit_["target"]["name"] for exit_ in get_navigation_exits(db, ref) if exit_["target"]["name"] in scene.places]
+        found.append({"id": ref, "name": name, "ways": exits, "here": ref == here})
     return found
 
 
@@ -82,7 +95,8 @@ def prepare(db, skip=(), tries=None) -> dict | None:
     telling, turn = told
     scene = store.load_scene(db)
     places = {(place["id"], place["here"]): place for place in _new_places(db, scene)}
-    wanted = [about for about in (*places, "maybe") if about not in skip]
+    bare = {("everyday", place["id"]): place for place in _places_near(db, scene) if world.EVERYDAY not in _properties(db, place["id"])}
+    wanted = [about for about in (*places, "maybe", *bare) if about not in skip]
     if tries:
         wanted.sort(key=lambda about: tries[about])
     if db.execute("SELECT 1 FROM metadata WHERE key=?", (MAYBE,)).fetchone():
@@ -90,6 +104,10 @@ def prepare(db, skip=(), tries=None) -> dict | None:
     if not wanted:
         return None
     work = {"telling": telling, "turn": turn, "key": wanted[0]}
+    if place := bare.get(wanted[0]):
+        about = {"THE PLACE": {"name": place["name"], "text": _cut(store.public_text(db, "place", place["id"]), 800)},
+                 "on the list": [thing["name"] for thing in world.things_at(db, place["id"]) if not thing["hidden"]]}
+        return {**work, "do": "everyday", "place": place, "about": about}
     if place := places.get(wanted[0]):
         there = [p for p in scene.people if not p.party and (
             p.visible if place["here"] else p.place == place["name"] and not p.lurks and p.seen)]
@@ -118,6 +136,10 @@ def think(teller, work: dict) -> dict:
         rules, shape = ASK_MAYBE, {"things": {"type": "array", "maxItems": MOST_MAYBE, "items": prompts._object({
             "name": text, "who": prompts._choice(work["people"])})}}
         read = partial(read_maybe, work)
+    elif work["do"] == "everyday":
+        rules, shape = ASK_EVERYDAY, {"things": {"type": "array", "maxItems": MOST_EVERYDAY, "items": prompts._object({
+            "name": text, "sort": prompts._choice(SORTS)})}}
+        read = partial(read_everyday, work)
     else:
         rules = ASK_PLACE + (ASK_SPECIAL if work["special"] else "")
         shape, read = worldmaking.things_shape(work["people"], work["place"]["ways"]), partial(read_place, work)
@@ -151,6 +173,18 @@ def read_place(work: dict, raw) -> dict:
     return found
 
 
+def read_everyday(work: dict, raw) -> list[str]:
+    """Only names, and only of what is worth nothing: a player who reaches for one gets it without a question."""
+    listed, found = {name.casefold() for name in work["about"]["on the list"]}, {}
+    for entry in worldmaking._entries(raw, "things")[:MOST_EVERYDAY]:
+        name = worldmaking._name(entry.get("name"))
+        if name and entry.get("sort") == world.PLAIN and not worldmaking.dear(name) and name.casefold() not in listed:
+            found.setdefault(name.casefold(), name)
+    if len(found) < LEAST_EVERYDAY:
+        raise InvalidAnswer(f'"things" needs 20 to {MOST_EVERYDAY} different plain things.')
+    return list(found.values())
+
+
 def read_maybe(work: dict, raw) -> list[dict]:
     if not isinstance(raw, dict) or not isinstance(raw.get("things"), list):
         raise InvalidAnswer('"things" is a list, and it may be empty.')
@@ -171,6 +205,13 @@ def save(engine, work: dict, found) -> bool:
     if work["do"] == "maybe":
         def write():
             _keep_maybe(db, found)
+    elif work["do"] == "everyday":
+        if not db.execute("SELECT 1 FROM objects WHERE object_id=?", (work["place"]["id"],)).fetchone():
+            return False
+
+        def write():
+            with db:
+                _set(db, work["place"]["id"], **{world.EVERYDAY: found})
     else:
         place = work["place"]
         row = db.execute("SELECT name FROM objects WHERE object_id=?", (place["id"],)).fetchone()

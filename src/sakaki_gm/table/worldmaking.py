@@ -612,15 +612,18 @@ def _door(door: dict) -> str:
     return f"{door['name']} ({' - '.join(door['ways'])})"
 
 
+def dear(name: str) -> bool:
+    """A sword on the wall would be one without numbers, and a potion would heal."""
+    return name.casefold() in _THINGS or _weapon(name) not in ("", "Net") or prompts._is_wealth(set(_words(name)))
+
+
 def read_things(world: dict, place: str, raw) -> dict:
     """What stands at one place. All of it is plain, whatever it is called: a name gives nothing."""
     people, things, doors = _names(world["people"]), {}, []
     taken = {known.casefold() for known in (*people, *_names(world["places"]))}
     for entry in _entries(raw, "things"):
         name = _name(entry.get("name"))
-        # A sword on the wall would be one without numbers, and a potion would heal.
-        dear = name.casefold() in _THINGS or _weapon(name) not in ("", "Net") or prompts._is_wealth(set(_words(name)))
-        if name and not dear and name.casefold() not in taken and len(things) < STANDING[1]:
+        if name and not dear(name) and name.casefold() not in taken and len(things) < STANDING[1]:
             things.setdefault(name.casefold(), {
                 "name": name, "text": _field(entry, "text", 120), "sort": world_list.PLAIN, "place": place,
                 "owner": _meant(entry.get("owner"), people)})

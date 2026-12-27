@@ -7,7 +7,7 @@ from exam import SCENES, Luck, build, holdings
 from recorded import KINDS, kind, to_numbers
 
 from sakaki_gm.object_graph_db import create_object
-from sakaki_gm.table import deciding, engine, gm_actions, prompts, questions, reading, rules, store, world
+from sakaki_gm.table import deciding, engine, gm_actions, prompts, questions, reading, rules, store, things, world
 from sakaki_gm.table.teller import Answer, NoAnswer
 
 
@@ -160,6 +160,25 @@ def test_something_plain_that_would_be_here_comes_in_and_can_do_nothing(play):
     assert t.has("Tess", "a mug") == 1
     mug = next(held for held in world.look(t.db, store.load_scene(t.db).people).things if held.name == "a mug")
     assert mug.sort == "plain" and not mug.powers
+
+
+def test_an_everyday_thing_of_the_place_needs_no_question_and_nothing_else_comes_in_with_it(play):
+    t = play()
+    place = world.party_place(t.db)
+    with t.db:
+        things._set(t.db, place, **{world.EVERYDAY: ["Cup", "Loaf of bread", "Healing potion"]})
+    no = {"kind": "plain", "surely": False}
+    for words in ("golden cup", "wand of fireballs", "purse", "healing potion", "Odile's cup"):  # a list gives nothing dear either
+        judges = Judges([{"does": "takes", "it": words}], None, here=no)
+        assert "in sight" in str(t.refused(judges, f"I take the {words}."))
+    judges = Judges([{"does": "takes", "it": "a cup"}], None, here=no)
+    t.do(judges, "I fetch myself a cup.")
+    assert t.has("Tess", "Cup") == 1 and "here" not in judges.asked
+    judges = Judges([{"does": "takes", "it": "mug"}], None, here={"kind": "plain", "surely": True})
+    t.do(judges, "I take a mug.")
+    assert "SURELY HERE TOO: Cup, Loaf of bread" in judges.seen[judges.asked.index("here")]
+    world.go(t.db, "The mill")
+    assert world.everyday(t.db) == []
 
 
 @pytest.mark.parametrize("here", [{"kind": "treasure", "surely": True}, {"kind": "plain", "surely": False}, None])
