@@ -166,7 +166,7 @@ def test_the_everyday_things_of_a_place_help_the_question_and_decide_nothing(pla
     t = play("search")  # the bell is hidden here
     place = world.party_place(t.db)
     with t.db:
-        things._set(t.db, place, **{world.EVERYDAY: ["Cup", "Key", "Loaf of bread", "Silver bell"]})
+        things._set(t.db, place, **{world.EVERYDAY: ["Cup", "Key", "Loaf of bread", "Silver bell", "Bells", "Old silver bell"]})
     for words, kind in (("a cup", "plain"), ("a key", "key"), ("Odile's cup", "plain"), ("the silver bell", "treasure")):
         judges = Judges([{"does": "takes", "it": words}], None, here={"kind": kind, "surely": kind != "plain"})
         assert "in sight" in str(t.refused(judges, f"I take {words}.")) and "here" in judges.asked

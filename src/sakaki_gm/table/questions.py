@@ -556,7 +556,8 @@ def surely_here(scene: Scene, words: str, usual: list[str] = ()) -> tuple:
     told = prompts.newest([line["message"] for line in scene.lines if line["speaker"] == "GM"][-2:], 1200)
     place = prompts._cut((scene.place or {}).get("public"), 400)
     seen = ", ".join(prompts.around(scene.things))
-    rules = _THERE + (" So has this one what is SURELY HERE TOO, under any name." if usual else "")
+    rules = _THERE + ("""
+This place also has the things under SURELY HERE TOO, perhaps by another name, unless STORY says otherwise. Somebody's own thing is none of them.""" if usual else "")
     return ([{"role": "system", "content": rules},
              {"role": "user", "content": f"PLACE: {scene.location}. {place}\nHERE: {seen or '(nothing noted)'}\n{'SURELY HERE TOO: ' + ', '.join(usual) + chr(10) if usual else ''}STORY\n{told or '(nothing yet)'}\n\nTHE THING: {words}"}],
             prompts._object({"kind": prompts._choice((world.PLAIN, *world.WEIGHTY)), "surely": {"type": "boolean"}}), read)

@@ -114,8 +114,15 @@ def everyday(db) -> list[str]:
     hidden there: a copy would come in, and the hero would think that they had found it."""
     row = db.execute("SELECT properties FROM objects WHERE object_id=?", (here := party_place(db),)).fetchone()
     found = _read(row["properties"]).get(EVERYDAY) if row else None
-    hidden = {_same(thing["name"]) for thing in things_at(db, here) if thing["hidden"]} if found else ()
-    return [name for name in found if isinstance(name, str) and _same(name) not in hidden] if isinstance(found, list) else []
+    if not isinstance(found, list):
+        return []
+
+    def words(name: str) -> set[str]:
+        return {word.removesuffix("s") for word in _same(name).split()}
+
+    hidden = [words(thing["name"]) for thing in things_at(db, here) if thing["hidden"]]
+    # Neither "Bell" nor "Old silver bell" when the Silver bell is hidden.
+    return [name for name in found if isinstance(name, str) and not any(words(name) <= one or one <= words(name) for one in hidden)]
 
 
 def party_place(db, make: bool = False) -> str | None:
