@@ -182,7 +182,7 @@ class _Hand:
 def settle_counts(found: list[dict], actor: Person, now: world.List) -> list[dict]:
     """"All" and "half" of what is in hand by then: after "I take five", "all of them" are five. A "?" stays
     only where there are several to take or give. A give of more than is left is marked ``short``."""
-    kept, hands, given = [], {}, set()
+    kept, hands, given, last = [], {}, set(), None
     for move in found:
         kind, what, count = move["move"], move.get("what"), move.get("count")
         if "count" in move:
@@ -197,6 +197,8 @@ def settle_counts(found: list[dict], actor: Person, now: world.List) -> list[dic
                 count = how_many(count, many)
             if count == "?" and (many == 1 or kind not in ("take", "give")):
                 count = 1
+            if kind == "give" and last and last["move"] == "give" and (last["what"], last.get("to"), last["count"]) == (*to, count):
+                continue  # "I give her a coin. Thank you, I say. I press the coin into her hand."
             move["count"] = count
             if held and isinstance(count, int) and kind == "take":
                 move["count"] = count = min(count, many)
@@ -212,7 +214,8 @@ def settle_counts(found: list[dict], actor: Person, now: world.List) -> list[dic
                     move["short"] = True
                 given.add(to)
         kept.append(move)
-    return [move for move in kept if move.get("count") != 0]
+        last = last if kind in moves.FREE else move
+    return [move for move in kept if move["move"] != "take" or move.get("count") != 0]
 
 
 # --- the second judge: what would be different? ------------------------------------------------------
@@ -303,12 +306,12 @@ def seen(parts: dict[int, tuple]) -> set[tuple]:
 
 def amounts(said: list[tuple], now: world.List) -> dict[tuple, int | str]:
     """How many of a thing go to whom, from pairs of an effect and a number. "?" when that isn't
-    clear. Two and then three are five, but five said twice are five. More than there is stays so: nobody can give that."""
+    clear. Two and then three are five. More than there is stays so: nobody can give that."""
     many = {}
     for effect, count in said:
         if effect and effect[0] == "goes to" and count is not None and (held := now.find(effect[1])):
             count = how_many(count, held.amount)
-            many.setdefault(effect, set()).add(1 if held.amount == 1 and count == "?" else count)
+            many.setdefault(effect, []).append(1 if held.amount == 1 and count == "?" else count)
     return {effect: "?" if "?" in counts else sum(counts) for effect, counts in many.items()}
 
 
@@ -328,10 +331,7 @@ def of_moves(found: list[dict], actor: Person, now: world.List) -> dict[tuple, i
 
 def of_parts(parts: dict[int, tuple], actor: Person, now: world.List) -> dict[tuple, int | str]:
     """The same for the second judge, whose "all" is what is in hand by then, too. What it says twice is said once."""
-    said = []
-    for _kind, effect, many in parts.values():
-        if effect and effect[0] == "goes to" and (effect[2] == actor.id or (effect, many) not in said):
-            said.append((effect, many))
+    said = [(effect, many) for _kind, effect, many in parts.values() if effect and effect[0] == "goes to"]
     found = [{"move": "take" if to == actor.id else "give", "what": thing, "to": to, "count": many} for (_does, thing, to), many in said]
     return amounts([(("goes to", move["what"], move["to"]), move["count"]) for move in settle_counts(found, actor, now)], now)
 
@@ -427,6 +427,11 @@ def label(found: list[dict], actor: Person, scene: Scene, now: world.List) -> st
         return f"the {held.name if held else door}" if held or door else str(ref or "the place")
 
     said, deeds = [], any(move["move"] not in moves.FREE for move in found)
+    sums = {}
+    for move in found:
+        if move["move"] == "give":
+            to = move["what"], move.get("to")
+            sums[to] = sums.get(to, 0) + (move.get("count") or 1)
     for move in found:
         kind = move["move"]
         if kind not in _LABELS or kind == "look" and len(found) > 1 or kind == "say" and deeds:
@@ -442,7 +447,7 @@ def label(found: list[dict], actor: Person, scene: Scene, now: world.List) -> st
             words = "talks"
         what, held = called(move.get("what")), now.find(move["what"]) if isinstance(move.get("what"), str) else None
         if kind in ("take", "give") and held and held.amount > 1:
-            many = min(move.get("count") or 1, held.amount)
+            many = min(sums[move["what"], move.get("to")] if kind == "give" else move.get("count") or 1, held.amount)
             what = f"{'all' if many == held.amount else f'{many} of the'} {held.amount} {held.name}"
         if kind == "strike" and move.get("finish"):
             words = "finishes off {what}"

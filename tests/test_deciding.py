@@ -1289,6 +1289,7 @@ ONE = [("takes", JAVELIN, "", "1"), ("gives", JAVELIN, "Bram", "1"), ("takes", J
     ([hands(JAVELIN, "Bram", "1"), takes(JAVELIN)], None, {"Tess": 5, "Bram": 1}),
     ([takes(JAVELIN, "30"), hands(JAVELIN, "Bram")], None, {"Bram": 6}),
     ([takes(JAVELIN), hands(JAVELIN, "Bram", "4"), takes(JAVELIN, "2")], None, {"Tess": 2, "Bram": 4}),
+    ([takes(JAVELIN, "1"), hands(JAVELIN, "Bram", "1"), takes(JAVELIN)], None, {"Tess": 5, "Bram": 1}),
     ([hands(JAVELIN, "Bram"), hands(JAVELIN, "Bram", "5")], None, {"Bram": 5})])
 def test_one_for_bram_and_one_for_me(play, reads, sees, has):
     t = play()
@@ -1296,3 +1297,42 @@ def test_one_for_bram_and_one_for_me(play, reads, sees, has):
         world.add(t.db, {"place": "The inn"}, JAVELIN, "", "plain", count=6)
     t.do(Judges(reads, sees), "I take a javelin. I give it to Bram. I take one for myself.")
     assert {who: many for who in ("Tess", "Bram") if (many := t.has(who, JAVELIN))} == has
+
+
+@pytest.mark.parametrize("means, healed", [(reading.SELF, "Bram"), ("Tess", "Tess")])
+def test_a_part_of_the_body_is_its_owner(play, means, healed):
+    judges = Judges([{"does": "casts", "it": "the leg", "using": "Cure Wounds"}], [("casts", "")], means={"the leg": means})
+    turn = play("inn, heroes hurt").do(judges, "I use Cure Wounds on the leg.", who="Bram")
+    assert [roll["target"] for roll in turn.outcome["rolls"] if roll["kind"] == "heal"] == [healed]
+
+
+def test_whose_hands_are_tied_is_tied_up(play):
+    t = play("Snikket lies there")
+    with t.db:
+        world.add(t.db, {"person": t.ids["Tess"]}, "Rope")
+    turn = t.do(Judges([{"does": "ties up", "it": "his hands and feet", "to": "Snikket", "using": "my rope"}], [("holds", "Snikket")], means={"my rope": "Rope"}),
+                "i tye his hans an feet wiht my rop")
+    assert turn.outcome["along"] == ["Snikket"]
+
+
+@pytest.mark.parametrize("sees", [None, [("gives", "Gold pieces", "Odile", "1"), ("words", ""), ("gives", "Gold pieces", "Odile", "1")]])
+def test_a_gift_told_twice_is_one(play, sees):
+    t, gift = play(), hands("Gold pieces", "Odile", "1")
+    t.do(Judges([gift, {"does": "says", "to": "Odile"}, gift], sees), "I give Odile a gold piece. Thank you for the room, I say. I press the gold piece into her hand.")
+    assert t.has("Odile", "Gold pieces") == 1
+
+
+def test_another_one_for_bram_is_a_second(play):
+    t, gold = play(), "Gold pieces"
+    reads = [hands(gold, "Bram", "1"), hands(gold, "Odile", "1"), hands(gold, "Bram", "1")]
+    say = "One coin for Bram. One for Odile. Another one for Bram."
+    ask = t.refused(Judges(reads, [("words", "")]), say)
+    assert "Tess gives 2 of the 20 Gold pieces to Bram and gives 1 of the 20 Gold pieces to Odile" in [label for label, _way in ask.options]
+    t.do(Judges(reads, [("gives", gold, who, "1") for who in ("Bram", "Odile", "Bram")]), say)
+    assert (t.has("Bram", gold), t.has("Odile", gold)) == (2, 1)
+
+
+def test_what_is_gone_already_is_not_given_again(play):
+    t = play("Snikket lies there")
+    t.refused(Judges([takes(COINS, "5"), hands(COINS, "Bram"), hands(COINS, "Odile")], None), "I take five coins. I give them to Bram. I give them to Odile.")
+    assert t.has("Bram", COINS) == 0

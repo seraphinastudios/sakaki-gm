@@ -140,7 +140,7 @@ def _clean(text) -> str:
 
 
 _LEAD = re.compile(r"^(?:the|a|an|my|our|some|his|her|their)\s+", re.IGNORECASE)
-BODY, UNARMED = "the own fist, foot or head", "no weapon at all"
+BODY, UNARMED, SELF = "the own fist, foot or head", "no weapon at all", "the own body, or a part of it"
 THING, ABSENT = "a thing that is not on the LIST", "a person who is not here"
 NOBODY = "There is nobody like that here."
 _TOGETHER = ("sets out", "sets out alone", "rests", "sleeps")
@@ -189,7 +189,7 @@ def phrases(listed: q.Sheet, reading: list[dict]) -> dict[str, list[str]]:
             names = choices(listed, one["does"], key)
             if names and not bound(names, one[key]):
                 more = [BODY, UNARMED] if key == "using" and one["does"] in ("hits", "breaks") else [
-                    THING, ABSENT] if key == "it" and one["does"] in ("hits", "kicks") else []
+                    THING, ABSENT] if key == "it" and one["does"] in ("hits", "kicks") else [SELF] if key == "it" and one["does"] == "casts" else []
                 found[one[key]] = list(dict.fromkeys([*found.get(one[key], ()), *names, *more]))
     return found
 
@@ -239,6 +239,8 @@ def _deeds(listed: q.Sheet, reading: list[dict], known: dict[str, str | None]) -
     def meant(one: dict, key: str) -> q.Line | str | None:
         lines, phrase = choices(listed, one["does"], key), one[key]
         name = (bound(lines, phrase) or known.get(phrase)) if phrase and lines else None
+        if name == SELF and key == "it" and one["does"] == "casts":  # "I use Cure Wounds on my own leg"
+            return next((line for line in lines.values() if line.ref == actor.id), None)
         return lines.get(name) or (name if name in ((BODY, UNARMED) if key == "using" else (THING, ABSENT)) else None)
 
     def add(one: dict, do: str, it=None, to=None, tool=None, number: str = "", words: str = "", **marks) -> None:
@@ -251,6 +253,9 @@ def _deeds(listed: q.Sheet, reading: list[dict], known: dict[str, str | None]) -
         does, it, to, tool = one["does"], meant(one, "it"), meant(one, "to"), meant(one, "using")
         do = _DOES[does][1]
         number = one["number"] or "all"  # "his coins" are all of them
+        if not it and one["to"] and do in ("tie", "grab", "let go"):  # "I tie his hands", and it is Snikket who is tied up
+            people = choices(listed, does, "it")
+            it = people.get(bound(people, one["to"]))
         if it == ABSENT:
             raise TurnRefused(NOBODY)
         if it == THING:  # a match, a stool, a wall
@@ -319,8 +324,8 @@ def _several(found: list[dict]) -> list[dict]:
     # "I take his money, all 20 coins" is one deed. What is only taken to hand it on is another.
     takes = [n for n, one in enumerate(found) if one["do"] == "take" and one["it"] and not one["marks"].get("handed")]
     found = [one for n, one in enumerate(found) if not (n in takes and one["number"] == "all" and any(
-        found[m]["it"] is one["it"] and (m < n or m > n and found[m]["number"] != "all" and not any(
-            other["do"] == "give" and other["it"] is one["it"] for other in found[n:m])) for m in takes))]
+        found[m]["it"] is one["it"] and (m < n or m > n and found[m]["number"] != "all") and not any(
+            other["do"] == "give" and other["it"] is one["it"] for other in found[min(m, n):max(m, n)]) for m in takes))]
     # "I give Odile coins. Five of them, for the room."
     found = [one for n, one in enumerate(found) if not (one["do"] == "give" and one["it"] and one["number"] == "all" and any(
         other["do"] == "give" and (other["it"], other["to"]) == (one["it"], one["to"]) and other["number"] != "all" for other in found[n + 1:]))]
