@@ -482,8 +482,7 @@ _ROLLS = {"plain": "", "lie": "Deception", "threat": "Intimidation", "persuasion
 _ANSWER = """You play WHO in a D&D game, and nobody else. What does WHO do now, right after this? WHO decides as they are. Answer in JSON.
 "nothing": goes on, or only talks. "strikes back": attacks. "leaves": goes away from here. "comes along": joins the party for good, only if asked to.
 "gives up": surrenders. "hands it over": only when NAME asks to get a thing and WHO gives it, not when NAME asks for its price or offers to buy it; then "thing" is what they give, else "nothing".
-First "asked_for": what NAME wants with these words. "to get a thing": WHO is to hand it to NAME, for good or for a while, or to drop it. "to know something": a question, also about a thing or its price. "only talk": a joke, praise, a threat, a warning. "number": how many of it WHO gives, such as "1", "5" or "all"."""
-_WANTS = ("to get a thing", "to know something", "only talk", "something else")
+First "asked_for": what thing NAME wants to get from WHO, or "nothing". "number": how many of it WHO gives, such as "1", "5" or "all"."""
 _SECRET = """A player of a D&D game asks about something or looks for it. Would one of these SECRETS answer that? Answer in JSON.
 "looks_for": what the player wants to know or to find, in a few words. "secret": the number of the secret that is about just that, else 0.
 One word in common is not enough: who asks for a rope does not ask about a rope bridge."""
@@ -531,15 +530,15 @@ def what_now(name: str, who: Person, happened: str, things: list[tuple[str, str]
         if does not in offer:
             raise InvalidAnswer(f'"does" must be one of: {", ".join(offer)}.')
         thing = has.get(raw.get("thing")) if isinstance(raw.get("thing"), str) else None
-        asked = raw.get("asked_for") == _WANTS[0]
+        asked = str(raw.get("asked_for") or NOTHING).casefold().strip(" .") != NOTHING
         many = _count(str(raw.get("number") or "").strip().casefold())
-        return ("nothing", None, asked, 1) if does == "hands it over" and not (asked and thing) else (does, thing, asked, many)
+        return ("nothing", None, asked, 1) if does == "hands it over" and thing is None else (does, thing, asked, many)
 
     has = dict(zip(unlike([called for _ref, called in things]), (ref for ref, _name in things)))
     notes = prompts._cut(who.data.get("notes"), 600)
     return ([{"role": "system", "content": _ANSWER.replace("NAME", name).replace("WHO", who.name)},
              {"role": "user", "content": f"{who.name}: {prompts._cut(who.public, 300)}\nSECRET NOTES: {notes or '(none)'}\nHAS: {" | ".join(has) or NOTHING}\n\nWHAT HAPPENED\n{happened}"}],
-            prompts._object({"asked_for": prompts._choice(_WANTS), "does": prompts._choice(offer), "number": {"type": "string"},
+            prompts._object({"asked_for": {"type": "string"}, "does": prompts._choice(offer), "number": {"type": "string"},
                              "thing": prompts._choice((NOTHING, *has))}), read)
 
 
