@@ -427,6 +427,7 @@ def as_moves(listed: q.Sheet, reading: list[dict], known: dict[str, str | None])
             continue  # into the hero's own bag. A plain thing that is put down again stays with them, too
         if last and kind == last["move"] == "say" and (None in (last["to"], move["to"]) or last["to"] == move["to"]):
             last["to"], last["told"] = last["to"] or move["to"], last["told"] or move["told"]
+            last["until"] = move["part"]
             continue  # one speech, and one roll for it
         # A mug and a plate are two things, and two blows are two for somebody who has them.
         same = ("move", "for", "what", "to", "with", *(() if kind in moves.FREE else ("how", "count")), *(("words",) if kind in ("missing", "try") else ()))

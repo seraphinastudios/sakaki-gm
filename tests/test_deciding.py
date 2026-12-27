@@ -1431,6 +1431,20 @@ def test_the_buttons_differ_only_in_what_is_in_doubt(play, who, does, sees, butt
     assert labels(play().refused(Judges(does, sees), "I do the one thing. I do the other.", who=who)) == buttons
 
 
+def test_a_speech_goes_on_when_only_its_first_part_is_in_doubt(play):
+    t, say = play(), "Bram, here is the silver bell. I ask him about the cellar."
+    judges = Judges([TALK, TALK], [("gives", "Silver bell", "Bram"), ("words", "")])
+    assert labels(t.refused(judges, say)) == ["Tess talks to Bram", "Tess gives the Silver bell to Bram"]
+    t.do(judges, say, choice=1)
+    assert t.has("Bram", "Silver bell") == 1 and "cellar" in judges.story and "hard" in judges.asked
+
+
+def test_a_spell_and_the_wound_it_makes_are_one_deed(play):
+    judges = Judges([{"does": "casts", "it": "Snikket", "using": "Sacred Flame"}, {"does": "looks"}], [("casts", "Snikket"), ("hits", "Snikket")])
+    ask = play("Snikket stands there").refused(judges, "I cast sacred flame at Snikket. It burns him.", who="Bram")
+    assert labels(ask) == ["Bram casts Sacred Flame on Snikket", "Bram strikes Snikket"]
+
+
 def test_a_change_that_no_button_can_say_is_still_in_doubt(play):
     """The second judge saw them leave, but not for where. The try alone would look like an answer to that."""
     ask = play().refused(Judges([{"does": "tries"}], [("leaves", "")]), "I slip away over the roof.")

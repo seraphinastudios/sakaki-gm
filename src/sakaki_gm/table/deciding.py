@@ -128,8 +128,9 @@ class Decider:
             return made  # in a fight there is time for one thing, and what no move can say is still in doubt
         doubted = {n for n, (_kind, effect, _many) in parts.items() if effect and effect[0] != "casts"}
         spell = any(kind == "casts" for kind, *_ in parts.values())
-        kept = [move for move in found if move["move"] in _BESIDE and move["part"] not in doubted
-                and (spell or not q.effects([move], self.actor, self.now))][:moves.MOST - len(made)]
+        kept = [move for move in found if move["move"] in _BESIDE and not doubted.issuperset(range(move["part"], move.get("until", move["part"]) + 1))
+                and (spell or not q.effects([move], self.actor, self.now))
+                and not (move["move"] == "cast" and ("hurt", move["what"]) in seen)][:moves.MOST - len(made)]
         first = min(doubted, default=0)
         whole = [move for move in kept if move["part"] < first] + made + [move for move in kept if move["part"] >= first]
         try:
