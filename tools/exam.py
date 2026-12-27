@@ -42,8 +42,8 @@ def main():
     parser.add_argument("--as-now", action="store_true", help="the game without the list, to compare; nothing is written")
     parser.add_argument("--meaning", default="", metavar="MODEL", help="an embedding model of the same server, to show the most similar solved sentences")
     args = parser.parse_args()
-    if args.write and (args.as_now or args.lines):
-        parser.error("only answers to the questions over the list and to tests/exam.jsonl are kept")
+    if args.write and (args.as_now or args.lines or args.meaning):
+        parser.error("only answers to the questions over the list, to tests/exam.jsonl and without solved sentences are kept")
     models = []
     for text in args.model:
         name, _, effort = text.partition("@")
