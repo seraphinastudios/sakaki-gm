@@ -161,14 +161,13 @@ class Decider:
                 or move["move"] == "tie" and kept and kept[-1]["move"] == "grab" and kept[-1]["what"] == move["what"] and not tool
                 # They are there already.
                 or move["move"] == "go" and len(found) > 1 and world._same(str(move["to"])) == self.now.party
-                # A stool that is in the way: nobody needs to have it.
                 # Whoever climbs over the table to strike somebody strikes, and in a fight there is time for one thing.
                 or move["move"] == "try" and (blow or any(one["move"] == "cast" for one in found) or fight and deeds)
                 or move["move"] == "say" and fight and deeds)
             if (move["move"] == "give" and held and move["to"] is not None and self.now.root(held.holder) == f"person {move['to']}"
                     and not any(one["move"] == "take" and one["what"] == move["what"] for one in kept)):
                 self.notes.append(f"{self.scene.by_id(move['to']).name} has the {held.name} already.")
-            elif move["move"] == "missing" and fight and blow:
+            elif move["move"] == "missing" and fight and blow and not move.get("bought"):  # a stool that is in the way
                 self.notes.append(self.nothing_of(move))
             elif not idle:
                 kept.append(move)
@@ -275,8 +274,8 @@ class Decider:
         finally:
             for question, _then in asked:
                 question.drop()
-        # A button's moves are asked about again, so they are kept as they were before the answers.
-        rest = self.without_missing(found, None if sure else [move for move, now in zip(said, found) if now["move"] != "missing"])
+        # A button's moves are asked about again, so they are kept as they were before the answers, but for a thing that was found.
+        rest = self.without_missing(found, None if sure else [now if move["move"] == "missing" else move for move, now in zip(said, found) if now["move"] != "missing"])
         return [self.earned(move) for move in rest]
 
     def nothing_of(self, move: dict) -> str:

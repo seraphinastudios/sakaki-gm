@@ -200,7 +200,7 @@ Often only one part of an action names a thing that isn't there. Then the rest i
 - Otherwise a deed that follows may lean on it ("I hand Odile my ruby. I take her rope."): the player is asked whether to do only the rest.
 - No deed is left without it, or it was to be bought: it is refused as above.
 
-Nothing comes into the world in this way. A line beside the story says that the thing isn't there, and the story is told the same. The same goes for whatever else code drops:
+Nothing comes into the world in this way. A line beside the story says that the thing isn't there, and the story is told the same. The same goes for these:
 "Bram has the rope already", or that what should have followed a failed try does not happen.
 
 The sentence is the same whether the thing exists somewhere or not, so it gives no secret away. If the model wrongly calls a

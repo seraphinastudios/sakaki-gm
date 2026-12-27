@@ -1587,7 +1587,8 @@ def test_who_gives_to_the_speaker_lets_them_take(play, me):
 
 @pytest.mark.parametrize("say, number, reads", [
     ("I buy the rope from Odile for six gold pieces.", "", ("", "6 gold pieces")),
-    ("I buy the rope from Odile for six gold pieces.", "6", ("", "6 gold pieces")),
+    ("I buy the rope from Odile for six gold pieces.", "6", ("?", "6 gold pieces")),
+    ("I buy an arrow for one gold pieces.", "1", ("1", "1 gold pieces")),
     ("I buy six arrows for six gold pieces.", "6", ("6", "6 gold pieces")),
     ("With my 20 gold pieces I buy it for six gold pieces.", "", ("", "gold pieces")),
     ("I buy it for twenty five gold pieces.", "", ("", "gold pieces")),
@@ -1750,3 +1751,40 @@ def test_what_is_missing_beside_a_blow_is_told(play):
     t = play("fight")
     turn = t.do(Judges([{"does": "takes", "it": "golden sword"}, {"does": "hits", "it": "Snikket"}], None), "I grab the golden sword. I hit Snikket.")
     assert "There is no golden sword in sight, so nothing comes of that." in turn.dice
+
+
+@pytest.mark.parametrize("say, number, many", [
+    ("I buy six arrows, for six gold pieces.", "6", 6), ("I buy an arrow for one gold pieces.", "1", 1), ("I buy the arrows for six gold pieces.", "6", None)])
+def test_a_price_never_turns_a_few_into_all(play, monkeypatch, say, number, many):
+    monkeypatch.setitem(SCENES, "arrows", exam.Setting(holds={"Odile": {"Arrows": 10}, "Bram": {"Mace": 1}}))
+    t = play("arrows")
+    judges = Judges([{"does": "buys", "it": "Arrows", "to": "Odile", "using": "gold pieces", "number": number}], None)
+    if many is None:
+        assert "How many of the Arrows" in str(t.refused(judges, say))
+    else:
+        t.do(judges, say)
+        assert t.has("Tess", "Arrows") == many and t.has("Tess", "Gold pieces") == 20 - int(number)
+
+
+def test_the_only_rope_costs_six(play):
+    t = play("inn, Odile has a rope")
+    t.do(Judges([{"does": "buys", "it": "Rope", "to": "Odile", "using": "gold pieces", "number": "6"}], None), "I buy the rope for six gold pieces.")
+    assert t.has("Tess", "Rope") == 1 and t.has("Tess", "Gold pieces") == 14
+
+
+def test_nobody_pays_for_what_is_not_there_in_a_fight(play):
+    t = play("fight")
+    judges = Judges([{"does": "buys", "it": "torch", "to": "Odile", "using": "5 gold pieces"}, {"does": "hits", "it": "Snikket"}], None, here=NONE)
+    assert "no torch in sight" in str(t.refused(judges, "I buy a torch from Odile for 5 gold pieces. I hit Snikket."))
+
+
+def test_of_two_things_that_are_not_on_the_list_one_may_be_here(play, monkeypatch):
+    t = play()
+    monkeypatch.setattr(questions, "surely_here", lambda _scene, words: ([{"content": words}], {}, lambda raw: raw))
+    decider = deciding.Decider(t.db, scene := store.load_scene(t.db), scene.by_id(t.ids["Tess"]), "x", Judges([]))
+    monkeypatch.setattr(decider, "ask", lambda asked, tokens=200: type("Q", (), {
+        "wait": lambda self, *_a: asked[0][0]["content"] == "mug", "drop": lambda self: None})())
+    gone = {"move": "missing", "what": None, "with": None, "to": None, "how": "", "count": 1}
+    with pytest.raises(deciding.Ask) as ask:
+        decider.finish([{**gone, "part": 1, "words": "ruby", "for": "give"}, {**gone, "part": 2, "words": "mug", "for": "take"}])
+    assert "no ruby in sight" in str(ask.value) and "mug" in ask.value.options[0][0]

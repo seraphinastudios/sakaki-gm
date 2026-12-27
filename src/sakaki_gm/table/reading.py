@@ -130,8 +130,8 @@ def read(scene: Scene, listed: q.Sheet, action: str, heroes=(), near=(), speaks:
             if _DOES[does][1] == "say":
                 words["it"], words["to"] = "", words["to"] or words["it"]
             if does == "buys" and (count := _coins(parts[number - 1], words["using"]) or _coins(action, words["using"])):
-                if words["number"] == str(count) and len(_numbers(parts[number - 1])) < 2:  # and not so many loaves
-                    words["number"] = ""
+                if count > 1 and words["number"] == str(count) and len(_numbers(action)) < 2:  # and not so many loaves
+                    words["number"] = "?"
                 words["using"] = f"{count} {words['using']}"
             if does == "casts" and words["to"] and words["it"].casefold() in ("", words["using"].casefold()):
                 words["it"] = words["to"]
@@ -351,6 +351,8 @@ def _deeds(listed: q.Sheet, reading: list[dict], known: dict[str, str | None]) -
                 it, words = None, one["it"]  # the seller's rope, and not Bram's
             if one["using"] and not tool:
                 raise TurnRefused(f"{actor.name} has no {_LEAD.sub('', one['using'])}.")
+            if number == "?" and not (it and "of them" in it.more):  # there is only one of it
+                number = "1"
             add(one, "take", it, number=number, words=words, bought=True)
             if it:
                 held.add(it.ref)
