@@ -110,10 +110,12 @@ def _all_places(db, name: str) -> list[str]:
 
 
 def everyday(db) -> list[str]:
-    """Names of small things that nobody listed but that are surely where the party is."""
-    row = db.execute("SELECT properties FROM objects WHERE object_id=?", (party_place(db),)).fetchone()
+    """Names of small things that nobody listed but that are surely where the party is. Never one that is
+    hidden there: a copy would come in, and the hero would think that they had found it."""
+    row = db.execute("SELECT properties FROM objects WHERE object_id=?", (here := party_place(db),)).fetchone()
     found = _read(row["properties"]).get(EVERYDAY) if row else None
-    return [name for name in found if isinstance(name, str)] if isinstance(found, list) else []
+    hidden = {_same(thing["name"]) for thing in things_at(db, here) if thing["hidden"]} if found else ()
+    return [name for name in found if isinstance(name, str) and _same(name) not in hidden] if isinstance(found, list) else []
 
 
 def party_place(db, make: bool = False) -> str | None:

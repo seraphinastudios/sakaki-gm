@@ -43,8 +43,8 @@ def main():
     parser.add_argument("--everyday", action="store_true", help="first ask what small things each place has, as the table does")
     parser.add_argument("--meaning", default="", metavar="MODEL", help="an embedding model of the same server, to show the most similar solved sentences")
     args = parser.parse_args()
-    if args.write and (args.as_now or args.lines or args.meaning):
-        parser.error("only answers to the questions over the list, to tests/exam.jsonl and without solved sentences are kept")
+    if args.write and (args.as_now or args.lines or args.meaning or args.everyday):
+        parser.error("only answers to the questions over the list, to tests/exam.jsonl and without solved sentences or everyday things are kept")
     models = []
     for text in args.model:
         name, _, effort = text.partition("@")

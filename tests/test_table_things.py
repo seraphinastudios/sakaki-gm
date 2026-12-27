@@ -20,7 +20,6 @@ ROOM = {"things": [{"name": name, "text": "Plain.", "owner": "Odile"} for name i
         "special": [{"name": "Silver cup", "text": "Thin.", "sort": "treasure", "hidden": True, "spot": "ZZbehind the hay"}]}
 TOOK = {"things": [{"name": "Red scarf", "who": "Tess"}, {"name": "dagger", "who": "Tess"}, {"name": "Crown", "who": "Odile"}]}
 
-
 SMALL = {"things": [{"name": name, "sort": sort} for name, sort in (
     ("Cup", "plain"), ("Plate", "plain"), ("cup", "plain"), ("Bench", "plain"), ("Loaf of bread", "plain"), ("Spoon", "plain"),
     ("Dagger", "plain"), ("Healing potion", "plain"), ("Purse", "plain"), ("Cellar key", "key"), ("Ruby", "treasure"), ("Rag", "plain"))]}
@@ -80,11 +79,6 @@ def test_this_place_comes_first_then_those_next_door_and_then_the_heroes_bags(tm
     assert mill["Silver cup"]["hidden"] and len(world.doors_at(db, "mill")) == 1, "it is the same door"
     work, _ = step(game)
     assert work["do"] == "maybe" and things._maybe(db) == [{"name": "Red scarf", "who": "Tess"}]
-    work, (about, _shape) = step(game)
-    assert work["do"] == "everyday" and "Bench" in about["on the list"] and "betrayed" not in json.dumps(about)
-    assert world.everyday(db) == ["Cup", "Plate", "Loaf of bread", "Spoon", "Rag"], "nothing dear, and nothing twice"
-    work, _ = step(game)
-    assert (work["do"], work["place"]["name"]) == ("everyday", "The mill")
     assert things.prepare(db) is None, "everything is asked once"
 
 
@@ -130,8 +124,10 @@ def test_at_the_table_it_happens_by_itself_between_the_turns(play):  # noqa: F81
     state = wait_for(lambda: (now := zoey.ask("GET", "/api/state")[1])["things"] and now)
     assert state["things"] == ["Bench", "Barrel", "Broom"]
     wait_for(lambda: gm.ask("GET", "/api/gm/state?secrets=1")[1]["secret"]["things"]["maybe"])
+    assert len(asked.asked) == 2, "the place and the bags, each once"
+    game._change(lambda engine: setattr(engine, "by_list", True))
     wait_for(lambda: len(asked.asked) == 3)
-    assert len(asked.asked) == 3, "the place, the bags and the small things, each once"
+    assert set(asked.asked[2][0]) == {"THE PLACE", "on the list"}, "the small things, but only for the questions over the list"
     assert zoey.ask("POST", "/api/gm/things", {"name": "Crown"})[0] in (401, 403)
 
 
@@ -363,17 +359,39 @@ def test_after_a_story_is_told_anew_the_place_is_asked_for_anew(play):  # noqa: 
     zoey, _token = player("Zoey", ids.tess)
     act(zoey, ids.tess)
     ready(game)
-    wait_for(lambda: len(asked.asked) == 3)
+    wait_for(lambda: len(asked.asked) == 2)
     assert gm.ask("POST", "/api/gm/retell", {})[0] == 200
-    wait_for(lambda: len(asked.asked) > 3)
-    assert "sighs" in asked.asked[3][0]["TOLD HERE"]
+    wait_for(lambda: len(asked.asked) > 2)
+    assert "sighs" in asked.asked[2][0]["TOLD HERE"]
     assert wait_for(lambda: zoey.ask("GET", "/api/state")[1]["things"]) == ["Bench", "Barrel", "Broom"]
+
+
+def test_the_small_things_of_this_place_are_asked_for_last_and_only_for_the_list(tmp_path):
+    game, db, _ids = played(tmp_path)
+    while things.prepare(db) is not None:
+        step(game)
+    work = things.prepare(db, everyday=True)
+    assert work["do"] == "everyday" and "Bench" in work["about"]["on the list"] and "betrayed" not in json.dumps(work["about"])
+    assert things.save(game, work, things.think(Asked(), work))
+    assert world.everyday(db) == ["Cup", "Plate", "Loaf of bread", "Spoon", "Rag"], "nothing dear, and nothing twice"
+    assert things.prepare(db, everyday=True) is None, "not for the mill, where nobody is"
+    assert not any(thing["name"] == "Cup" for thing in world.things_at(db, "inn")), "nothing on it exists"
+    game.undo()
+    assert world.everyday(db) == []
+
+
+def test_small_things_of_a_place_that_is_gone_are_not_kept(tmp_path):
+    game, db, _ids = played(tmp_path)
+    while things.prepare(db) is not None:
+        step(game)
+    work = things.prepare(db, everyday=True)
+    assert not things.save(game, {**work, "place": {"id": "nowhere", "name": "?"}}, ["Cup"])
+    with pytest.raises(NoAnswer):
+        things.think(Script([]), work)
+    assert things.prepare(db, everyday=True)["do"] == "everyday", "it is asked again"
 
 
 def test_the_exam_asks_for_small_things_as_the_table_does(tmp_path):
     asked = Asked()
     found = exam.everyday(asked, tmp_path)
     assert list(found) == list(exam.PLACES) and found["The mill"][0] == "Cup" and len(asked.asked) == 3
-    line = {"name": "x", "scene": "mill", "who": "Tess", "say": "I wait.", "after": []}
-    (tmp_path / "played").mkdir()
-    exam.play_by_list(line, exam.Quiet("Nothing."), tmp_path / "played", small=found)

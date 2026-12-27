@@ -162,21 +162,19 @@ def test_something_plain_that_would_be_here_comes_in_and_can_do_nothing(play):
     assert mug.sort == "plain" and not mug.powers
 
 
-def test_an_everyday_thing_of_the_place_needs_no_question_and_nothing_else_comes_in_with_it(play):
-    t = play()
+def test_the_everyday_things_of_a_place_help_the_question_and_decide_nothing(play):
+    t = play("search")  # the bell is hidden here
     place = world.party_place(t.db)
     with t.db:
-        things._set(t.db, place, **{world.EVERYDAY: ["Cup", "Loaf of bread", "Healing potion"]})
-    no = {"kind": "plain", "surely": False}
-    for words in ("golden cup", "wand of fireballs", "purse", "healing potion", "Odile's cup"):  # a list gives nothing dear either
-        judges = Judges([{"does": "takes", "it": words}], None, here=no)
-        assert "in sight" in str(t.refused(judges, f"I take the {words}."))
-    judges = Judges([{"does": "takes", "it": "a cup"}], None, here=no)
+        things._set(t.db, place, **{world.EVERYDAY: ["Cup", "Key", "Loaf of bread", "Silver bell"]})
+    for words, kind in (("a cup", "plain"), ("a key", "key"), ("Odile's cup", "plain"), ("the silver bell", "treasure")):
+        judges = Judges([{"does": "takes", "it": words}], None, here={"kind": kind, "surely": kind != "plain"})
+        assert "in sight" in str(t.refused(judges, f"I take {words}.")) and "here" in judges.asked
+    asked = judges.seen[judges.asked.index("here")]
+    assert "SURELY HERE TOO: Cup, Key, Loaf of bread\\nSTORY" in asked, "never what is hidden here"
+    judges = Judges([{"does": "takes", "it": "a cup"}], None, here={"kind": "plain", "surely": True})
     t.do(judges, "I fetch myself a cup.")
-    assert t.has("Tess", "Cup") == 1 and "here" not in judges.asked
-    judges = Judges([{"does": "takes", "it": "mug"}], None, here={"kind": "plain", "surely": True})
-    t.do(judges, "I take a mug.")
-    assert "SURELY HERE TOO: Cup, Loaf of bread" in judges.seen[judges.asked.index("here")]
+    assert t.has("Tess", "cup") + t.has("Tess", "Cup") + t.has("Tess", "a cup") == 1
     world.go(t.db, "The mill")
     assert world.everyday(t.db) == []
 

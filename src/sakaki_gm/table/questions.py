@@ -478,8 +478,7 @@ _SECRET = """A player of a D&D game asks about something or looks for it. Would 
 One word in common is not enough: who asks for a rope does not ask about a rope bridge."""
 _THERE = """A D&D game. The player reaches for something that nobody has mentioned. Would it surely be here, in this place, now? Answer in JSON.
 "kind": what it is. plain: furniture, dishes, tools, stones, wood, rope, food, cloth. Coins, jewels, crowns, weapons, armour, keys, potions, healing drinks, letters, maps
-and all that is rare or worth something are not plain. "surely": true only for a plain thing that every place like this has, or another name for one of those
-that are SURELY HERE TOO."""
+and all that is rare or worth something are not plain. "surely": true only for a plain thing that every place like this has."""
 _LEFT = """Something breaks in a D&D game. What is left of it? Answer in JSON.
 "made_of": of all it is made of, what breaks first: a lantern is fragile. fragile (glass, clay, cloth, paper), wood (also rope and leather), stone, iron (all metal).
 "pieces": one to four kinds of plain pieces with how many of each, such as "table leg" 4 and "half of a table top" 2. Short names, one thing each."""
@@ -557,7 +556,8 @@ def surely_here(scene: Scene, words: str, usual: list[str] = ()) -> tuple:
     told = prompts.newest([line["message"] for line in scene.lines if line["speaker"] == "GM"][-2:], 1200)
     place = prompts._cut((scene.place or {}).get("public"), 400)
     seen = ", ".join(prompts.around(scene.things))
-    return ([{"role": "system", "content": _THERE},
+    rules = _THERE + (" So has this one what is SURELY HERE TOO, under any name." if usual else "")
+    return ([{"role": "system", "content": rules},
              {"role": "user", "content": f"PLACE: {scene.location}. {place}\nHERE: {seen or '(nothing noted)'}\n{'SURELY HERE TOO: ' + ', '.join(usual) + chr(10) if usual else ''}STORY\n{told or '(nothing yet)'}\n\nTHE THING: {words}"}],
             prompts._object({"kind": prompts._choice((world.PLAIN, *world.WEIGHTY)), "surely": {"type": "boolean"}}), read)
 

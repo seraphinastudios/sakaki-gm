@@ -21,7 +21,7 @@ from sakaki_gm.table.teller import NoAnswer
 SORTS = (world.PLAIN, *world.WEIGHTY)
 NEW = "new"  # in a thing's properties, until the Game Master has seen it
 FILLED = "filled"  # in a place's properties
-LEAST_EVERYDAY, MOST_EVERYDAY = 5, 30
+LEAST_EVERYDAY, MOST_EVERYDAY = 5, 20
 # In ``metadata``: what the last stories spoke of and nobody has, or [] once that was asked.
 MAYBE = "table_maybe"
 MOST_MAYBE = 6
@@ -37,7 +37,7 @@ It solves no riddle and has no magic of its own.
 """
 ASK_EVERYDAY = f"""You prepare a place for a game of Dungeons & Dragons. Answer in JSON. All names are in the language
 of THE PLACE and its description.
-things: 20 to {MOST_EVERYDAY} small everyday things that nobody mentions, but that would surely be found at THE PLACE when somebody
+things: 12 to {MOST_EVERYDAY} small everyday things that nobody mentions, but that would surely be found at THE PLACE when somebody
 needs one: dishes, food, cloth, wood, simple tools, whatever people there use, waste or leave lying about.
 name: one or two words for a single one, such as "cup" or "loaf of bread". Nothing that is "on the list" already.
 sort: plain for what costs next to nothing. No weapons, money, keys, potions, medicine, letters, maps, jewels,
@@ -67,36 +67,36 @@ def _set(db, object_id: str, **values) -> None:
 
 
 def _new_places(db, scene: store.Scene) -> list[dict]:
-    """Those that nobody has asked about yet."""
-    return [place for place in _places_near(db, scene) if not _properties(db, place["id"]).get(FILLED)]
-
-
-def _places_near(db, scene: store.Scene) -> list[dict]:
-    """This place and those next door."""
+    """This place and those next door that nobody has asked about yet."""
     here, found = world.party_place(db), []
     if here in (None, world.NOWHERE):
         return []
     ways = [exit_["target"] for exit_ in get_navigation_exits(db, here)
             if exit_["target"]["name"] in scene.exits]
     for ref, name in ((here, scene.location), *((way["object_id"], way["name"]) for way in ways)):
-        exits = scene.exits if ref == here else [
-            exit_["target"]["name"] for exit_ in get_navigation_exits(db, ref) if exit_["target"]["name"] in scene.places]
-        found.append({"id": ref, "name": name, "ways": exits, "here": ref == here})
+        if not _properties(db, ref).get(FILLED):
+            exits = scene.exits if ref == here else [
+                exit_["target"]["name"] for exit_ in get_navigation_exits(db, ref) if exit_["target"]["name"] in scene.places]
+            found.append({"id": ref, "name": name, "ways": exits, "here": ref == here})
     return found
 
 
-def prepare(db, skip=(), tries=None) -> dict | None:
+def prepare(db, skip=(), tries=None, everyday=False) -> dict | None:
     """The next question, from nothing but what the players may know, or None when all is asked.
     ``skip``: what was asked since the last turn. ``tries``: how often each was asked, since a place
-    that no model has an answer for may not keep the others waiting."""
+    that no model has an answer for may not keep the others waiting. ``everyday``: also what small things
+    are where the party is, which only the questions over the list need."""
     told = plans._telling(db)
     if told is None:
         return None
     telling, turn = told
     scene = store.load_scene(db)
     places = {(place["id"], place["here"]): place for place in _new_places(db, scene)}
-    bare = {("everyday", place["id"]): place for place in _places_near(db, scene) if world.EVERYDAY not in _properties(db, place["id"])}
-    wanted = [about for about in (*places, "maybe", *bare) if about not in skip]
+    here = world.party_place(db)
+    bare = everyday and here not in (None, world.NOWHERE) and world.EVERYDAY not in _properties(db, here)
+    heroes = [p for p in scene.people if p.party]
+    stories = [line["message"] for line in scene.lines if line["speaker"] == "GM"]
+    wanted = [about for about in (*places, *(["maybe"] if heroes and stories else []), *([("everyday", here)] if bare else [])) if about not in skip]
     if tries:
         wanted.sort(key=lambda about: tries[about])
     if db.execute("SELECT 1 FROM metadata WHERE key=?", (MAYBE,)).fetchone():
@@ -104,10 +104,10 @@ def prepare(db, skip=(), tries=None) -> dict | None:
     if not wanted:
         return None
     work = {"telling": telling, "turn": turn, "key": wanted[0]}
-    if place := bare.get(wanted[0]):
-        about = {"THE PLACE": {"name": place["name"], "text": _cut(store.public_text(db, "place", place["id"]), 800)},
-                 "on the list": [thing["name"] for thing in world.things_at(db, place["id"]) if not thing["hidden"]]}
-        return {**work, "do": "everyday", "place": place, "about": about}
+    if wanted[0] == ("everyday", here):
+        about = {"THE PLACE": {"name": scene.location, "text": _cut(store.public_text(db, "place", here), 800)},
+                 "on the list": [thing["name"] for thing in world.things_at(db, here) if not thing["hidden"]]}
+        return {**work, "do": "everyday", "place": {"id": here, "name": scene.location}, "about": about}
     if place := places.get(wanted[0]):
         there = [p for p in scene.people if not p.party and (
             p.visible if place["here"] else p.place == place["name"] and not p.lurks and p.seen)]
@@ -121,10 +121,6 @@ def prepare(db, skip=(), tries=None) -> dict | None:
         been = {world._same(name) for name in scene.been}
         return {**work, "do": "place", "place": place, "about": about, "people": [p.name for p in there],
                 "special": not place["here"] and world._same(place["name"]) not in been}
-    heroes = [p for p in scene.people if p.party]
-    stories = [line["message"] for line in scene.lines if line["speaker"] == "GM"]
-    if not heroes or not stories:
-        return None
     about = {"on the list": {p.name: [item["name"] for item in p.items] for p in heroes},
              "STORIES": prompts.newest(stories, 8000)}
     return {**work, "do": "maybe", "about": about, "people": [p.name for p in heroes]}
@@ -174,14 +170,14 @@ def read_place(work: dict, raw) -> dict:
 
 
 def read_everyday(work: dict, raw) -> list[str]:
-    """Only names, and only of what is worth nothing: a player who reaches for one gets it without a question."""
+    """Only names, and only of what is worth nothing. They help the question whether something would be here."""
     listed, found = {name.casefold() for name in work["about"]["on the list"]}, {}
     for entry in worldmaking._entries(raw, "things")[:MOST_EVERYDAY]:
         name = worldmaking._name(entry.get("name"))
         if name and entry.get("sort") == world.PLAIN and not worldmaking.dear(name) and name.casefold() not in listed:
             found.setdefault(name.casefold(), name)
     if len(found) < LEAST_EVERYDAY:
-        raise InvalidAnswer(f'"things" needs 20 to {MOST_EVERYDAY} different plain things.')
+        raise InvalidAnswer(f'"things" needs 12 to {MOST_EVERYDAY} different plain things.')
     return list(found.values())
 
 
@@ -298,7 +294,7 @@ def watch(table) -> None:
         if (now := plans._telling(engine.db)) != told[0]:
             asked.clear()
             told[0] = now
-        if (work := prepare(engine.db, asked, tries)) is None:
+        if (work := prepare(engine.db, asked, tries, engine.by_list)) is None:
             return
         asked.add(work["key"])
 
