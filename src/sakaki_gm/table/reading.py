@@ -122,7 +122,8 @@ def read(scene: Scene, listed: q.Sheet, action: str, heroes=(), near=()) -> tupl
             if not isinstance(one, dict) or not isinstance(one.get("does"), str) or one["does"] not in _DOES:
                 raise InvalidAnswer(f'Part {number} needs a "does", one of: {", ".join(kinds)}.')
             does, words = one["does"], {key: _clean(one.get(key)) for key in ("it", "number", "to", "using")}
-            if words["to"] and prompts._words(words["to"]) == prompts._words(name):  # "four coins go to me"
+            by = own.get(one.get("by"), listed.actor.id) if isinstance(one.get("by"), str) else listed.actor.id
+            if by == listed.actor.id and words["to"].casefold() in ("me", "myself", name.casefold()):  # "four coins go to me"
                 words["to"], does = "", "takes" if does == "hands over" else does
             if _DOES[does][1] == "say":
                 words["it"], words["to"] = "", words["to"] or words["it"]
@@ -130,7 +131,6 @@ def read(scene: Scene, listed: q.Sheet, action: str, heroes=(), near=()) -> tupl
                 words["number"], words["using"] = "" if words["number"] == str(count) else words["number"], f"{count} {words['using']}"
             if does == "casts" and words["to"] and words["it"].casefold() in ("", words["using"].casefold()):
                 words["it"] = words["to"]
-            by = own.get(one.get("by"), listed.actor.id) if isinstance(one.get("by"), str) else listed.actor.id
             found += [{**words, "it": it.strip(), "at": number, "does": does, "by": by}
                       for it in [it for it in words["it"].split(";") if it.strip()] or [""]]
         return found

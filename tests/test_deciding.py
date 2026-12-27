@@ -1575,9 +1575,10 @@ def test_a_thing_that_only_the_second_judge_sees_put_down_is_asked_about(play, s
     assert t.has("Tess", "Silver bell") == 1
 
 
-def test_who_gives_to_the_speaker_lets_them_take(play):
+@pytest.mark.parametrize("me", ["Tess", "me"])
+def test_who_gives_to_the_speaker_lets_them_take(play, me):
     t = play("Snikket lies there")
-    t.do(Judges([{"does": "hands over", "it": "Gold coins", "to": "Tess", "number": "4"}], [("takes", "Gold coins", "", "4")]),
+    t.do(Judges([{"does": "hands over", "it": "Gold coins", "to": me, "number": "4"}], [("takes", "Gold coins", "", "4")]),
          "Four of his coins go to Tess.")
     assert t.has("Tess", "Gold coins") == 4 and t.has("Snikket", "Gold coins") == 16
 
