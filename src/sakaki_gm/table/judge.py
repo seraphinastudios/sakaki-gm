@@ -228,6 +228,10 @@ def _led(raw: dict, scene: Scene, action: str) -> dict:
     return along
 
 
+# Kinds of weapons that the table of the rules has only as a part of a name.
+WEAPONS = _WEAPONS | {"bow", "axe", "knife"}
+
+
 def _single(text) -> set[str]:
     """The words of a text, "keys" as "key"."""
     return {word.removesuffix("s") for word in prompts._words(text)}

@@ -1,6 +1,6 @@
 # One list of the whole world (design for the next update)
 
-Status: approved on 2026-12-25 and being built, see [the order](#pull-requests-in-order). Numbers 1 to 3 are done. It builds on the
+Status: approved on 2026-12-25 and being built, see [the order](#pull-requests-in-order). Numbers 1 to 5 are done, and number 6 is a trial behind `--by-list`. It builds on the
 [turn engine](turn-engine.md), [items and copies](item-instances.md) and the [web table](web-table.md). Names and numbers of the
 program as it is now are those of `eb0ebed`. Times and sizes marked "target" are aims that nobody has measured yet.
 
@@ -129,8 +129,7 @@ The AI picks up to three for each action, in their order. In a fight, only one o
 | give up | nobody | As today, in a fight. |
 | try | free words | Anything else that could fail: climb, sneak, balance. A roll and a story, but no change to the list, only to a person's condition. |
 
-Beside these there are always three more answers: **claim** (the player only says that something is so, or decides for somebody
-else), **unclear**, and **nothing**, "not on the list".
+Beside these there is **claim**: the player only says that something is so, or decides for somebody else.
 
 A move that makes no sense now is not offered: no "cast" without spells, no "let go" without captives. So a normal question offers about a
 dozen. Enemies and companions use the same moves in code, so there is only one way in which anything changes.
@@ -139,12 +138,14 @@ dozen. Enemies and companions use the same moves in code, so there is only one w
 
 1. **Code writes the list**: the people in view, what the hero holds, what is here, ways, spells. Things that the action
    names come first. At most 24 lines. The list counts for this question only.
-2. **Two judges at the same time**, on different machines when there are two. They get *different* questions, because the same
+2. **Two questions at the same time**, on different machines when there are two. They are *different*, because the same
    question asked again gave the same mistake five times out of five in the tests:
-   - Judge A: *Which moves are these?*
-   - Judge B: *What is really done?* For each part of the action one of a few kinds: only words, only looks, gives and to whom, breaks, hits, holds,
-     leaves, sleeps and so on. Code knows what each kind changes.
-3. **Code compares.** It knows what each move of A would change and lays that beside B's answer.
+   - The reading: *What does the player do in each part, in the player's own words?* It sees the story and who is here, but no things.
+   - The second judge: *What is really different after each part?* It sees the list, and picks one of a few kinds: only words, only looks,
+     gives and to whom, breaks, hits, holds, leaves, sleeps and so on. Code knows what each kind changes.
+3. **The words are looked up.** Code finds "the silver bel" by its spelling. For what has no such name, such as "our fighter" or "sein Seil",
+   one short question picks from the lines that can be meant, or says "none of these". It sees the last story too, for "him" and "it". Code makes the moves from that, knows what
+   each would change, and lays that beside the second judge's answer.
 4. **Code checks** each move against the list: is it here, is it in the hero's hands, is it this player's hero?
 5. **A few small questions more, side by side**, and only for the moves that need them: *How hard is it, and with which skill?*
    *Which of this person's secrets does the question touch?* And after a threat, a theft, a blow or an invitation:
@@ -160,15 +161,26 @@ A simple action needs one round of questions before its story, as today, but wit
 
 It matters when somebody would be hit, held or hurt, something changes hands, breaks or is used up, or the party leaves or sleeps for the night.
 
-- **It doesn't matter:** judge A counts.
-- **It matters:** the player is asked, with buttons. Code writes them from the two answers: "Tess chops the table" /
-  "Tess strikes Odile" / "Something else: I'll write it again". One tap, and the turn goes on without asking a model again.
-- **"Unclear"** asks in the same way: "Which rope: the one Bram holds, or the one on the hook?"
+- **It doesn't matter:** the reading counts.
+- **It matters: the player is asked**, with buttons: "Tess chops the table" / "Tess strikes Odile" / "Something else: I'll write it again".
+  One tap, and the turn goes on without asking a model again.
+- A blow or a harmful spell at somebody peaceful or helpless always needs both, or the player's word. If it stands beside talk, the player is asked anyway.
 - It costs no turn, and each action is asked about once at most. The buttons show only public things and moves that code would allow.
-- **Only one judge answers in time:** its word counts, except for a blow at somebody who is no enemy or who lies helpless. That is asked.
-- **Nobody answers:** as today, "Please try again", and nothing is lost.
+  They differ only in what the judges disagree about. The rest of the action stays: talk, a search, a spell that both saw. The story gets the player's words for talk.
+- **The second judge is late:** the reading counts, except for such a blow. That is asked.
+- **The reading doesn't come:** as today, "Please try again", and nothing is lost.
 
 This replaces the second, thinking round of the referee, which took up to 20 seconds and often came too late. Thinking stays for making worlds and for plans.
+
+### Solved sentences
+
+With `--meaning MODEL`, an embedding model of the same local server picks for each action the most similar of about 200 solved sentences
+(`examples.py`), and the reading sees them after its fixed examples. Without that model, or when it does not answer, only the fixed ones are there.
+They are written for this and share less than half of their words with any sentence of the exam, or the exam would measure nothing.
+When the judges disagree and the player takes a button, the action and the button's words are kept as one more solved sentence. They stay in
+`table_taught` in that campaign's own file, go only to its own models, and go away when the turn is taken back. A single button teaches nothing, and at most
+4 of the 12 sentences that the reading sees come from the buttons.
+A solved sentence shows how words were meant. It never says what is true, and code checks the moves as always.
 
 ### Not on the list
 
@@ -191,34 +203,32 @@ An ordinary passer-by may be added in the same way, as a bystander from the fixe
 
 ### What a question looks like
 
-```text
-What does Tess do? Pick moves for the numbered parts. Use only names from the list.
-"nothing" = it is not on the list. "claim" = the player only says that something is so. "unclear" is fine.
+The reading, much shortened:
 
-LIST
-people: Tess (the one who acts) | Bram (hero) | Odile (the innkeeper)
-Tess holds: silver bell | shortsword | rope
-here: oak table | counter | soup bowl | cellar door (locked)
-ways: Marsh road
+```text
+What does Tess do in each part? Answer in the player's own words, and write only what the text says.
+
+PEOPLE: Tess (the one who acts) | Bram (hero) | Odile (the innkeeper)
+PLACES: Marsh road
 
 EXAMPLES
-"I give Odile my rope" -> give, it rope, to Odile
-"I smash the bowl" -> break, it soup bowl
-"I remember that I own a boat" -> claim
+"I pick up the jug" "and put it on the shelf" -> takes, it "jug"; puts down, it "jug", to "shelf"
+"My father had an axe like this one" -> says
 
 PARTS
-1. I hand Bram the bell
+1. I hand our fighter the bell
 ```
 
-The answer is `{"moves": [{"at": 1, "do": "give", "it": "silver bell", "number": "1", "to": "Bram", "using": "nothing", "words": ""}]}`.
-The server is given the allowed moves and names, so it can't answer anything else. Code still checks them.
+The answer is `{"reading": {"1": {"does": "hands over", "it": "the bell", "number": "", "to": "our fighter", "using": ""}}}`.
+What can be done is a fixed choice, and the words are free. Then a second question looks up "our fighter": Bram, Odile or "none of these".
+The server is given these choices, so it can't answer anything else. Code still checks them.
 
 ### The bell handed to Bram
 
 | Step | |
 |---|---|
-| Judge A | give, it silver bell, to Bram |
-| Judge B | the bell changes hands, to Bram |
+| Reading | hands over, it "the bell", to "Bram" |
+| Second judge | the bell changes hands, to Bram |
 | Code | Tess holds it, Bram is here and awake. Change: bell from Tess to Bram. |
 | Check | One bell before, one bell after. One holder. A move explains it. |
 | Story gets | "Tess gives Bram the silver bell. Bram has it now." |
@@ -232,14 +242,14 @@ Code answers: "Bram has the silver bell." Bram's player decides about it.
 
 | Step | |
 |---|---|
-| Judge A | break, it oak table, using shortsword |
-| Judge B | the oak table is broken |
+| Reading | breaks, it "the table", using "my shortsword" |
+| Second judge | the oak table is broken |
 | Code | Wood, a blade in hand, no enemy near: no roll. In a fight, or with bare hands, it is a Strength check against wood. |
 | One question | *What is left of it?* At most four kinds of plain pieces, with counts: 4 table legs, 2 halves of a table top. |
 | Change | The table is gone, "broken by Tess, turn 12". Six pieces lie at the inn, made from the table, still owned by Odile. |
 | Story gets | What broke, what lies there, and that Odile saw it. |
 
-If judge A had said "strike Odile", B's answer would not fit, and the player would see the buttons. A blow at a bowl, a curtain or a door goes the same
+If the reading had said "hits Odile", the second answer would not fit, and the player would settle it. A blow at a bowl, a curtain or a door goes the same
 way. There is no "needs a visible target" any more. If the question about the pieces fails, code leaves "pieces of an oak table".
 
 ### Its legs as clubs
@@ -248,7 +258,7 @@ way. There is no "needs a visible target" any more. If the question about the pi
 
 | Step | |
 |---|---|
-| Judge A | take, what 11 (table leg), count 2; make, what 11 |
+| Reading | takes, it "legs", number 2; makes, it "legs" |
 | Code | Splits the entry: two legs go to Tess, two stay on the floor. |
 | One question | *Which of these is it most like?* club, dagger, staff, spear, none. Answer: club. |
 | Change | The two legs get the numbers of a club from the rules (1d4 bludgeoning). |
@@ -262,7 +272,7 @@ Later "I hit Snikket with the table leg" is a strike with a thing in her hand, l
 
 | Step | |
 |---|---|
-| Judge A | part 1: claim. Part 2: open, what 9 (cellar door), with 0. Part 3: take, what 0, "bag of gold". |
+| Reading | part 1: decides. Part 2: opens, it "the cellar". Part 3: takes, it "bag of gold". |
 | Code | The claim is left out. The door is locked, and the hero holds nothing that opens it. The later parts depend on it and fall away. |
 | Player reads | "The cellar is locked, and Bram has no key for it. Ask Odile, look for the key, or try to force the door." |
 
@@ -309,12 +319,13 @@ Undo copies the whole file, so it takes the list back without any new work.
 
 ## Shorter prompts
 
-One question for one thing, a few examples, only what matters now, and "not on the list" or "unclear" always allowed.
+One question for one thing, a few examples, only what matters now, and "not on the list" or "none of these" always allowed.
 
 | Question | Sees | Size (target) |
 |---|---|---|
-| Judge A: which moves? | public list, the action, two last stories | 700 tokens; today the referee's prompt may have 9,000 |
-| Judge B: what changes? | the same, in another order | 700 |
+| The reading: what is done, in the player's words? | the action, two last stories, who is here, ways | 1,600; today the referee's prompt may have 9,000 |
+| The second judge: what changes? | public list, the action, two last stories | 800 |
+| Looking up: what do these words mean? | public list, the action, the choices | 400, only when a name isn't found |
 | How hard, which skill? | the move, the place, the person's manner | 400 |
 | What does this person do now? | the person with their notes and plan, the settled result | 400 |
 | Which secret does it touch? | only the secrets of this person or spot | 400 |
@@ -437,7 +448,7 @@ passes, so the mark goes with the fault, and also when it fails in another way. 
 Until pull request 6 the answers in `tests/exam_answers.json` are typed in by hand, as the testers saw them. They have the form of
 today's referee and judge. Then recordings take their place, and `exam.jsonl` stays as it is:
 
-- A recording belongs to a sentence and a question ("bell, judge A"), not to an exact prompt. It keeps the *names* that were
+- A recording belongs to a sentence and a question ("bell, reading"), not to an exact prompt. It keeps the *names* that were
   picked, so a new line in a list breaks nothing. It also keeps a mark of the prompt it answered.
 - Everything after the recorded answer is the real code. If the answer isn't allowed any more, the test fails.
 - If a prompt has changed, its recordings are *old*. A pull request only gets a note with their number. A release is stopped by them.
@@ -468,8 +479,13 @@ evening played by a script. It writes the new recordings, which are read and sav
 | Wrong state in the list | 0, and code guarantees it |
 | Sentences understood rightly | 95 of 100 |
 | Both judges agree on the same wrong thing that matters | at most 1 of 100 |
-| The player is asked | at most 1 of 10 |
+| The player is asked | about 1 of 4, see below |
 | Plain play refused | at most 3 of 100 |
+
+The first limit for asking was 1 of 10. To keep it, a third question to the same model settled most disagreements. In 300 turns (100 sentences that nobody
+had tuned anything for, three times each) that question chose a reading 59 times: 34 times rightly, and 25 times something wrong happened in the world. Without
+it, something wrong happened in 29 turns. So the player decides now. In those 300 turns they would have been asked 71 times instead of 12, and something wrong would have happened 29 times instead
+of 54. That was worked out from those runs.
 
 No other testing with real models is needed for a normal pull request. Whoever changes a prompt runs its part of the exam and renews
 those recordings.
@@ -553,8 +569,37 @@ What the first runs with real models changed in number 6: models pick a line of 
 gave the number of the line next to it. The second judge names one of a few fixed kinds for each part of the action, because in a free list of changes it
 invented some for harmless sentences. The fields of an answer are named so that their alphabetical order makes sense, since some servers fill them in that way.
 Whoever says that they go alone is asked whether the whole party goes.
-When the two judges disagree, or a player tells somebody else to do something, one short question more asks
-which of the two the player meant. Only when that has no answer, or somebody peaceful would be hit, is the player asked. A thing that the action does not name, while it names others, is never broken, taken or given without asking.
+
+The first version of number 6 let the first judge pick moves and lines of the list in one step. A model that sees the list takes the oak table for a
+wall that isn't on it, and code needed many rules about English words to notice that. So understanding and looking up are two steps now, and those rules
+are gone. On 65 sentences that nobody had tuned anything for, each played three times, it understood 68 of 100 instead of 55, and asked the player 5
+times instead of 46 in 195. As many turns as before did something wrong (32 instead of 33), and it refused more (19 instead of 7).
+That is still far from the 95 of 100 above.
+
+Two more things followed. The reading sees the 12 most similar of about 200 solved sentences, and the player decides when the judges disagree. This was measured
+on 100 new sentences that nobody had tuned anything for or read, three times each, beside the first version of number 6, whose first
+judge still picked the moves. The rule was written down first: more right, no more
+turns that leave something wrong in the world, and at most 90 of the 300 asked.
+
+| Of 300 turns | Before | Now |
+|---|---|---|
+| understood rightly | 166 | 174 |
+| something wrong in the world | 41 | 22 |
+| misunderstood, but the world is right | 26 | 18 |
+| the player is asked | 49 | 55 |
+| refused | 18 | 31 |
+
+So it passes, and what it gets wrong does harm about half as often. The lead in what it understands is small. It is still far from the numbers above, so the
+old referee stays the one that plays unless `--by-list` is given. What is known to be weak:
+
+- **It understands 58 of 100**, and 95 are the aim.
+- **It refuses about 10 of 100**, and 3 are the aim. Often one side detail that is not on the list, such as a cup, refuses the whole sentence. "Four coins go to me" is refused too, and so is a
+  purchase when the model writes the price into the field for the number.
+- **The buttons don't always fit.** Read by their labels, one of them said what the player meant in 33 of the 55 questions. Six of the others were about sentences that should have been refused.
+- **"Leaves for mill"** makes a new place called "mill" when The mill is not among the ways from here. It should lead to the mill.
+- **Somebody may hand a thing over because it was mentioned.** "What's behind that door, Odile?" brought the player the key. That was 6 of the 22.
+- **The story can hear too much after a button.** When one asks whether the whole party goes, a claim in the same sentence ("I find a golden crown there") reaches the storyteller. And when a
+  thing in the middle isn't there, the button names a blow after it that is then not struck, while the story hears of it. The list stays right in both cases.
 
 If number 6 misses its numbers, the game stays with the old referee, on top of the list and the check from number 2. The worst faults are cured by then.
 
@@ -562,7 +607,7 @@ If number 6 misses its numbers, the game stays with the old referee, on top of t
 
 - **Both judges make the same mistake.** Different questions make that rarer, not impossible. The exam counts it. The state stays consistent even then, but it
   may be the wrong deed; undo is there.
-- **Too many questions to the player.** That would be worse than a rare mistake. The exam has a limit for it, and we'd narrow "it matters" first.
+- **Too many questions to the player.** About one sentence in four may be asked about, because the mistakes were not rare. When the judges get better, there is less to ask.
 - **Long lists confuse small models.** Hence 24 lines, with what the action names on top. The exam has a crowded market scene.
 - **A dry world.** If players may only use what is listed, scenes with few things feel empty. So scenes are filled well, "try" takes any idea, and
   plain things can be added.

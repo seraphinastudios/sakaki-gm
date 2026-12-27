@@ -1,6 +1,6 @@
 """Answers of real models to the questions of ``questions.py``, kept by names.
 
-A recording belongs to a sentence of the exam and one question about it, such as "moves" or
+A recording belongs to a sentence of the exam and one question about it, such as "reading" or
 "changes". So a new line in a list breaks nothing. ``mark`` tells whether the fixed part of the
 prompt has changed since."""
 from __future__ import annotations
@@ -13,15 +13,12 @@ import time
 from sakaki_gm.table.teller import Answer, NoAnswer
 
 # A question is known by one key of its answer.
-KINDS = {"moves": "moves", "parts": "changes", "how_hard": "hard", "secret": "secret", "surely": "here",
-         "made_of": "left", "like": "like", "meant": "meant", "does": "now", "deed": "deed"}
+KINDS = {"reading": "reading", "means": "means", "parts": "changes", "how_hard": "hard", "secret": "secret", "surely": "here",
+         "made_of": "left", "like": "like", "does": "now"}
 
 
 def kind(schema: dict) -> str:
-    keys = schema["properties"]
-    if "moves" in keys and "say" not in keys["moves"]["items"]["properties"]["do"]["enum"]:
-        return "again"  # judge A once more, when it said "just talk"
-    return next((KINDS[key] for key in keys if key in KINDS), "")
+    return next((KINDS[key] for key in schema["properties"] if key in KINDS), "")
 
 
 def mark(messages: list[dict]) -> str:
@@ -70,6 +67,10 @@ class Recorder:
 
     def cancel(self):
         self.teller.cancel()
+
+    @property
+    def meaning(self):
+        return self.teller.meaning
 
     def ask_json(self, messages, schema, read, **options):
         what = kind(schema)
