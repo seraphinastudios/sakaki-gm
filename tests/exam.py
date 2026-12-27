@@ -387,7 +387,7 @@ def _played(line: dict, db, ids: dict, game: TurnEngine) -> dict:
         rolls = outcome["rolls"]
         # What is left of a broken thing may be called anything.
         pieces = {(piece["name"], piece["count"]) for deed in outcome.get("deeds", ()) for piece in deed.get("pieces", ())}
-        if lost := [roll["name"] for roll in rolls if roll.get("note")]:
+        if lost := [*(outcome.get("lost") or ()), *(roll["name"] for roll in rolls if roll.get("note"))]:
             more = {"lost": lost}  # to be read by hand: what no statement about the world tells would count as right
     except rules.TurnRefused as no:
         refused, more = True, {"why": str(no), "asked": [label for label, _ in getattr(no, "options", ())]}

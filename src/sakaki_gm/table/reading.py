@@ -584,7 +584,8 @@ def check(judge, found: list[dict], parts: dict) -> list[dict]:
 
 def claimed(judge, found: list[dict], parts: dict) -> list[dict]:
     """"The bell goes into the bowl" may be a deed. If the second judge saw one that can be, the player says so."""
-    if made := judge.other(judge.matter(q.seen(parts)), found, parts):
+    made = judge.other(judge.matter(q.seen(parts)), found, parts)
+    if made and not judge.harsh(made):  # nobody is struck because a player wrote that they are dead
         try:
             ask = judge.choose(made)
         except TurnRefused:
