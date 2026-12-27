@@ -399,7 +399,7 @@ def _played(line: dict, db, ids: dict, game: TurnEngine) -> dict:
                  for roll in rolls if roll["kind"] == "rest"}
     return {"after": sorted(happened), "refused": refused,
             "rolls": sorted([rules.dice_line(roll).split(" — ")[0] for roll in rolls
-                             if roll["kind"] not in ("initiative", "fight over")]), **(more if not isinstance(game.teller, Models) else {})}
+                             if roll["kind"] not in ("initiative", "fight over", "no target")]), **(more if not isinstance(game.teller, Models) else {})}
 
 
 def wanted(line: dict, came: dict) -> dict:

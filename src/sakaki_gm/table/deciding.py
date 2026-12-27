@@ -74,7 +74,10 @@ class Decider:
         found = self.tidy(q.settle_counts(self.on_the_list(found), self.actor, self.now))
         for move in found:
             if move["move"] == "go":
-                move["to"] = self.known_place(move["to"])
+                same = world.called(move["to"], (*self.scene.exits, *self.scene.been))
+                if len(same) > 1:
+                    raise self.choose(*([{**one, "to": place} if one is move else one for one in found] for place in same))
+                move["to"] = same[0] if same else move["to"]
         for move in found:
             other = self.scene.by_id(move["what"]) if move["move"] == "strike" and isinstance(move["what"], int) else None
             if other and not other.party and not move["finish"] and self.tally.down(other) and not self.tally.dead(other):
@@ -88,12 +91,6 @@ class Decider:
         found = reading.at_most(found)
         self.together(found)
         return found
-
-    def known_place(self, name: str) -> str:
-        """"Mill" is The mill, also when that isn't one of the ways from here."""
-        said = [word for word in prompts._words(name) if word != "the"]
-        return next((place for place in (*self.scene.exits, *self.scene.been, *self.scene.places)
-                     if [word for word in prompts._words(place) if word != "the"] == said), name)
 
     def how_many(self, move: dict) -> TurnRefused:
         return TurnRefused(f"How many of the {self.name(move['what'])}? Please say it with a number.")

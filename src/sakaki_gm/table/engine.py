@@ -230,8 +230,8 @@ class TurnEngine:
                 actor, verdict = self._by_list(scene, actor, set(controls), action, choice)
                 actor_id = actor.id
                 outcome = moves.play(self.db, scene, actor, verdict["moves"], self.rng, combat.carry_on,
-                                     companions.plan(scene, self.teller))
-                outcome["does"], outcome["notes"] = verdict["does"], [*verdict["notes"], *outcome.get("notes", ())]
+                                     companions.plan(scene, self.teller), verdict["notes"])
+                outcome["does"] = verdict["does"]
             else:
                 verdict = prompts.uses_what_is_gone(scene, actor, mine, action, store.given_away(self.db, actor.id))
                 if not verdict:

@@ -77,6 +77,12 @@ def _same(name) -> str:
     return " ".join(str(name or "").split()).casefold()
 
 
+def called(name: str, places: Iterable[str]) -> list[str]:
+    """Which of these places have this name, with or without "the": "mill" is The mill."""
+    return [place for place in {_same(place): place for place in places}.values()
+            if _same(place).removeprefix("the ") == _same(name).removeprefix("the ")]
+
+
 # --- places ------------------------------------------------------------------
 
 

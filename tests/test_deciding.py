@@ -5,7 +5,7 @@ import pytest
 from exam import SCENES, Luck, build, holdings
 from recorded import KINDS, kind, to_numbers
 
-from sakaki_gm.object_graph_db import create_object
+from sakaki_gm.object_graph_db import create_object, create_object_link
 from sakaki_gm.table import deciding, engine, gm_actions, prompts, questions, reading, rules, store, world
 from sakaki_gm.table.teller import Answer, NoAnswer
 
@@ -1204,7 +1204,7 @@ def test_what_odile_has_is_not_given_to_her_again(play):
     judges = [{"does": "hands over", "it": "Rope", "to": "Odile"}, {"does": "takes", "it": "Lantern"}]
     assert str(t.refused(Judges(judges[:1], None), "I give Odile her rope.")) == "Odile has the Rope already."
     turn = t.do(Judges(judges, None), "I give Odile her rope. I take the lantern.")
-    assert t.has("Odile", "Rope") == 1 and t.has("Tess", "Lantern") == 1 and not turn.outcome["rolls"]
+    assert t.has("Odile", "Rope") == 1 and t.has("Tess", "Lantern") == 1 and turn.dice == ["Odile has the Rope already."]
     assert "Odile has the Rope already." in t.game.teller.story
 
 
@@ -1515,9 +1515,10 @@ NONE = {"kind": "plain", "surely": False}
 def test_a_detail_that_is_not_there_does_not_stop_the_deed(play):
     t = play()
     judges = Judges([{"does": "drinks potion", "it": "tin cup"}, GIVE], [("looks", ""), ("gives", "Silver bell", "Bram")], here=NONE)
-    t.do(judges, "I sip from my tin cup. I hand Bram the bell.")
+    turn = t.do(judges, "I sip from my tin cup. I hand Bram the bell.")
     assert t.has("Bram", "Silver bell") == 1 and not t.has("Tess", "tin cup")
-    assert "There is no tin cup in sight, so nothing comes of that." in judges.story
+    note = "There is no tin cup in sight, so nothing comes of that."
+    assert note in judges.story and note in turn.dice  # the player reads it beside the story
 
 
 def test_a_detail_alone_is_refused(play):
@@ -1555,7 +1556,7 @@ def test_what_would_have_followed_a_failed_try_is_told_as_not_done(play):
     t = play("fight", luck=False)
     turn = t.do(Judges([{"does": "takes", "it": "Greatclub"}, {"does": "puts down", "it": "Greatclub"}], None), "I grab his club. I throw it down.")
     assert t.has("Snikket", "Greatclub") == 1
-    assert "What Tess wanted to do after that does not happen." in turn.outcome["notes"]
+    assert "What Tess wanted to do after that does not happen." in turn.dice
 
 
 @pytest.mark.parametrize("words", ["mill", "the Mill", "The mill"])
@@ -1641,3 +1642,28 @@ def test_nobody_hands_over_a_person_and_a_curtain_gets_nothing(play):
     t.do(Judges([{"does": "hands over", "it": "Odile", "to": "a hug"}], None), "I give Odile a hug.")
     t.do(Judges([{"does": "hands over", "it": "Silver bell", "to": "Curtain"}], None), "I hand the bell to the curtain.")
     assert t.has("Tess", "Silver bell") == 0 and t.has("Odile", "Silver bell") == 0
+
+
+def test_of_two_known_places_that_fit_the_player_says_which(play):
+    t = play()
+    create_object(t.db, "mill2", "Mill", "place")
+    create_object_link(t.db, "route", "The inn", "mill2")
+    t.do(Judges([{"does": "looks"}], None), "I look around.")
+    judges = Judges([{"does": "sets out", "to": "mill"}], [("leaves", "")])
+    ask = t.refused(judges, "We go to the mill.")
+    assert sorted(label for label, _moves in ask.options) == ["Tess leaves for Mill", "Tess leaves for The mill"]
+    t.do(judges, "We go to the mill.", choice=[label for label, _moves in ask.options].index("Tess leaves for Mill"))
+    assert store.load_scene(t.db).location == "Mill"
+
+
+def test_a_place_that_nobody_knows_of_is_not_given_away(play):
+    t = play("mill")
+    create_object(t.db, "hut", "The witch's hut", "place")
+    t.do(Judges([{"does": "looks"}], None), "I look around.")
+    assert "The witch's hut" not in (scene := store.load_scene(t.db)).exits and "The witch's hut" not in scene.been
+    judges = Judges([{"does": "sets out", "to": "witch's hut"}], [("looks", "")])
+    say = "Off to the witch's hut."
+    labels = [label for label, _moves in t.refused(judges, say).options]
+    assert any("witch's hut" in label for label in labels) and not any("The witch's hut" in label for label in labels)
+    t.do(judges, say, choice=0)
+    assert store.load_scene(t.db).location == "The witch's hut"

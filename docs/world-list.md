@@ -194,6 +194,15 @@ A player's thing is not on the list. Code goes through these steps:
    weapon or a letter does not, whatever the model says.
 5. Anything else gets one sentence, and no turn is lost: "There is no golden crown in sight. Look around, or ask somebody."
 
+Often only one part of an action names a thing that isn't there. Then the rest isn't refused with it:
+
+- The second judge saw only talk or looks in that part ("I sip from my cup"): the part falls away and the rest is played.
+- The player wanted to have the thing or to make it, and a deed follows that may lean on it: the player is asked whether to do only the rest.
+- No deed is left without it: it is refused as above.
+
+Nothing comes into the world in this way, and the story is told that the thing isn't there. The same goes for whatever else code drops:
+"Bram has the rope already", or that what should have followed a failed try does not happen.
+
 The sentence is the same whether the thing exists somewhere or not, so it gives no secret away. If the model wrongly calls a
 crown "plain", the hero has a worthless thing named crown. That is the point of "a name gives nothing".
 
@@ -590,16 +599,21 @@ turns that leave something wrong in the world, and at most 90 of the 300 asked.
 | refused | 18 | 31 |
 
 So it passes, and what it gets wrong does harm about half as often. The lead in what it understands is small. It is still far from the numbers above, so the
-old referee stays the one that plays unless `--by-list` is given. What is known to be weak:
+old referee stays the one that plays unless `--by-list` is given.
+
+Since then these faults are repaired. How much that brings has not been measured on new sentences yet:
+
+- One side detail that isn't on the list, such as a cup, no longer refuses the whole sentence. "Four coins go to me" is understood, and so are "my weapon"
+  when the hero has one, a quarter of a stack, and a price that the model wrote into the wrong field.
+- "Leaves for mill" leads to The mill, also when that is not among the ways from here.
+- The story hears what is played and not more: no claim after the question whether the whole party goes, no blow behind a thing that isn't there, no second handing over.
+- A bell that the second judge sees held on a barrel counts as put down there, so the player is asked when the reading saw only looks.
+
+What is known to be weak:
 
 - **It understands 58 of 100**, and 95 are the aim.
-- **It refuses about 10 of 100**, and 3 are the aim. Often one side detail that is not on the list, such as a cup, refuses the whole sentence. "Four coins go to me" is refused too, and so is a
-  purchase when the model writes the price into the field for the number.
+- **It refuses about 10 of 100**, and 3 are the aim. That was before the repairs above.
 - **The buttons don't always fit.** Read by their labels, one of them said what the player meant in 33 of the 55 questions. Six of the others were about sentences that should have been refused.
-- **"Leaves for mill"** makes a new place called "mill" when The mill is not among the ways from here. It should lead to the mill.
-- **Somebody may hand a thing over because it was mentioned.** "What's behind that door, Odile?" brought the player the key. That was 6 of the 22.
-- **The story can hear too much after a button.** When one asks whether the whole party goes, a claim in the same sentence ("I find a golden crown there") reaches the storyteller. And when a
-  thing in the middle isn't there, the button names a blow after it that is then not struck, while the story hears of it. The list stays right in both cases.
 
 If number 6 misses its numbers, the game stays with the old referee, on top of the list and the check from number 2. The worst faults are cured by then.
 

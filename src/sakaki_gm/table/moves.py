@@ -69,11 +69,14 @@ def still(db, deeds: list[dict]) -> list[dict]:
         return [deed for deed in deeds if _done(db, deed)]
 
 
-def play(db, scene: Scene, actor: Person, moves: list[dict], rng, then=None, plans=None) -> dict:
+def play(db, scene: Scene, actor: Person, moves: list[dict], rng, then=None, plans=None, notes=()) -> dict:
     """What comes of an action: like ``rules.resolve``, and the ``deeds`` that change the list.
+    ``notes`` say what of the action falls away. The player reads them beside the story, too.
     Raises ``TurnRefused`` when nothing of it can be. Then no turn is lost."""
     hand = _Hand(db, scene, rules.Run(scene, rng, plans))
     hand.outcome |= {"deeds": [], "leaves": []}
+    for note in notes:
+        hand.run.add(actor, "no target", name=note)
     with _on_trial(db):
         try:
             hand.do(actor, [_read(move) for move in moves[:MOST]])
@@ -188,7 +191,7 @@ class _Hand(Sight):
             self._answers(person, move, went is not False)
             if went is False and kind not in ("say", "search"):
                 if any(later["move"] not in FREE for later in moves[n + 1:]):
-                    self.outcome["notes"] = [f"What {person.name} wanted to do after that does not happen."]
+                    self.run.add(person, "no target", name=f"What {person.name} wanted to do after that does not happen.")
                 break
 
     def fights(self) -> bool:
@@ -586,6 +589,9 @@ class _Hand(Sight):
         place = " ".join(move["to"].split()) if isinstance(move["to"], str) else ""
         if not place or self.now.find(place) or place in self.now.states or not person.party:
             raise Cannot(f"{person.name} needs to know where to go.")
+        # A place that they only heard of is no second one, and no button may say that it exists.
+        same = world.called(place, (*self.scene.exits, *self.scene.been)) or world.called(place, self.scene.places)
+        place = same[0] if len(same) == 1 else place
         door = next((d for d in self.scene.doors if world._same(d["to"]) == world._same(place)
                      and self.now.states.get(d["id"]) == "locked"), None)
         if door:
