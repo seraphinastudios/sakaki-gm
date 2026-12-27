@@ -44,7 +44,8 @@ class Judges:
             told = {str(one.get("at", n)): one for n, one in enumerate(said, 1)}
             said = {"reading": {n: {"does": "looks", "it": "", "number": "", "to": "", "using": "", **told.get(n, {})} for n in each}}
         elif what == "means":
-            said = {"means": {phrase: said.get(phrase, "none of these") for phrase in schema["properties"]["means"]["properties"]}}
+            said = {"means": {phrase: said.get(phrase, reading.THING if reading.THING in one["enum"] else "none of these")
+                              for phrase, one in schema["properties"]["means"]["properties"].items()}}
         elif what == "fits":
             answers = dict(re.findall(r"(?m)^(\d+)\. (.+)$", messages[1]["content"].split("ANSWERS\n")[1]))
             said = {"fits": {n: "right" if answer == said else "wrong" for n, answer in answers.items()}}
@@ -336,7 +337,7 @@ def test_one_short_question_settles_it_when_the_judges_disagree(play, meant, bel
 
 def test_what_another_one_is_told_to_do_is_looked_at_again(play):
     t = play()
-    both = [{"does": "says", "to": "Odile"}, {"does": "hands over", "it": "Dagger", "to": "Bram"}]
+    both = [{"does": "tells to do", "to": "Odile"}, {"does": "hands over", "it": "Dagger", "to": "Bram"}]
     judges = Judges(both, [("words", ""), ("gives", "Dagger", "Bram")], right="Tess talks to Odile")
     t.do(judges, "I tell Odile that she should go and give Bram my dagger.")
     assert t.has("Tess", "Dagger") == 1 and "fits" in judges.asked
@@ -1021,7 +1022,7 @@ def test_a_reading_that_is_none_is_asked_again(play, raw):
     decider = deciding.Decider(t.db, scene := store.load_scene(t.db), scene.by_id(t.ids["Tess"]), "x", Judges([]))
     with pytest.raises(prompts.InvalidAnswer):
         reading.read(scene, decider.sheet, "x")[2](raw)
-    for ask in (reading.look_up(decider.sheet, "x", {"it": ["Dagger"]}), reading.fits(decider, ["Tess looks"])):
+    for ask in (reading.look_up(scene, decider.sheet, "x", {"it": ["Dagger"]}), reading.fits(decider, ["Tess looks"])):
         with pytest.raises(prompts.InvalidAnswer):
             ask[2](raw)
 
@@ -1338,10 +1339,13 @@ def test_what_is_gone_already_is_not_given_again(play):
     assert t.has("Bram", COINS) == 0
 
 
-@pytest.mark.parametrize("does, it", [("holds", "Silver bell"), ("holds", "the door"), ("ties up", "the rope")])
-def test_who_holds_a_bell_up_to_odile_does_not_grab_her(play, does, it):
+@pytest.mark.parametrize("it", ["Silver bell", "the door", "a cup of tea"])
+def test_who_holds_a_bell_up_to_odile_does_not_grab_her(play, it):
     t = play()
-    t.refused(Judges([{"does": does, "it": it, "to": "Odile"}], None), "I hold it up to Odile.")
+    turn = t.do(Judges([{"does": "holds", "it": it, "to": "Odile"}], None), "I hold it up to Odile.")
+    assert not turn.outcome["rolls"] and not turn.outcome["changes"]
+    assert "nobody like that" in str(t.refused(Judges([{"does": "holds", "it": "the king"}], None, means={"the king": reading.ABSENT}), "I hold the king."))
+    t.refused(Judges([{"does": "ties up", "it": "the rope", "to": "Odile"}], None), "I tie the rope to Odile.")
 
 
 @pytest.mark.parametrize("late", [True, False])
@@ -1351,3 +1355,54 @@ def test_one_and_another_one_for_bram_are_two(play, late):
     t.do(Judges(reads, None if late else [("takes", COINS, "", "1"), ("gives", COINS, "Bram", "1")] * 2),
          "I take a coin. I give it to Bram. I take another one. I give it to Bram, too.")
     assert (t.has("Bram", COINS), t.has("Tess", COINS)) == (2, 0)
+
+
+def test_whose_a_thing_is_does_not_hide_it(play):
+    t = play("Snikket lies there")
+    judges = Judges([takes("the goblin's gold coins")], None)
+    t.do(judges, "I pocket the goblin's gold coins.")
+    assert t.has("Tess", COINS) == 20 and "means" not in judges.asked
+    line = lambda kind: questions.Line("x", "x", kind)
+    assert reading.bound({"Dagger": line("mine")}, "Odile's dagger") is None, "not the hero's own"
+    assert reading.bound({"Thieves' tools": line("mine")}, "my thieves' tools") == "Thieves' tools"
+
+
+@pytest.mark.parametrize("means, who", [("into the hands of Odile", "Odile"), ("none of these", "The inn")])
+def test_what_is_put_into_a_hand_is_given(play, means, who):
+    t = play()
+    judges = Judges([{"does": "puts down", "it": "Silver bell", "to": "her palm"}], None)
+    decider = deciding.Decider(t.db, scene := store.load_scene(t.db), scene.by_id(t.ids["Tess"]), "x", judges)
+    hands_of = next(name for name in reading.choices(decider.sheet, "puts down", "to") if name.startswith("into the hands of Odile"))
+    judges.said["means"] = {"her palm": hands_of if who == "Odile" else means}
+    t.do(judges, "I press the bell into her palm.")
+    assert t.has(who, "Silver bell") == 1
+
+
+def test_who_kicks_the_table_strikes_with_a_weapon(play):
+    t = play("fight")
+    reads = [{"does": "kicks", "it": "Oak table"}, {"does": "hits", "it": "Snikket", "using": "Oak table"}]
+    ask = t.refused(Judges(reads, [("other", ""), ("hits", "Snikket")]), "I climb over the table. I strike at Snikket.")
+    assert [label for label, _way in ask.options] == ["Tess strikes the Oak table and strikes Snikket", "Tess strikes Snikket"]
+
+
+def test_a_chair_in_the_way_is_no_reason_to_refuse_the_blow(play):
+    turn = play("fight").do(Judges([{"does": "kicks", "it": "a chair"}, {"does": "hits", "it": "Snikket"}], [("other", ""), ("hits", "Snikket")]),
+                            "I kick a chair away. I strike at Snikket.")
+    assert any(roll["target"] == "Snikket" for roll in turn.outcome["rolls"])
+
+
+def test_a_word_to_odile_beside_a_gift_needs_no_question(play):
+    t = play()
+    judges = Judges([{"does": "says", "to": "Odile"}, GIVE], [("words", ""), ("gives", "Silver bell", "Bram")])
+    t.do(judges, "I greet Odile. I give Bram the bell.")
+    assert t.has("Bram", "Silver bell") == 1 and "fits" not in judges.asked
+
+
+def test_the_question_what_him_means_sees_the_story(play):
+    t = play()
+    with t.db:
+        t.db.execute("INSERT INTO log (speaker, message, visibility) VALUES ('GM', 'An old sailor winks at Tess.', 'table')")
+    judges = Judges([{"does": "says", "to": "him"}], [("words", "")])
+    t.do(judges, "I greet him.")
+    asked = next(text for what, text in zip(judges.asked, judges.seen) if what == "means")
+    assert "An old sailor winks" in asked

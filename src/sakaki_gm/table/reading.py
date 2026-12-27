@@ -149,7 +149,7 @@ _WHO, _WHAT, _WHERE = ("person", "away"), ("mine", "theirs", "here", "door"), ("
 
 
 _IT = {**dict.fromkeys(("hits", "kicks"), (*_WHO, *_WHAT)), **dict.fromkeys(("takes", "searches"), (*_WHAT, "person")), "buys": ("theirs", "here"),
-       **dict.fromkeys(("kills helpless", "holds", "pushes over", "ties up", "frees", "casts"), _WHO),
+       "holds": (*_WHO, *_WHAT), **dict.fromkeys(("kills helpless", "pushes over", "ties up", "frees", "casts"), _WHO),
        **dict.fromkeys(("sets out", "sets out alone"), _WHERE),
        **dict.fromkeys(("readies", "hands over", "puts down", "drinks potion", "opens", "closes", "locks",
                         "unlocks", "breaks", "makes"), _WHAT)}
@@ -162,25 +162,31 @@ def choices(listed: q.Sheet, does: str, key: str) -> dict[str, q.Line]:
     """What a field can mean. Nothing, when it is of no use to this deed."""
     lines = dict(zip(listed.names(), listed.lines))
     if does == "puts down" and key == "to":  # what is laid anywhere else just lies here
-        return {name: line for name, line in lines.items() if line.holds}
+        hands = {f"into the hands of {_told(listed, name)}": line for name, line in lines.items() if line.kind == "person" and line.ref != listed.actor.id}
+        return {name: line for name, line in lines.items() if line.holds} | hands
     kinds = {"it": _IT, "to": _TO, "using": _USING}[key].get(does, ())
     # Nobody hits, holds or pays themselves.
     alone = does == "casts" or (does, key) == ("drinks potion", "to")
     return {name: line for name, line in lines.items() if line.kind in kinds and (line.ref != listed.actor.id or alone)}
 
 
-def bound(names, phrase: str) -> str | None:
-    """The one of these names that the phrase is, or is spelled nearly like."""
+def bound(names: dict[str, q.Line], phrase: str) -> str | None:
+    """The one of these names that the phrase is, or is spelled nearly like. "The goblin's club" is the club, but never the hero's own."""
     said = prompts._words(_LEAD.sub("", phrase))
     own = {name: [word for word in prompts._words(re.sub(r" #\d+$", "", name)) if word != "the"] for name in names}
     for fits in (lambda its: its == said, lambda its: difflib.SequenceMatcher(None, " ".join(its), " ".join(said)).ratio() > 0.85):
         found = [name for name, its in own.items() if fits(its)]
         if found:
             return found[0] if len(found) == 1 else None
+    whose = re.match(r".*(?:['’]s|s['’])\s+", phrase)
+    if whose:
+        return bound({name: line for name, line in names.items() if line.kind in ("theirs", "here")}, phrase[whose.end():])
     return None
 
 
-_BOUND = ("holds", "ties up", "frees")
+# What else a field can mean than a line of the list.
+_MORE = {**dict.fromkeys((("hits", "using"), ("breaks", "using")), (BODY, UNARMED)), **dict.fromkeys((("hits", "it"), ("kicks", "it")), (THING, ABSENT)),
+         ("holds", "it"): (PART, THING, ABSENT), ("ties up", "it"): (PART,), ("frees", "it"): (PART,), ("casts", "it"): (SELF,)}
 
 
 def phrases(listed: q.Sheet, reading: list[dict]) -> dict[str, list[str]]:
@@ -192,9 +198,7 @@ def phrases(listed: q.Sheet, reading: list[dict]) -> dict[str, list[str]]:
                 continue
             names = choices(listed, one["does"], key)
             if names and not bound(names, one[key]):
-                more = [BODY, UNARMED] if key == "using" and one["does"] in ("hits", "breaks") else [
-                    THING, ABSENT] if key == "it" and one["does"] in ("hits", "kicks") else [SELF] if key == "it" and one["does"] == "casts" else [
-                        PART] if key == "it" and one["does"] in _BOUND else []
+                more = _MORE.get((one["does"], key), ())
                 found[one[key]] = list(dict.fromkeys([*found.get(one[key], ()), *names, *more]))
     return found
 
@@ -211,19 +215,22 @@ def _told(listed: q.Sheet, name: str) -> str:
     return f"{name} ({line.more})" if line and line.kind in _WHO and line.more else name
 
 
-def look_up(listed: q.Sheet, action: str, wanted: dict[str, list[str]]) -> tuple:
+def look_up(scene: Scene, listed: q.Sheet, action: str, wanted: dict[str, list[str]]) -> tuple:
+    """The question what some words mean. Who can say that it is some other thing, or somebody who isn't here, needs no "none of these"."""
     keys = q.unlike([prompts._cut(phrase, 60) for phrase in wanted])
+    can = {key: tuple(names) if THING in names else (*names, NONE) for key, names in zip(keys, wanted.values())}
+    told = prompts.newest([line["message"] for line in scene.lines if line["speaker"] == "GM"][-1:], 800)
 
     def reads(raw) -> dict[str, str | None]:
         said = raw.get("means") if isinstance(raw, dict) else None
-        if not isinstance(said, dict) or any(said.get(key) not in (NONE, *names) for key, names in zip(keys, wanted.values())):
-            raise InvalidAnswer('"means" needs one of the choices or "none of these" for each of the WORDS.')
+        if not isinstance(said, dict) or any(said.get(key) not in names for key, names in can.items()):
+            raise InvalidAnswer('"means" needs one of the choices for each of the WORDS.')
         return {phrase: None if said[key] == NONE else said[key] for key, phrase in zip(keys, wanted)}
 
     return ([{"role": "system", "content": _LOOKUP.replace("NAME", listed.actor.name)},
-             {"role": "user", "content": f"LIST\n{listed.text()}\n\nTHE PLAYER WRITES\n{action}\n\nWORDS\n"
-              + "\n".join(f'"{key}": ' + " | ".join(_told(listed, name) for name in (*names, NONE)) for key, names in zip(keys, wanted.values()))}],
-            prompts._object({"means": prompts._object({key: prompts._choice((*names, NONE)) for key, names in zip(keys, wanted.values())})}), reads)
+             {"role": "user", "content": f"STORY\n{told or '(nothing yet)'}\n\nLIST\n{listed.text()}\n\nTHE PLAYER WRITES\n{action}\n\nWORDS\n"
+              + "\n".join(f'"{key}": ' + " | ".join(_told(listed, name) for name in names) for key, names in can.items())}],
+            prompts._object({"means": prompts._object({key: prompts._choice(names) for key, names in can.items()})}), reads)
 
 
 def _price(words: str, name: str) -> str:
@@ -258,7 +265,7 @@ def _deeds(listed: q.Sheet, reading: list[dict], known: dict[str, str | None]) -
         does, it, to, tool = one["does"], meant(one, "it"), meant(one, "to"), meant(one, "using")
         do = _DOES[does][1]
         number = one["number"] or "all"  # "his coins" are all of them
-        if not it and does in _BOUND and known.get(one["it"]) == PART:  # "I tie his hands", and it is Snikket who is tied up
+        if known.get(one["it"]) == PART:  # "I tie his hands", and it is Snikket who is tied up
             people = choices(listed, does, "it")
             it = people.get(bound(people, one["to"]))
         if it == ABSENT:
@@ -267,6 +274,10 @@ def _deeds(listed: q.Sheet, reading: list[dict], known: dict[str, str | None]) -
             add(one, "try" if tool not in (None, UNARMED) else "look")
             continue
         words = "" if it else one["it"]
+        if does == "puts down" and to and to.kind == "person":  # into somebody's hand
+            does = "hands over"
+        if does == "holds" and it and it.kind != "person" and it.kind != "away":  # a bell, up to somebody
+            do = "look"
         if do == "take" and it and it.kind == "person":
             do = "tie"
         elif does in ("hands over", "drinks potion") and ";" in one["to"]:
@@ -288,7 +299,7 @@ def _deeds(listed: q.Sheet, reading: list[dict], known: dict[str, str | None]) -
         if do in ("look", "claim", "try"):
             add(one, do, number=number)
         elif do == "say":
-            add(one, do, to=to, number=number)
+            add(one, do, to=to, number=number, told=does == "tells to do")
         elif do == "buy":
             heroes = [line for line in listed.lines if line.kind == "person" and line.more.startswith("hero")]
             if it and it.kind == "theirs" and (not holds(to, it) if to else any(holds(hero, it) for hero in heroes)):
@@ -315,6 +326,9 @@ def _deeds(listed: q.Sheet, reading: list[dict], known: dict[str, str | None]) -
                 continue  # "I swing hard." "I hit him."
             if not it:
                 raise TurnRefused(NOBODY if one["it"] else f"Whom does {actor.name} attack?")
+            # Who kicks the table does not strike with it, too.
+            if isinstance(tool, q.Line) and any(_DOES[other["does"]][1] == "strike" and meant(other, "it") is tool for other in reading):
+                tool = UNARMED
             if tool == UNARMED or not one["using"] and does != "kicks":  # "I stab at his throat"
                 own = q._weapon(actor) if it and it.kind == "person" else None
                 tool = next((line for line in listed.lines if line.ref == own), None)
@@ -394,7 +408,7 @@ def as_moves(listed: q.Sheet, reading: list[dict], known: dict[str, str | None])
         if last and last["move"] == kind == "missing" and (last["for"], move["for"]) == ("take", "give") and not move["to"] and move["words"] == last["words"]:
             continue  # into the hero's own bag. A plain thing that is put down again stays with them, too
         if last and kind == last["move"] == "say" and None in (last["to"], move["to"]):
-            last["to"] = last["to"] or move["to"]
+            last["to"], last["told"] = last["to"] or move["to"], last["told"] or move["told"]
             continue  # one speech, and one roll for it
         # A mug and a plate are two things, and two blows are two for somebody who has them.
         same = ("move", "for", "what", "to", "with", *(() if kind in moves.FREE else ("how", "count")), *(("words",) if kind in ("missing", "try") else ()))
@@ -422,7 +436,7 @@ def decide(judge) -> list[dict]:
         if (other := who_acts(judge, reading)).id != judge.actor.id:
             return judge.as_other(other)
         wanted = phrases(judge.sheet, reading)
-        known = judge.teller.ask_json(*look_up(judge.sheet, judge.action, wanted), max_tokens=400, deadline=LOOKUP).value if wanted else {}
+        known = judge.teller.ask_json(*look_up(judge.scene, judge.sheet, judge.action, wanted), max_tokens=400, deadline=LOOKUP).value if wanted else {}
         parts = second.wait(SECOND) if second else None
     finally:
         if second:
@@ -491,7 +505,7 @@ def check(judge, found: list[dict], parts: dict) -> list[dict]:
     if only_first or only_second and not lost or not same or elsewhere:
         return choose(judge, found, judge.other(seen, found, parts) or talk or look)
     # What NAME tells somebody else to do is easily taken for what NAME does.
-    if found[0]["move"] == "say" and q.effects(found, actor, now):
+    if found[0]["move"] == "say" and q.effects(found, actor, now) and (found[0].get("told") or judge.harsh(found)):
         return choose(judge, found, talk)
     # An hour's rest heals, so one that only one of them saw is asked about. After a journey there is no time for it.
     rests = next((n for n, move in enumerate(found) if move["move"] == "rest" and move["how"] == "hour"), None)

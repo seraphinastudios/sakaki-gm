@@ -144,7 +144,7 @@ dozen. Enemies and companions use the same moves in code, so there is only one w
    - The second judge: *What is really different after each part?* It sees the list, and picks one of a few kinds: only words, only looks,
      gives and to whom, breaks, hits, holds, leaves, sleeps and so on. Code knows what each kind changes.
 3. **The words are looked up.** Code finds "the silver bel" by its spelling. For what has no such name, such as "our fighter" or "sein Seil",
-   one short question picks from the lines that can be meant, or says "none of these". Code makes the moves from that, knows what
+   one short question picks from the lines that can be meant, or says "none of these". It sees the last story too, for "him" and "it". Code makes the moves from that, knows what
    each would change, and lays that beside the second judge's answer.
 4. **Code checks** each move against the list: is it here, is it in the hero's hands, is it this player's hero?
 5. **A few small questions more, side by side**, and only for the moves that need them: *How hard is it, and with which skill?*
