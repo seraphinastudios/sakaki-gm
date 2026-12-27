@@ -247,7 +247,7 @@ def test_who_is_elsewhere_cannot_be_spoken_to(play):
 
 
 def test_every_kind_of_question_is_known_to_the_recorder():
-    assert set(KINDS.values()) >= {"reading", "means", "changes", "hard", "now", "secret", "here", "left", "like"}
+    assert set(KINDS.values()) >= {"reading", "means", "changes", "hard", "now", "secret", "here", "left", "like", "asks"}
     assert issubclass(deciding.Ask, rules.TurnRefused)
 
 
@@ -1676,22 +1676,22 @@ def test_a_place_that_nobody_knows_of_is_not_given_away(play):
     assert store.load_scene(t.db).location == "The witch's hut"
 
 
-@pytest.mark.parametrize("who, thing, say, gets", [
-    ("Odile", "Cellar key", "What's behind that door, Odile?", 0), ("Odile", "Cellar key", "Odile, lend me that key.", 1),
-    ("Snikket", "Gold coins", "Give me all your money!", 1), ("Snikket", "Greatclub", "I offer the goblin a seat and some soup.", 0)])
-def test_nobody_hands_over_what_the_player_never_named(play, who, thing, say, gets):
-    t = play("Snikket stands there")
-    t.do(Judges([{"does": "says", "to": who}], [("words", who)], hard={"act": "plain"},
-                now={"asked_for": thing, "does": "hands it over", "number": "1", "thing": thing}), say)
-    assert t.has("Tess", thing) == gets
-
-
-def test_who_is_asked_a_question_tells_what_they_know_and_keeps_the_key(play):
+@pytest.mark.parametrize("asks, gets", [({"wants": "", "asks": True}, 1), ({"wants": "", "asks": False}, 0), (None, 1), ({"asks": "maybe"}, 1)])
+def test_a_second_question_must_not_deny_that_the_player_asked_for_it(play, asks, gets):
+    """Without an answer it goes on as before."""
     t = play()
-    judges = Judges([{"does": "says", "to": "Odile"}], [("words", "Odile")], hard={"act": "plain"}, secret={"secret": 1},
+    judges = Judges([{"does": "says", "to": "Odile"}], [("words", "Odile")], hard={"act": "plain"}, asks=asks,
                     now={"asked_for": "Cellar key", "does": "hands it over", "number": "1", "thing": "Cellar key"})
-    turn = t.do(judges, "What's behind that door, Odile?")
-    assert t.has("Tess", "Cellar key") == 0 and turn
+    t.do(judges, "Can I have it, Odile?")
+    assert t.has("Tess", "Cellar key") == gets and judges.asked.count("asks") >= 1
+
+
+def test_whoever_is_asked_a_question_tells_what_they_know_and_keeps_the_key(play):
+    t = play(secrets=["Behind the cellar door lies a tunnel."])
+    judges = Judges([{"does": "says", "to": "Odile"}], [("words", "Odile")], hard={"act": "plain"}, secret={"secret": "Behind the cellar door lies a tunnel."},
+                    asks={"wants": "to know", "asks": False}, now={"asked_for": "Cellar key", "does": "hands it over", "number": "1", "thing": "Cellar key"})
+    t.do(judges, "What's behind that door, Odile?")
+    assert t.has("Tess", "Cellar key") == 0 and "tunnel" in judges.story
 
 
 def test_the_exam_leaves_out_only_the_notes(tmp_path):

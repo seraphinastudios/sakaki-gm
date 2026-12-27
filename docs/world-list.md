@@ -607,9 +607,9 @@ Since then these faults are repaired. How much that brings has not been measured
   when the hero has one, a quarter of a stack, and a price that the model wrote into the wrong field.
 - "Leaves for mill" leads to The mill and makes no second place. A button names a place only when the party knows it, and when two known places fit, the player is asked.
 - The story hears what is played and not more: no claim after the question whether the whole party goes, no blow behind a thing that isn't there, no second handing over.
-- Nobody hands over a thing that the player never named ("What's behind that door, Odile?" brought the key). Code checks the player's own words, and only coins need no name ("your money").
-  A thing that is named in a joke can still change hands ("your mother wants her club back"), and one asked for in another language than the list's isn't handed over.
-  A fixed choice for what the player wants was tried in place of this and made it worse: the model took "to get a thing" for mere talk too.
+- Nobody hands a thing over because it was mentioned ("What's behind that door, Odile?" brought the key). Before anything changes hands, a second small question looks at the player's words alone:
+  do they ask for this thing? A no stops it, and without an answer it goes on. A joke or a bet can still get through ("your mother wants her club back").
+  Two other ways were tried and were worse. With a fixed choice for what the player wants, the model took "to get a thing" for mere talk too. Comparing names lost "Can I have it?" and "Drop your weapon!".
 - A bell that the second judge sees held on a barrel counts as put down there, so the player is asked when the reading saw only looks.
 
 What is known to be weak:

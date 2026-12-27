@@ -367,9 +367,14 @@ class Decider:
 
     def answers(self, move: dict, other: Person, found) -> None:
         does, thing, asked, many = found or ("nothing", None, False, 1)
-        # Asked what is behind the door, a model hands over the key. "Your money" names no coins, but it can only mean them.
-        if does == "hands it over" and not self.named(thing) and not self.is_money(thing):
-            return
+        if does == "hands it over":
+            # Asked what is behind the door, a model hands over the key. So a second question looks at the words alone. Without an answer it goes on.
+            sure = self.ask(q.asks_for(self.actor.name, other, self.name(thing), self.action), 100)
+            try:
+                if sure.wait(SMALL) is False:
+                    return
+            finally:
+                sure.drop()
         if does == "hands it over" and move.get("facts"):
             if not asked:
                 return  # they were asked for what they know

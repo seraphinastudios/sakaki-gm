@@ -483,6 +483,9 @@ _ANSWER = """You play WHO in a D&D game, and nobody else. What does WHO do now, 
 "nothing": goes on, or only talks. "strikes back": attacks. "leaves": goes away from here. "comes along": joins the party for good, only if asked to.
 "gives up": surrenders. "hands it over": only when NAME asks to get a thing and WHO gives it, not when NAME asks for its price or offers to buy it; then "thing" is what they give, else "nothing".
 First "asked_for": what thing NAME wants to get from WHO, or "nothing". "number": how many of it WHO gives, such as "1", "5" or "all"."""
+_ASKS = """A D&D game. Does NAME ask WHO for the THING? Answer in JSON.
+"wants": what NAME wants of WHO, in a few words. "asks": true only if WHO is to hand NAME the THING or to drop it, for good or for a while. NAME may call it "it",
+or by another word, or spell it wrong, or want all that WHO has. false for a question about something else, for talk, a joke, a threat, an offer, or if NAME wants another thing."""
 _SECRET = """A player of a D&D game asks about something or looks for it. Would one of these SECRETS answer that? Answer in JSON.
 "looks_for": what the player wants to know or to find, in a few words. "secret": the number of the secret that is about just that, else 0.
 One word in common is not enough: who asks for a rope does not ask about a rope bridge."""
@@ -540,6 +543,18 @@ def what_now(name: str, who: Person, happened: str, things: list[tuple[str, str]
              {"role": "user", "content": f"{who.name}: {prompts._cut(who.public, 300)}\nSECRET NOTES: {notes or '(none)'}\nHAS: {" | ".join(has) or NOTHING}\n\nWHAT HAPPENED\n{happened}"}],
             prompts._object({"asked_for": {"type": "string"}, "does": prompts._choice(offer), "number": {"type": "string"},
                              "thing": prompts._choice((NOTHING, *has))}), read)
+
+
+def asks_for(name: str, who: Person, thing: str, action: str) -> tuple:
+    """Whether the player really asks for the thing that somebody is about to hand over. Reads into yes or no."""
+    def read(raw) -> bool:
+        if not isinstance(raw, dict) or not isinstance(raw.get("asks"), bool):
+            raise InvalidAnswer('"asks" must be true or false.')
+        return raw["asks"]
+
+    return ([{"role": "system", "content": _ASKS.replace("NAME", name).replace("WHO", who.name)},
+             {"role": "user", "content": f"THE THING: {who.name}'s {thing}\n\n{name.upper()} WRITES\n{action}"}],
+            prompts._object({"wants": {"type": "string"}, "asks": {"type": "boolean"}}), read)
 
 
 def which_secret(action: str, secrets: list[tuple[str, str]]) -> tuple:
