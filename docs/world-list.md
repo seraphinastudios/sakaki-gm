@@ -486,7 +486,7 @@ evening played by a script. It writes the new recordings, which are read and sav
 The first limit for asking was 1 of 10. To keep it, a third question to the same model settled most disagreements. In 300 turns (100 sentences that nobody
 had tuned anything for, three times each) that question chose a reading 59 times: 34 times rightly, and 25 times something wrong happened in the world. Without
 it, something wrong happened in 29 turns. So the player decides now. In those 300 turns they would have been asked 71 times instead of 12, and something wrong would have happened 29 times instead
-of 54. That is worked out from those runs and not measured, and sometimes neither button says what was meant. Then the player writes it again.
+of 54. That was worked out from those runs.
 
 No other testing with real models is needed for a normal pull request. Whoever changes a prompt runs its part of the exam and renews
 those recordings.
@@ -576,6 +576,27 @@ wall that isn't on it, and code needed many rules about English words to notice 
 are gone. On 65 sentences that nobody had tuned anything for, each played three times, it understood 68 of 100 instead of 55, and asked the player 5
 times instead of 46 in 195. As many turns as before did something wrong (32 instead of 33), and it refused more (19 instead of 7).
 That is still far from the 95 of 100 above.
+
+Two more things followed. The reading sees the 12 most similar of about 200 solved sentences, and the player decides when the judges disagree. This was measured
+on 100 new sentences that nobody had tuned anything for or read, three times each, beside the version before both steps. The rule was written down first: more right, no more
+turns that leave something wrong in the world, and at most 90 of the 300 asked.
+
+| Of 300 turns | Before | Now |
+|---|---|---|
+| understood rightly | 166 | 174 |
+| something wrong in the world | 41 | 22 |
+| the player is asked | 49 | 55 |
+| refused | 18 | 31 |
+
+So it passes, and what it gets wrong does harm about half as often. The lead in what it understands is small. It is still far from the numbers above, so the
+old referee stays the one that plays unless `--by-list` is given. What is known to be weak:
+
+- **It understands 58 of 100**, and 95 are the aim.
+- **It refuses about 10 of 100**, and 3 are the aim. Often one side detail that is not on the list, such as a cup, refuses the whole sentence. "Four coins go to me" is refused too, and so is a
+  purchase when the model writes the price into the field for the number.
+- **The buttons don't always fit.** Read by their labels, one of them said what the player meant in 33 of the 55 questions. Six of the others were about sentences that should have been refused.
+- **"Leaves for mill"** makes a new place called "mill" when The mill is not among the ways from here. It should lead to the mill.
+- **Somebody may hand a thing over because it was mentioned.** "What's behind that door, Odile?" brought the player the key. That was 6 of the 22.
 
 If number 6 misses its numbers, the game stays with the old referee, on top of the list and the check from number 2. The worst faults are cured by then.
 
