@@ -892,6 +892,14 @@ def test_no_fist_in_place_of_a_crossbow(play):
     assert "Dagger" not in str(turn.outcome["rolls"])
 
 
+@pytest.mark.parametrize("said", [reading.BODY, "none of these"])
+@pytest.mark.parametrize("weapon", ["battleaxe", "my longsword", "two crossbows"])
+def test_a_weapon_that_is_not_there_never_becomes_the_one_in_hand(play, said, weapon):
+    judges = Judges([{"does": "hits", "it": "Snikket", "using": weapon}], [("hits", "Snikket")], means={weapon: said})
+    assert "Tess has no" in str(play("fight").refused(judges, f"I swing {weapon} at the goblin."))
+    assert "weapon at all" not in "".join(judges.seen), "that is no choice"
+
+
 def test_a_healing_spell_without_a_target_is_for_the_caster(play):
     turn = play("captive, heroes hurt").do(Judges([{"does": "casts", "using": "Cure Wounds"}], [("casts", "")]), "I use Cure Wounds.", who="Bram")
     assert "Cure Wounds" in str(turn.outcome)

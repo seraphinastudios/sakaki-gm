@@ -11,6 +11,7 @@ import re
 
 from sakaki_gm.table import moves, prompts, spells
 from sakaki_gm.table import questions as q
+from sakaki_gm.table.judge import _WEAPONS
 from sakaki_gm.table.prompts import InvalidAnswer
 from sakaki_gm.table.rules import TurnRefused, blows_at_once
 from sakaki_gm.table.store import Scene
@@ -140,7 +141,7 @@ def _clean(text) -> str:
 
 
 _LEAD = re.compile(r"^(?:the|a|an|my|our|some|his|her|their)\s+", re.IGNORECASE)
-BODY, UNARMED = "the own fist, foot or head", "no weapon at all"
+BODY = "the own fist, foot or head"
 SELF, PART = "the own body, or a part of it", "a part of the body of somebody else"
 THING, ABSENT = "a thing that is not on the LIST", "a person who is not here"
 NOBODY = "There is nobody like that here."
@@ -188,7 +189,7 @@ def bound(names: dict[str, q.Line], phrase: str, people=()) -> str | None:
 
 
 # What else a field can mean than a line of the list.
-_MORE = {**dict.fromkeys((("hits", "using"), ("breaks", "using")), (BODY, UNARMED)), **dict.fromkeys((("hits", "it"), ("kicks", "it")), (THING, ABSENT)),
+_MORE = {**dict.fromkeys((("hits", "using"), ("breaks", "using")), (BODY,)), **dict.fromkeys((("hits", "it"), ("kicks", "it")), (THING, ABSENT)),
          ("holds", "it"): (PART, THING, ABSENT), ("ties up", "it"): (PART,), ("frees", "it"): (PART,), ("casts", "it"): (SELF,)}
 
 
@@ -265,7 +266,7 @@ def _deeds(listed: q.Sheet, reading: list[dict], known: dict[str, str | None]) -
         if name == SELF and key == "it" and one["does"] == "casts":  # "I use Cure Wounds on my own leg"
             return next((line for line in lines.values() if line.ref == actor.id), None)
         # The same words may stand in two deeds. What only one of them can mean is nothing for the other.
-        return lines.get(name) or (name if name in (BODY, UNARMED, THING, ABSENT) and name in _MORE.get((one["does"], key), ()) else None)
+        return lines.get(name) or (name if name in (BODY, THING, ABSENT) and name in _MORE.get((one["does"], key), ()) else None)
 
     def add(one: dict, do: str, it=None, to=None, tool=None, number: str = "", words: str = "", **marks) -> None:
         found.append({"at": one["at"], "do": do, "it": it, "to": to, "tool": tool, "number": number, "words": words, "marks": marks})
@@ -283,7 +284,7 @@ def _deeds(listed: q.Sheet, reading: list[dict], known: dict[str, str | None]) -
         if it == ABSENT:
             raise TurnRefused(NOBODY)
         if it == THING:  # a match, a stool, a wall
-            add(one, "try" if tool not in (None, UNARMED) else "look")
+            add(one, "try" if tool else "look")
             continue
         words = "" if it else one["it"]
         if does == "puts down" and to and to.kind == "person":  # into somebody's hand
@@ -331,8 +332,10 @@ def _deeds(listed: q.Sheet, reading: list[dict], known: dict[str, str | None]) -
                 raise TurnRefused(NOBODY if one["it"] else f"Whom does {actor.name} cast {tool.name} on?")
             add(one, do, it, tool=tool, words="" if tool else one["using"])
         elif do == "strike":
-            fist = tool in (BODY, UNARMED) or does == "kicks"
-            if one["using"] and not fist and not tool:
+            # A named weapon that isn't on the list is never struck with, nor is a fist in its place, whatever the look-up says.
+            if tool == BODY and _WEAPONS & {word.removesuffix("s") for word in prompts._words(one["using"])}:
+                tool = None
+            if one["using"] and does != "kicks" and not tool:
                 raise TurnRefused(f"{actor.name} has no {_LEAD.sub('', one['using'])}.")
             if not it and not one["it"] and any(other["it"] and _DOES[other["does"]][1] == "strike" for other in reading):
                 continue  # "I swing hard." "I hit him."
@@ -340,8 +343,8 @@ def _deeds(listed: q.Sheet, reading: list[dict], known: dict[str, str | None]) -
                 raise TurnRefused(NOBODY if one["it"] else f"Whom does {actor.name} attack?")
             # Who kicks the table does not strike with it, too.
             if isinstance(tool, q.Line) and any(_DOES[other["does"]][1] == "strike" and meant(other, "it") is tool for other in reading):
-                tool = UNARMED
-            if tool == UNARMED or not one["using"] and does != "kicks":  # "I stab at his throat"
+                tool = None
+            if not tool and does != "kicks":  # "I stab at his throat"
                 own = q._weapon(actor) if it and it.kind == "person" else None
                 tool = next((line for line in listed.lines if line.ref == own), None)
             add(one, do, it, tool=None if isinstance(tool, str) or does == "kicks" else tool, number=number)
