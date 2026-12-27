@@ -1432,11 +1432,12 @@ def test_the_buttons_differ_only_in_what_is_in_doubt(play, who, does, sees, butt
 
 
 def test_a_speech_goes_on_when_only_its_first_part_is_in_doubt(play):
-    t, say = play(), "Bram, here is the silver bell. I ask him about the cellar."
-    judges = Judges([TALK, TALK], [("gives", "Silver bell", "Bram"), ("words", "")])
-    assert labels(t.refused(judges, say)) == ["Tess talks to Bram", "Tess gives the Silver bell to Bram"]
+    t, say, talk = play(), "Odile, here is the silver bell. I ask her about the cellar.", {"does": "says", "to": "Odile"}
+    judges = Judges([talk, talk], [("gives", "Silver bell", "Odile"), ("words", "")])
+    assert labels(t.refused(judges, say)) == ["Tess talks to Odile", "Tess gives the Silver bell to Odile"]
+    judges.asked.clear()
     t.do(judges, say, choice=1)
-    assert t.has("Bram", "Silver bell") == 1 and "cellar" in judges.story and "hard" in judges.asked
+    assert t.has("Odile", "Silver bell") == 1 and "cellar" in judges.story and "hard" in judges.asked
 
 
 def test_a_spell_and_the_wound_it_makes_are_one_deed(play):
