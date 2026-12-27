@@ -1364,16 +1364,16 @@ def test_whose_a_thing_is_does_not_hide_it(play):
     assert t.has("Tess", COINS) == 20 and "means" not in judges.asked
     line = lambda kind: questions.Line("x", "x", kind)
     assert reading.bound({"Dagger": line("mine")}, "Odile's dagger") is None, "not the hero's own"
+    rope = questions.Line("x", "Rope", "theirs", group="Odile holds")
+    assert reading.bound({"Rope": rope}, "Snikket's rope", ["Odile", "Snikket"]) is None, "that one is Odile's"
+    assert reading.bound({"Rope": rope}, "Odile's rope", ["Odile", "Snikket"]) == "Rope"
     assert reading.bound({"Thieves' tools": line("mine")}, "my thieves' tools") == "Thieves' tools"
 
 
 @pytest.mark.parametrize("means, who", [("into the hands of Odile", "Odile"), ("none of these", "The inn")])
 def test_what_is_put_into_a_hand_is_given(play, means, who):
     t = play()
-    judges = Judges([{"does": "puts down", "it": "Silver bell", "to": "her palm"}], None)
-    decider = deciding.Decider(t.db, scene := store.load_scene(t.db), scene.by_id(t.ids["Tess"]), "x", judges)
-    hands_of = next(name for name in reading.choices(decider.sheet, "puts down", "to") if name.startswith("into the hands of Odile"))
-    judges.said["means"] = {"her palm": hands_of if who == "Odile" else means}
+    judges = Judges([{"does": "puts down", "it": "Silver bell", "to": "her palm"}], None, means={"her palm": means})
     t.do(judges, "I press the bell into her palm.")
     assert t.has(who, "Silver bell") == 1
 
@@ -1406,3 +1406,31 @@ def test_the_question_what_him_means_sees_the_story(play):
     t.do(judges, "I greet him.")
     asked = next(text for what, text in zip(judges.asked, judges.seen) if what == "means")
     assert "An old sailor winks" in asked
+
+
+@pytest.mark.parametrize("first", ["kicks", "holds"])
+def test_the_same_words_in_two_deeds_are_no_crash(play, first):
+    t = play()
+    t.do(Judges([{"does": first, "it": "the stool"}, {"does": "puts down", "it": "Silver bell", "to": "the stool"}], None), "I kick the stool over. I put the bell on the stool.")
+    assert t.has("The inn", "Silver bell") == 1
+    t.do(Judges([{"does": "says", "to": "the statue"}, {"does": first, "it": "the statue"}], None), "I greet the statue. I kick the statue.")
+
+
+def test_what_is_not_here_is_not_taken_by_holding_it_up(play):
+    judges = Judges([takes("the golden amulet"), {"does": "holds", "it": "the golden amulet", "to": "Odile"}], None)
+    assert "no golden amulet in sight" in str(play().refused(judges, "I take the golden amulet. I hold the golden amulet up to Odile."))
+
+
+@pytest.mark.parametrize("greets", ["Bram", "Odile"])
+def test_what_another_one_is_told_to_do_is_asked_about_after_a_greeting_too(play, greets):
+    t = play()
+    reads = [{"does": "says", "to": greets}, {"does": "tells to do", "to": "Bram"}, {"does": "hands over", "it": "Dagger", "to": "Odile"}]
+    judges = Judges(reads, [("words", ""), ("words", ""), ("gives", "Dagger", "Odile")])
+    assert t.refused(judges, "I greet somebody. I tell Bram that he should go. Odile gets my dagger from him.").options
+
+
+def test_what_is_laid_on_the_table_needs_no_question(play):
+    t = play()
+    judges = Judges([{"does": "puts down", "it": "Silver bell", "to": "the oak table"}], None)
+    t.do(judges, "I put the bell on the oak table.")
+    assert t.has("The inn", "Silver bell") == 1 and "means" not in judges.asked

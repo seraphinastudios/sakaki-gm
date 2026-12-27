@@ -162,7 +162,7 @@ def choices(listed: q.Sheet, does: str, key: str) -> dict[str, q.Line]:
     """What a field can mean. Nothing, when it is of no use to this deed."""
     lines = dict(zip(listed.names(), listed.lines))
     if does == "puts down" and key == "to":  # what is laid anywhere else just lies here
-        hands = {f"into the hands of {_told(listed, name)}": line for name, line in lines.items() if line.kind == "person" and line.ref != listed.actor.id}
+        hands = {_HANDS + name: line for name, line in lines.items() if line.kind == "person" and line.ref != listed.actor.id}
         return {name: line for name, line in lines.items() if line.holds} | hands
     kinds = {"it": _IT, "to": _TO, "using": _USING}[key].get(does, ())
     # Nobody hits, holds or pays themselves.
@@ -170,8 +170,9 @@ def choices(listed: q.Sheet, does: str, key: str) -> dict[str, q.Line]:
     return {name: line for name, line in lines.items() if line.kind in kinds and (line.ref != listed.actor.id or alone)}
 
 
-def bound(names: dict[str, q.Line], phrase: str) -> str | None:
-    """The one of these names that the phrase is, or is spelled nearly like. "The goblin's club" is the club, but never the hero's own."""
+def bound(names: dict[str, q.Line], phrase: str, people=()) -> str | None:
+    """The one of these names that the phrase is, or is spelled nearly like. "The goblin's club" is the club, but never the
+    hero's own, and "Odile's club" is none that another of the ``people`` holds."""
     said = prompts._words(_LEAD.sub("", phrase))
     own = {name: [word for word in prompts._words(re.sub(r" #\d+$", "", name)) if word != "the"] for name in names}
     for fits in (lambda its: its == said, lambda its: difflib.SequenceMatcher(None, " ".join(its), " ".join(said)).ratio() > 0.85):
@@ -180,13 +181,19 @@ def bound(names: dict[str, q.Line], phrase: str) -> str | None:
             return found[0] if len(found) == 1 else None
     whose = re.match(r".*(?:['’]s|s['’])\s+", phrase)
     if whose:
-        return bound({name: line for name, line in names.items() if line.kind in ("theirs", "here")}, phrase[whose.end():])
+        owner = next((name for name in people if set(prompts._words(name)) <= set(prompts._words(phrase[:whose.end()]))), None)
+        return bound({name: line for name, line in names.items() if line.kind in ("theirs", "here") and (
+            not owner or line.group == f"{owner} holds")}, phrase[whose.end():])
     return None
 
 
 # What else a field can mean than a line of the list.
 _MORE = {**dict.fromkeys((("hits", "using"), ("breaks", "using")), (BODY, UNARMED)), **dict.fromkeys((("hits", "it"), ("kicks", "it")), (THING, ABSENT)),
          ("holds", "it"): (PART, THING, ABSENT), ("ties up", "it"): (PART,), ("frees", "it"): (PART,), ("casts", "it"): (SELF,)}
+
+
+def _people(listed: q.Sheet) -> list[str]:
+    return [line.name for line in listed.lines if line.kind == "person"]
 
 
 def phrases(listed: q.Sheet, reading: list[dict]) -> dict[str, list[str]]:
@@ -197,7 +204,9 @@ def phrases(listed: q.Sheet, reading: list[dict]) -> dict[str, list[str]]:
             if not one[key]:
                 continue
             names = choices(listed, one["does"], key)
-            if names and not bound(names, one[key]):
+            if (one["does"], key) == ("puts down", "to") and bound({line.name: line for line in listed.lines if line.kind in _WHAT and not line.holds}, one[key]):
+                continue  # on the table, and that is on the list
+            if names and not bound(names, one[key], _people(listed)):
                 more = _MORE.get((one["does"], key), ())
                 found[one[key]] = list(dict.fromkeys([*found.get(one[key], ()), *names, *more]))
     return found
@@ -207,11 +216,13 @@ _LOOKUP = """A player of a D&D game writes what NAME does; "I" is NAME. Below is
 For each of the words: which of its choices does the player mean? Answer in JSON, letter by letter as in the choices, without what stands in brackets.
 Misspelled words, other languages, "him" or "it", and other names for the same thing are fine: "teh roap" is the Rope, "the money" the Coins, "his weapon"
 the Spear that he holds, "Seil" the Rope. A person may be named by what they are, such as "the innkeeper" or "the guard": see the LIST.
-"none of these" if it is really another thing or person: an axe is no Mace, a spoon no Table, a chest of gold no Coins, a wall no Door."""
+"none of these" if it is really another thing or person: an axe is no Mace, a spoon no Table, a chest of gold no Coins, a wall no Door.
+"into the hands of" somebody only if they get it: beside them, before them or at their feet is "none of these"."""
+_HANDS = "into the hands of "
 
 
 def _told(listed: q.Sheet, name: str) -> str:
-    line = listed.at(name)
+    line = listed.at(name.removeprefix(_HANDS))
     return f"{name} ({line.more})" if line and line.kind in _WHO and line.more else name
 
 
@@ -250,10 +261,11 @@ def _deeds(listed: q.Sheet, reading: list[dict], known: dict[str, str | None]) -
 
     def meant(one: dict, key: str) -> q.Line | str | None:
         lines, phrase = choices(listed, one["does"], key), one[key]
-        name = (bound(lines, phrase) or known.get(phrase)) if phrase and lines else None
+        name = (bound(lines, phrase, _people(listed)) or known.get(phrase)) if phrase and lines else None
         if name == SELF and key == "it" and one["does"] == "casts":  # "I use Cure Wounds on my own leg"
             return next((line for line in lines.values() if line.ref == actor.id), None)
-        return lines.get(name) or (name if name in ((BODY, UNARMED) if key == "using" else (THING, ABSENT)) else None)
+        # The same words may stand in two deeds. What only one of them can mean is nothing for the other.
+        return lines.get(name) or (name if name in (BODY, UNARMED, THING, ABSENT) and name in _MORE.get((one["does"], key), ()) else None)
 
     def add(one: dict, do: str, it=None, to=None, tool=None, number: str = "", words: str = "", **marks) -> None:
         found.append({"at": one["at"], "do": do, "it": it, "to": to, "tool": tool, "number": number, "words": words, "marks": marks})
@@ -265,7 +277,7 @@ def _deeds(listed: q.Sheet, reading: list[dict], known: dict[str, str | None]) -
         does, it, to, tool = one["does"], meant(one, "it"), meant(one, "to"), meant(one, "using")
         do = _DOES[does][1]
         number = one["number"] or "all"  # "his coins" are all of them
-        if known.get(one["it"]) == PART:  # "I tie his hands", and it is Snikket who is tied up
+        if known.get(one["it"]) == PART and PART in _MORE.get((does, "it"), ()):  # "I tie his hands", and it is Snikket who is tied up
             people = choices(listed, does, "it")
             it = people.get(bound(people, one["to"]))
         if it == ABSENT:
@@ -407,7 +419,7 @@ def as_moves(listed: q.Sheet, reading: list[dict], known: dict[str, str | None])
             last = found[-1] if found else None
         if last and last["move"] == kind == "missing" and (last["for"], move["for"]) == ("take", "give") and not move["to"] and move["words"] == last["words"]:
             continue  # into the hero's own bag. A plain thing that is put down again stays with them, too
-        if last and kind == last["move"] == "say" and None in (last["to"], move["to"]):
+        if last and kind == last["move"] == "say" and (None in (last["to"], move["to"]) or last["to"] == move["to"]):
             last["to"], last["told"] = last["to"] or move["to"], last["told"] or move["told"]
             continue  # one speech, and one roll for it
         # A mug and a plate are two things, and two blows are two for somebody who has them.
@@ -505,7 +517,7 @@ def check(judge, found: list[dict], parts: dict) -> list[dict]:
     if only_first or only_second and not lost or not same or elsewhere:
         return choose(judge, found, judge.other(seen, found, parts) or talk or look)
     # What NAME tells somebody else to do is easily taken for what NAME does.
-    if found[0]["move"] == "say" and q.effects(found, actor, now) and (found[0].get("told") or judge.harsh(found)):
+    if found[0]["move"] == "say" and q.effects(found, actor, now) and (any(move.get("told") for move in talk) or judge.harsh(found)):
         return choose(judge, found, talk)
     # An hour's rest heals, so one that only one of them saw is asked about. After a journey there is no time for it.
     rests = next((n for n, move in enumerate(found) if move["move"] == "rest" and move["how"] == "hour"), None)
