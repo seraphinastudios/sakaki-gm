@@ -76,7 +76,7 @@ def play(db, scene: Scene, actor: Person, moves: list[dict], rng, then=None, pla
     hand = _Hand(db, scene, rules.Run(scene, rng, plans))
     hand.outcome |= {"deeds": [], "leaves": []}
     for note in notes:
-        hand.run.add(actor, "no target", name=note)
+        hand.run.add(actor, "no target", name=note, note=True)
     with _on_trial(db):
         try:
             hand.do(actor, [_read(move) for move in moves[:MOST]])
@@ -191,7 +191,7 @@ class _Hand(Sight):
             self._answers(person, move, went is not False)
             if went is False and kind not in ("say", "search"):
                 if any(later["move"] not in FREE for later in moves[n + 1:]):
-                    self.run.add(person, "no target", name=f"What {person.name} wanted to do after that does not happen.")
+                    self.run.add(person, "no target", name=f"What {person.name} wanted to do after that does not happen.", note=True)
                 break
 
     def fights(self) -> bool:

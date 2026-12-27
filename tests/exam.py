@@ -10,7 +10,8 @@ A line of the exam:
 - ``after``: every statement about the world that is true after the turn and was not before, see
   ``statements``. No other statement may be new, and nothing may vanish or double. How many hit points
   a blow costs and which spell slots are left is not said here: the tests of the rules know that;
-- ``rolls``: all dice of the turn, without what they show;
+- ``rolls``: all dice of the turn, without what they show, and what ``moves`` could not do. Its notes on what of the
+  action fell away are none (``note`` of a roll);
 - ``refused``: true when it can be no turn, "maybe" when a refusal is as good. Otherwise it must be played;
 - ``or``: other ends that are as good, each with its own ``after``, ``rolls`` and ``refused``;
 - ``luck``: "good" or "bad", how the dice of this turn fall;
@@ -399,7 +400,7 @@ def _played(line: dict, db, ids: dict, game: TurnEngine) -> dict:
                  for roll in rolls if roll["kind"] == "rest"}
     return {"after": sorted(happened), "refused": refused,
             "rolls": sorted([rules.dice_line(roll).split(" — ")[0] for roll in rolls
-                             if roll["kind"] not in ("initiative", "fight over", "no target")]), **(more if not isinstance(game.teller, Models) else {})}
+                             if roll["kind"] not in ("initiative", "fight over") and not roll.get("note")]), **(more if not isinstance(game.teller, Models) else {})}
 
 
 def wanted(line: dict, came: dict) -> dict:

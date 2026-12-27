@@ -2,6 +2,7 @@
 from pathlib import Path
 
 import pytest
+import exam
 from exam import SCENES, Luck, build, holdings
 from recorded import KINDS, kind, to_numbers
 
@@ -1675,3 +1676,16 @@ def test_nobody_hands_over_what_was_only_mentioned(play, wants, gets):
     t.do(Judges([{"does": "says", "to": "Odile"}], [("words", "Odile")], hard={"act": "plain"},
                 now={"asked_for": wants, "does": "hands it over", "number": "1", "thing": "Cellar key"}), "Odile, that key of yours.")
     assert t.has("Tess", "Cellar key") == gets
+
+
+def test_the_exam_leaves_out_only_the_notes(tmp_path):
+    """A note about what fell away is no roll, but a move that could not be done still counts."""
+    line = {"name": "x", "scene": "inn", "who": "Tess", "say": "I sip from my tin cup. I hand Bram the bell.", "after": []}
+    judges = Judges([{"does": "drinks potion", "it": "tin cup"}, GIVE], [("looks", ""), ("gives", "Silver bell", "Bram")], here=NONE)
+    came = exam.play_by_list(line, judges, tmp_path)
+    assert (came["after"], came["rolls"]) == (["Bram has the silver bell"], [])
+    (tmp_path / "two").mkdir()
+    line["say"] = "I hand Bram the bell. I unlock the barrel."
+    judges = Judges([GIVE, {"does": "unlocks", "it": "Barrel"}], [("gives", "Silver bell", "Bram"), ("opens", "Barrel")])
+    came = exam.play_by_list(line, judges, tmp_path / "two")
+    assert (came["after"], came["rolls"]) == (["Bram has the silver bell"], ["The Barrel cannot be opened or closed."])
