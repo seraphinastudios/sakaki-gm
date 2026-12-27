@@ -20,7 +20,7 @@ from sakaki_gm.object_graph_db import create_object, create_object_link
 from sakaki_gm.quest_db import delete_quest, get_quest_characters, save_quest
 from sakaki_gm.rules_5e_equipment import DEFAULT_5E_EQUIPMENT
 from sakaki_gm.skill_db import get_skills, set_character_skills
-from sakaki_gm.table import rules, store, world
+from sakaki_gm.table import prompts, rules, store, world
 from sakaki_gm.table.prompts import around
 from sakaki_gm.table.seats import misleading, plain_name
 from sakaki_gm.table.server import Refused
@@ -365,7 +365,7 @@ def _secret_state(db, scene: store.Scene) -> dict:
                 f"SELECT object_id, name FROM objects WHERE object_type NOT IN ({_MARKS}) "
                 "ORDER BY name COLLATE NOCASE", store.NOT_PLACES)
         ],
-        "recap": scene.recap,
+        "recap": prompts.newest(scene.recap.split("\n"), 10_000),
         "things": things.for_gm(db, scene) if (things := part("things")) else None,
         "plans": planning.for_gm(db, scene) if (planning := part("plans")) else None,
         "whispers": [
@@ -520,6 +520,7 @@ def edit_story(db, data):
         db.execute("UPDATE table_turns SET story=? WHERE id=?", (text, turn["id"]))
         if line:
             db.execute("UPDATE log SET message=? WHERE id=?", (text, line["id"]))
+            store.forget_chapters(db, line["id"])
 
 
 # --- changes: texts and secrets --------------------------------------------------------

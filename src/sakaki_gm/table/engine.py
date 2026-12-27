@@ -234,7 +234,7 @@ class TurnEngine:
             else:
                 verdict = prompts.uses_what_is_gone(scene, actor, mine, action, store.given_away(self.db, actor.id))
                 if not verdict:
-                    search.remember(self.db, scene, action)
+                    search.remember(self.db, scene, action, getattr(self.teller, "meaning", None))
                     verdict = self._verdict(scene, actor, mine, action)
                 if not verdict["possible"]:
                     raise rules.refusal(verdict, actor.name)
@@ -249,7 +249,7 @@ class TurnEngine:
 
     def _by_list(self, scene, actor, controls: set[int], action: str, choice: int | None) -> tuple:
         """Who acts and their moves, from two judges or from the button that the player took."""
-        search.remember(self.db, scene, action)
+        search.remember(self.db, scene, action, getattr(self.teller, "meaning", None))
         decider = deciding.Decider(self.db, scene, actor, action, self.teller, self.asks_twice, controls)
         waiting = self._choices.pop(actor.id, None)
         if choice is not None:
@@ -510,7 +510,7 @@ class TurnEngine:
         actor = scene.by_id(row["actor_id"])
         if actor is None:
             raise TurnRefused("The acting character no longer exists. Drop this turn.")
-        search.remember(self.db, scene, row["action"])
+        search.remember(self.db, scene, row["action"], getattr(self.teller, "meaning", None))
         dice = [rules.dice_line(roll) for roll in outcome["rolls"]]
         self.emit("dice", {"turn": turn_id, "lines": dice})
         self.emit("gm", {"turn": turn_id, "verdict": verdict, "outcome": outcome})
@@ -675,10 +675,12 @@ class TurnEngine:
         edited = self.snapshots.changed_since(turn_id)
         with self.db:
             self.db.execute("UPDATE table_turns SET story=? WHERE id=?", (new, turn_id))
-            self.db.execute(
-                "UPDATE log SET message=? WHERE message=? AND id=("
-                "SELECT log_id FROM table_tellings WHERE turn_id=? ORDER BY rowid DESC LIMIT 1)",
-                (new, story, turn_id))
+            line = self.db.execute("SELECT id FROM log WHERE message=? AND id=("
+                                   "SELECT log_id FROM table_tellings WHERE turn_id=? ORDER BY rowid DESC LIMIT 1)",
+                                   (story, turn_id)).fetchone()
+            if line:
+                self.db.execute("UPDATE log SET message=? WHERE id=?", (new, line["id"]))
+                store.forget_chapters(self.db, line["id"])
             search.refresh(self.db)
         if edited is not None:  # this was the turn itself, and nobody's edit
             self.snapshots.mark_done(turn_id, edited, self.snapshots.fingerprint())
@@ -866,7 +868,7 @@ class TurnEngine:
             return turn_id
 
     def renew_recap(self, *, force: bool = False) -> bool:
-        """Fold public lines into the recap, the oldest first. Safe to skip.
+        """Sum up public lines as the next chapter of the recap, the oldest first. Safe to skip.
 
         Nothing calls this by itself. A long log takes several calls: repeat it
         while it returns True.
@@ -878,27 +880,36 @@ class TurnEngine:
             return bool(told) and self.save_recap(work, told)
 
     def recap_work(self, *, force: bool = False) -> dict | None:
-        """What the next recap is made from, or None while there is too little."""
+        """What the next chapter is made from, or None while there is too little."""
         if self.recapper is None:
             return None
-        text, through = self._recap()
+        through = self._recap_through()
         lines = store.public_lines(self.db, after=through)
         if not lines or (len(lines) < RECAP_AFTER_LINES and not force):
             return None
-        batch = prompts.recap_batch(lines)
-        return {"text": text, "through": through, "lines": batch, "source": lines[:len(batch)]}
+        stories = [n for n, line in enumerate(lines) if line["speaker"] == "GM"]
+        if not stories:
+            return None
+        # A long log from before becomes several chapters. Each ends with a story, or nothing could be told.
+        stories = [n for n in stories if n < max(RECAP_AFTER_LINES, stories[0] + 1)]
+        told = prompts.recap_batch([lines[n] for n in stories])
+        batch = lines[:stories[len(told) - 1] + 1]
+        for n, line in zip(stories, told):
+            batch[n] = line
+        heroes = [person.name for person in store.load_scene(self.db).people if person.party]
+        return {"through": through, "heroes": heroes, "lines": batch, "source": lines[:len(batch)]}
 
-    def _recap(self) -> tuple[str, int]:
-        row = self.db.execute("SELECT * FROM table_recap WHERE id=1").fetchone()
-        return (row["text"], row["through_log_id"]) if row else ("", 0)
+    def _recap_through(self) -> int:
+        return self.db.execute("SELECT MAX(through_log_id) FROM (SELECT through_log_id FROM table_recap "
+                               "UNION ALL SELECT through_log_id FROM table_chapters)").fetchone()[0] or 0
 
     def tell_recap(self, work: dict) -> str | None:
         """Asks the model and touches nothing, so it may run on another thread."""
         try:
             return prompts.read_recap(self.recapper.tell(
-                prompts.recap_messages(work["text"], work["lines"]),
-                max_tokens=400, temperature=0.2,
-            ).value)
+                prompts.recap_messages(work["heroes"], work["lines"]),
+                max_tokens=500, temperature=0.2,
+            ).value, {*work["heroes"], *(line.get("actor") or line["speaker"] for line in work["lines"])})
         except NoAnswer:
             return None
 
@@ -906,12 +917,9 @@ class TurnEngine:
         """False when the story it was made from changed in the meantime."""
         lines = work["source"]
         now = store.public_lines(self.db, after=work["through"])[:len(lines)]
-        if self._recap() != (work["text"], work["through"]) or now != lines:
+        if self._recap_through() != work["through"] or now != lines:
             return False
         text = prompts.true_recap(text, store.load_scene(self.db))
         with self.db:
-            self.db.execute(
-                "INSERT OR REPLACE INTO table_recap (id, text, through_log_id) VALUES (1, ?, ?)",
-                (text, lines[-1]["id"]),
-            )
+            self.db.execute("INSERT INTO table_chapters (through_log_id, text) VALUES (?, ?)", (lines[-1]["id"], text))
         return True

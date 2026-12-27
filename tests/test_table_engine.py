@@ -10,7 +10,7 @@ from sakaki_gm.campaigns import create_campaign_backup, restore_campaign_from_ba
 from sakaki_gm.character_db import create_character
 from sakaki_gm.db import get_db
 from sakaki_gm.item_db import create_item, set_character_items
-from sakaki_gm.table import engine, prompts, store
+from sakaki_gm.table import gm_actions, engine, prompts, store
 from sakaki_gm.table.teller import NoAnswer
 
 
@@ -268,7 +268,7 @@ def test_long_campaigns_still_fit(tmp_path, word, most):
     assert "Latecomer" in referee[1]["content"]
     for messages in (
         referee, prompts.story_messages(scene, actor, "I wait.", outcome, [], None),
-        prompts.recap_messages(scene.recap, prompts.recap_batch(scene.lines)),
+        prompts.recap_messages(["Tess"], prompts.recap_batch(scene.lines)),
     ):
         size = sum(prompts.estimate_tokens(m["content"]) for m in messages)
         assert size <= most
@@ -477,6 +477,53 @@ def test_the_recap_of_a_long_log_skips_nothing(tmp_path):
         pass
     told = "".join(recapper.told)
     assert all(f"Line {n}. " in told for n in range(400))
+
+
+def test_a_chapter_is_never_written_again_and_the_newest_are_shown(tmp_path):
+    recapper = Script([], ["The first part. " + "Old. " * 300, "The second part.", "The third part."])
+    game, db, _ids, _seen = table(tmp_path, Script([]), recapper=recapper)
+    with db:
+        db.execute("INSERT INTO table_recap VALUES (1, 'From an older version.', 0)")
+    for part in range(3):
+        with db:
+            db.executemany("INSERT INTO log (speaker, message, visibility) VALUES (?, ?, 'table')",
+                           [("Bram", "I boast."), ("GM", f"He wins {part}.")])
+        assert game.renew_recap(force=True) is True
+    assert recapper.told[2].count("He wins") == 1 and "second part" not in recapper.told[2]
+    assert "(Bram) GM: He wins 2." in recapper.told[2] and "I boast" not in "".join(recapper.told)
+    assert "HEROES" in recapper.told[0] and "Tess" in recapper.told[0]
+    scene = store.load_scene(db)
+    assert scene.recap.startswith("From an older version.\nThe first part.")
+    assert prompts._recap(scene, 200).endswith("The second part.\nThe third part.")
+    assert game.recap_work(force=True) is None
+
+
+def test_a_recap_does_not_keep_the_marks_of_its_prompt():
+    assert prompts.read_recap("(Tess) GM: She wins. [Settled: x.] (Due in ten days.) (Bram) He pays (five gold).", ["Tess", "Bram"]) == (
+        "She wins. (Due in ten days.) He pays (five gold).")
+
+
+def test_a_corrected_story_gets_its_chapter_anew(tmp_path):
+    recapper = Script([], ["Gorrak owes Tess ten gold.", "Gorrak owes nothing.", "Gorrak owes a horse."])
+    game, db, ids, _seen = table(tmp_path, Script([verdict()]), recapper=recapper)
+    turn = game.take_turn(ids.tess, {ids.tess}, "I wait.")
+    assert game.renew_recap(force=True)
+    gm_actions.edit_story(db, {"turn": turn.id, "text": "The debt is paid."})
+    assert store.load_scene(db).recap == "" and game.renew_recap(force=True)
+    assert "The debt is paid." in recapper.told[1]
+    game.correct(turn.id, "The debt is paid.", "He owes a horse.")
+    assert store.load_scene(db).recap == "" and game.renew_recap(force=True)
+    assert store.load_scene(db).recap == "Gorrak owes a horse."
+
+
+def test_a_chapter_has_about_thirty_lines_and_never_none_of_the_story(tmp_path):
+    game, db, _ids, _seen = table(tmp_path, Script([]), recapper=Script([], []))
+    with db:
+        db.executemany("INSERT INTO log (speaker, message, visibility) VALUES ('Tess', ?, 'table')", [("Hm.",)] * 40)
+    assert game.recap_work() is None
+    with db:
+        db.executemany("INSERT INTO log (speaker, message, visibility) VALUES ('GM', ?, 'table')", [("Yes.",)] * 100)
+    assert len(game.recap_work()["lines"]) == 41
 
 
 def test_undo_keeps_the_database_up_to_date(tmp_path):
