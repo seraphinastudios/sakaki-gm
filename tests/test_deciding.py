@@ -931,7 +931,7 @@ def test_a_potion_after_a_bowl_is_told_to_be_missing(play, sees):
     t = play()
     judges = Judges([{"does": "takes", "it": "Soup bowl"}, {"at": 2, "does": "drinks potion", "it": "healing potion"}], sees)
     t.do(judges, "I take the soup bowl. I drink my healing potion.")
-    assert "The game knows of no healing potion here" in judges.story
+    assert "There is no healing potion in sight" in judges.story
 
 
 def test_a_potion_in_the_same_part_as_a_bowl_is_told_to_be_missing(play):
