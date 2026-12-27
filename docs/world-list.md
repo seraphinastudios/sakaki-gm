@@ -376,6 +376,21 @@ A past event comes with the part of its story that the words are about. The chec
 
 Limits: Chinese and Japanese names are found only as they stand between two signs or spaces, not as a part of a longer run, and of a long story in them the part that is shown may miss the words.
 
+### In other words
+
+With `--meaning MODEL`, an embedding model of the same local server also finds past events that say nearly the same in other words (`past.py`). "Is the
+armour I paid for finished?" then finds the shield that was ordered. It is off by default, and when it does not answer, the words alone do.
+
+- It gets the action of the player, and the events that everybody read and that no longer stand in the story of the prompt. No secret is sent.
+- An event counts only when it stands out so far from all others that chance alone would do it in about three of ten cases, if the likeness is spread as usual, because "I sit down" is a little like everything. The more
+  events there are, the more that is.
+- The vectors lie in `table_vectors` of the campaign file, by a hash of model and text. They can be thrown away at any time.
+  A long campaign from before gets them in lots of 32 or 64 a turn, the newest events first. Until then the words alone find the oldest.
+- `python tests/long_memory.py` measures it on a made-up long campaign. In the same words both ways find 15 of 15 events. In other words the search by
+  words finds 4 of 20, and with `nomic-embed-text:v1.5` 11 of 20, or 12 with a thousand ordinary events more (`--many 1000`; they are much alike, so a real
+  past is harder). Misspelled and German actions gain next to nothing with that model. Of 5 actions that are about nothing, the meaning brings up an event
+  for 1, or for 3 with the thousand more. The bound was chosen on these sentences.
+
 ### After every turn
 
 `search.refresh` runs inside the transaction that saves the turn. It works out the rows from the list, compares them with the index and writes only the difference. So

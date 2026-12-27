@@ -142,6 +142,7 @@ class Teller:
         if not models:
             raise ValueError("At least one model is needed.")
         self.models = list(models)
+        self.meaning = None  # a ``Meaning``, if there is a model for that
         self.first_words = first_words
         self.whole_answer = whole_answer
         self.stay = stay
@@ -164,7 +165,7 @@ class Teller:
             self._settings, self.models, client=self._client if self._shared else None,
             clock=self._clock, first_words=self.first_words * patience, whole_answer=self.whole_answer,
             stay=self.stay, busy_waits=self.busy_waits, settle=self.settle)
-        other._ask_after = self._ask_after
+        other._ask_after, other.meaning = self._ask_after, self.meaning
         other._preferred, other._preferred_until = self._preferred, self._preferred_until
         return other
 

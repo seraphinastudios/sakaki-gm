@@ -291,7 +291,7 @@ def _truth(scene: Scene, person: Person) -> str:
 def _texts(scene: Scene) -> dict[str, str]:
     """What somebody wrote and the story may have overtaken."""
     found = {
-        "the recap": _cut(scene.recap, 1500),
+        "the recap": _cut(prompts.newest(scene.recap.split("\n"), 1500), 1500),
         **{f"the notes on {p.name}": prompts._gm_notes(p) for p in scene.people if not p.player},
         **{f"the quest {q['name']}": _cut(q["description"], 400) for q in scene.quests},
         **{f"the note {n['title']}": _cut(n["content"], 800) for n in scene.notes},

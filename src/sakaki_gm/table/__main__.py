@@ -17,6 +17,7 @@ from sakaki_gm.table import store
 from sakaki_gm.table.helper import Helper
 from sakaki_gm.table.host import Busy, Table, _hold
 from sakaki_gm.table.joining import Joining
+from sakaki_gm.table.meaning import Meaning
 from sakaki_gm.table.seats import SeatError, same_name, seat_name
 from sakaki_gm.table.server import TOLD, make_server
 from sakaki_gm.table.shelf import Shelf
@@ -37,6 +38,8 @@ def _arguments(argv):
     parser.add_argument("--key-file", type=Path, help="a file with the model server's key")
     parser.add_argument("--model", action="append", required=True,
                         help="may be given several times, best first; NAME@none sends reasoning_effort")
+    parser.add_argument("--meaning", default="", metavar="MODEL",
+                        help="an embedding model of the same server, to find texts that mean nearly the same")
     parser.add_argument("--by-list", action="store_true",
                         help="a trial: actions are read part by part and looked up on the list of the world, instead of the referee")
     parser.add_argument("--first-words", type=float, default=30,
@@ -157,6 +160,8 @@ def main(argv=None) -> int:
         parser.error(str(exc))
     settings = {"base_url": args.url, "api_key": key}
     teller = Teller(settings, _models(args.model), first_words=args.first_words)
+    if args.meaning:
+        teller.meaning = Meaning(settings, args.meaning)
     second = teller.aside()
     shelf = Shelf(args.campaign)
     try:
