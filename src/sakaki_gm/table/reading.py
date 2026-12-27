@@ -316,9 +316,11 @@ def _deeds(listed: q.Sheet, reading: list[dict], known: dict[str, str | None]) -
 
 def _several(found: list[dict]) -> list[dict]:
     """Without what is said twice, and without looks beside a deed."""
-    # "I take his money, all 20 coins" is one deed.
-    found = [one for n, one in enumerate(found) if not (one["do"] == "take" and one["it"] and one["number"] == "all" and not one["marks"].get("handed") and any(
-        other["do"] == "take" and other["it"] is one["it"] for m, other in enumerate(found) if m != n and (other["number"] != "all" or m < n)))]
+    # "I take his money, all 20 coins" is one deed. What is only taken to hand it on is another.
+    takes = [n for n, one in enumerate(found) if one["do"] == "take" and one["it"] and not one["marks"].get("handed")]
+    found = [one for n, one in enumerate(found) if not (n in takes and one["number"] == "all" and any(
+        found[m]["it"] is one["it"] and (m < n or m > n and found[m]["number"] != "all" and not any(
+            other["do"] == "give" and other["it"] is one["it"] for other in found[n:m])) for m in takes))]
     # "I give Odile coins. Five of them, for the room."
     found = [one for n, one in enumerate(found) if not (one["do"] == "give" and one["it"] and one["number"] == "all" and any(
         other["do"] == "give" and (other["it"], other["to"]) == (one["it"], one["to"]) and other["number"] != "all" for other in found[n + 1:]))]

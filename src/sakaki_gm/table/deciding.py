@@ -91,6 +91,9 @@ class Decider:
     def enough(self, found: list[dict]) -> None:
         """Before anything is done, so that nothing is done by half."""
         if short := next((move for move in found if move.get("short")), None):
+            held = self.now.find(short["what"])
+            if self.now.has(self.actor.id, held.thing) and short["count"] > held.amount:
+                raise TurnRefused(f"{self.actor.name} has only {held.amount} × {held.name}.")
             raise TurnRefused(f"{self.actor.name} would not have that many of the {self.name(short['what'])} by then.")
 
     def parts_kept(self, parts: dict[int, tuple]) -> dict[int, tuple]:

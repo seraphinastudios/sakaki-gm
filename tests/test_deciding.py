@@ -1267,3 +1267,32 @@ def test_what_is_given_away_is_not_given_twice(play):
     gold = "Gold pieces"
     t.refused(Judges([hands(gold, "Bram", "all"), takes(gold, "5"), hands(gold, "Odile", "1")], None), "I give Bram all my gold. I take five. I give Odile one.")
     assert t.has("Tess", gold) == 20
+
+
+@pytest.mark.parametrize("reads, sees", [
+    ([GIVE, hands("Gold pieces", "Odile", "50")], [("gives", "Silver bell", "Bram"), ("gives", "Gold pieces", "Odile", "50")]),
+    ([{"does": "buys", "it": "Lantern", "to": "Odile", "using": "50 Gold pieces"}], None)])
+def test_who_cannot_pay_gives_and_gets_nothing(play, reads, sees):
+    t = play()
+    assert "Tess has only 20 × Gold pieces" in str(t.refused(Judges(reads, sees), "I do the one thing. I pay fifty."))
+    assert t.has("Tess", "Silver bell") == 1 and t.has("Tess", "Lantern") == 0
+
+
+ONE = [("takes", JAVELIN, "", "1"), ("gives", JAVELIN, "Bram", "1"), ("takes", JAVELIN, "", "1")]
+
+
+@pytest.mark.parametrize("reads, sees, has", [
+    ([takes(JAVELIN, "1"), hands(JAVELIN, "Bram", "1"), takes(JAVELIN, "1")], ONE, {"Tess": 1, "Bram": 1}),
+    ([takes(JAVELIN, "1"), hands(JAVELIN, "Bram", "1"), takes(JAVELIN, "1")], None, {"Tess": 1, "Bram": 1}),
+    ([hands(JAVELIN, "Bram", "1"), takes(JAVELIN, "1")], None, {"Tess": 1, "Bram": 1}),
+    ([takes(JAVELIN, "2"), takes(JAVELIN, "2")], None, {"Tess": 2}),
+    ([hands(JAVELIN, "Bram", "1"), takes(JAVELIN)], None, {"Tess": 5, "Bram": 1}),
+    ([takes(JAVELIN, "30"), hands(JAVELIN, "Bram")], None, {"Bram": 6}),
+    ([takes(JAVELIN), hands(JAVELIN, "Bram", "4"), takes(JAVELIN, "2")], None, {"Tess": 2, "Bram": 4}),
+    ([hands(JAVELIN, "Bram"), hands(JAVELIN, "Bram", "5")], None, {"Bram": 5})])
+def test_one_for_bram_and_one_for_me(play, reads, sees, has):
+    t = play()
+    with t.db:
+        world.add(t.db, {"place": "The inn"}, JAVELIN, "", "plain", count=6)
+    t.do(Judges(reads, sees), "I take a javelin. I give it to Bram. I take one for myself.")
+    assert {who: many for who in ("Tess", "Bram") if (many := t.has(who, JAVELIN))} == has

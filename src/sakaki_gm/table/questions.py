@@ -155,23 +155,27 @@ class _Hand:
 
     def __init__(self, move: dict | None, many: int):
         # ``move`` is the take they have it from. What is handed on from the counter is taken as it is given.
-        self.move, self.many, self.handed = move, many, bool(move and move.get("handed"))
+        self.move, self.many, self.handed, self.given = move, many, bool(move and move.get("handed")), 0
+        if self.handed:
+            move["count"] = 0
         self.whole = self.left = many if self.handed or not move else move["count"]
 
     def take(self, count: int) -> None:
-        """Two and then three are one take of five, but five said twice are five."""
-        if count == self.move["count"]:
+        """Two and then three are one take of five, but five said twice are five, unless some were given away in between."""
+        if count == self.move["count"] and not self.given:
             return
-        given = self.whole - self.left
-        self.whole = min(count + (given if self.handed else self.whole), self.many)
-        self.left, self.handed, self.move["count"] = self.whole - given, False, self.whole
+        if self.handed:
+            self.whole = self.left = 0
+            self.handed = False
+        count = min(count, self.many - self.move["count"])
+        self.whole, self.left, self.move["count"] = self.whole + count, self.left + count, self.move["count"] + count
 
     def give(self, count: int) -> bool:
         if not 0 < count <= self.left:
             return False
-        self.left -= count
+        self.left, self.given = self.left - count, self.given + count
         if self.handed:
-            self.move["count"] = max(self.move["count"], self.whole - self.left)
+            self.move["count"] += count
         return True
 
 
@@ -195,6 +199,7 @@ def settle_counts(found: list[dict], actor: Person, now: world.List) -> list[dic
                 count = 1
             move["count"] = count
             if held and isinstance(count, int) and kind == "take":
+                move["count"] = count = min(count, many)
                 if hand and now.has(actor.id, what):  # some of their own, and no more than they still have
                     hand.whole = hand.left = min(count, hand.left)
                 elif hand and hand.move:
@@ -203,12 +208,11 @@ def settle_counts(found: list[dict], actor: Person, now: world.List) -> list[dic
                 else:
                     hands[what] = _Hand(move, many)
             elif held and isinstance(count, int) and kind == "give":
-                # Too many of an own stack at once is for the rules to say.
-                if not hands.setdefault(what, _Hand(None, many)).give(count) and hand:
+                if not hands.setdefault(what, _Hand(None, many)).give(count):
                     move["short"] = True
                 given.add(to)
         kept.append(move)
-    return kept
+    return [move for move in kept if move.get("count") != 0]
 
 
 # --- the second judge: what would be different? ------------------------------------------------------
@@ -324,7 +328,10 @@ def of_moves(found: list[dict], actor: Person, now: world.List) -> dict[tuple, i
 
 def of_parts(parts: dict[int, tuple], actor: Person, now: world.List) -> dict[tuple, int | str]:
     """The same for the second judge, whose "all" is what is in hand by then, too. What it says twice is said once."""
-    said = dict.fromkeys((effect, many) for _kind, effect, many in parts.values() if effect and effect[0] == "goes to")
+    said = []
+    for _kind, effect, many in parts.values():
+        if effect and effect[0] == "goes to" and (effect[2] == actor.id or (effect, many) not in said):
+            said.append((effect, many))
     found = [{"move": "take" if to == actor.id else "give", "what": thing, "to": to, "count": many} for (_does, thing, to), many in said]
     return amounts([(("goes to", move["what"], move["to"]), move["count"]) for move in settle_counts(found, actor, now)], now)
 
