@@ -140,7 +140,8 @@ def _clean(text) -> str:
 
 
 _LEAD = re.compile(r"^(?:the|a|an|my|our|some|his|her|their)\s+", re.IGNORECASE)
-BODY, UNARMED, SELF = "the own fist, foot or head", "no weapon at all", "the own body, or a part of it"
+BODY, UNARMED = "the own fist, foot or head", "no weapon at all"
+SELF, PART = "the own body, or a part of it", "a part of the body of somebody else"
 THING, ABSENT = "a thing that is not on the LIST", "a person who is not here"
 NOBODY = "There is nobody like that here."
 _TOGETHER = ("sets out", "sets out alone", "rests", "sleeps")
@@ -179,6 +180,9 @@ def bound(names, phrase: str) -> str | None:
     return None
 
 
+_BOUND = ("holds", "ties up", "frees")
+
+
 def phrases(listed: q.Sheet, reading: list[dict]) -> dict[str, list[str]]:
     """What has to be looked up, because no name on the list is like it, and what it can be."""
     found = {}
@@ -189,7 +193,8 @@ def phrases(listed: q.Sheet, reading: list[dict]) -> dict[str, list[str]]:
             names = choices(listed, one["does"], key)
             if names and not bound(names, one[key]):
                 more = [BODY, UNARMED] if key == "using" and one["does"] in ("hits", "breaks") else [
-                    THING, ABSENT] if key == "it" and one["does"] in ("hits", "kicks") else [SELF] if key == "it" and one["does"] == "casts" else []
+                    THING, ABSENT] if key == "it" and one["does"] in ("hits", "kicks") else [SELF] if key == "it" and one["does"] == "casts" else [
+                        PART] if key == "it" and one["does"] in _BOUND else []
                 found[one[key]] = list(dict.fromkeys([*found.get(one[key], ()), *names, *more]))
     return found
 
@@ -253,7 +258,7 @@ def _deeds(listed: q.Sheet, reading: list[dict], known: dict[str, str | None]) -
         does, it, to, tool = one["does"], meant(one, "it"), meant(one, "to"), meant(one, "using")
         do = _DOES[does][1]
         number = one["number"] or "all"  # "his coins" are all of them
-        if not it and one["to"] and do in ("tie", "grab", "let go"):  # "I tie his hands", and it is Snikket who is tied up
+        if not it and does in _BOUND and known.get(one["it"]) == PART:  # "I tie his hands", and it is Snikket who is tied up
             people = choices(listed, does, "it")
             it = people.get(bound(people, one["to"]))
         if it == ABSENT:

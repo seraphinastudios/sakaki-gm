@@ -1310,7 +1310,7 @@ def test_whose_hands_are_tied_is_tied_up(play):
     t = play("Snikket lies there")
     with t.db:
         world.add(t.db, {"person": t.ids["Tess"]}, "Rope")
-    turn = t.do(Judges([{"does": "ties up", "it": "his hands and feet", "to": "Snikket", "using": "my rope"}], [("holds", "Snikket")], means={"my rope": "Rope"}),
+    turn = t.do(Judges([{"does": "ties up", "it": "his hands and feet", "to": "Snikket", "using": "my rope"}], [("holds", "Snikket")], means={"my rope": "Rope", "his hands and feet": reading.PART}),
                 "i tye his hans an feet wiht my rop")
     assert turn.outcome["along"] == ["Snikket"]
 
@@ -1336,3 +1336,18 @@ def test_what_is_gone_already_is_not_given_again(play):
     t = play("Snikket lies there")
     t.refused(Judges([takes(COINS, "5"), hands(COINS, "Bram"), hands(COINS, "Odile")], None), "I take five coins. I give them to Bram. I give them to Odile.")
     assert t.has("Bram", COINS) == 0
+
+
+@pytest.mark.parametrize("does, it", [("holds", "Silver bell"), ("holds", "the door"), ("ties up", "the rope")])
+def test_who_holds_a_bell_up_to_odile_does_not_grab_her(play, does, it):
+    t = play()
+    t.refused(Judges([{"does": does, "it": it, "to": "Odile"}], None), "I hold it up to Odile.")
+
+
+@pytest.mark.parametrize("late", [True, False])
+def test_one_and_another_one_for_bram_are_two(play, late):
+    t = play("Snikket lies there")
+    reads = [takes(COINS, "1"), hands(COINS, "Bram", "1")] * 2
+    t.do(Judges(reads, None if late else [("takes", COINS, "", "1"), ("gives", COINS, "Bram", "1")] * 2),
+         "I take a coin. I give it to Bram. I take another one. I give it to Bram, too.")
+    assert (t.has("Bram", COINS), t.has("Tess", COINS)) == (2, 0)

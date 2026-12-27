@@ -206,6 +206,7 @@ def settle_counts(found: list[dict], actor: Person, now: world.List) -> list[dic
                     hand.whole = hand.left = min(count, hand.left)
                 elif hand and hand.move:
                     hand.take(count)
+                    last = move
                     continue
                 else:
                     hands[what] = _Hand(move, many)
