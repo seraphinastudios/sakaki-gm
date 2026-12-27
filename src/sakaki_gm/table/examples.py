@@ -296,6 +296,8 @@ class Collection:
             return []
         if any(text not in vectors for text, *_more in ALL):
             return []  # half of them would leave out whole kinds of deeds
+        if len({len(vector) for vector in (*asked, *vectors.values())}) > 1:
+            return []  # some are still those of a model that had this name before
         among = [(text, shown) for text, shown, does in ALL if does <= set(kinds)] + [one for one in own if one[0] in vectors]
         # In turn one for the whole and one for each part, so that a long part doesn't get them all.
         ranks = [[n for n, _near in meaning.nearest(one, [vectors[text] for text, _shown in among], NEAR)] for one in asked]
@@ -311,7 +313,10 @@ class Collection:
             new, until = [text for text in dict.fromkeys(texts) if text not in known], time.monotonic() + PATIENCE
             for start in range(0, len(new), AT_ONCE):
                 lot = new[start:start + AT_ONCE]
-                known.update(zip(lot, model.of(lot), strict=True))
+                try:
+                    known.update(zip(lot, model.of(lot), strict=True))
+                except NoAnswer:
+                    break  # those that are there are still good
                 if time.monotonic() > until:
                     break
             return dict(known)

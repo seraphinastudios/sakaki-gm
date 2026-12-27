@@ -202,6 +202,23 @@ def test_another_model_under_the_same_name_is_asked_anew():
 
     all_, kinds = examples.Collection(), list(reading._DOES)
     assert all_.like(Alike(), "I wait", kinds) and all_.like(Shorter(), "I wait", kinds)
+    mixed = Shorter()
+    mixed.of = lambda texts, asked=False, **more: (Alike if asked else Shorter).of(mixed, texts)
+    assert all_.like(mixed, "I wait", kinds) == [], "what was looked for is remembered from the model before"
+
+
+def test_a_taught_one_without_a_vector_hides_no_other():
+    model, all_, kinds = Alike(), examples.Collection(), list(reading._DOES)
+    assert all_.like(model, "I wait", kinds)
+    answers = model.of
+
+    def of(texts, asked=False, **more):
+        if not asked:
+            raise NoAnswer("busy")
+        return answers(texts)
+
+    model.of = of
+    assert len(all_.like(model, "I wait", kinds, [("I yodel", "a taught one")])) == examples.NEAR
 
 
 def test_many_actions_break_no_turn_into_several_requests():
