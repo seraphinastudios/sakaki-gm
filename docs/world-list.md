@@ -578,7 +578,8 @@ times instead of 46 in 195. As many turns as before did something wrong (32 inst
 That is still far from the 95 of 100 above.
 
 Two more things followed. The reading sees the 12 most similar of about 200 solved sentences, and the player decides when the judges disagree. This was measured
-on 100 new sentences that nobody had tuned anything for or read, three times each, beside the version before both steps. The rule was written down first: more right, no more
+on 100 new sentences that nobody had tuned anything for or read, three times each, beside the first version of number 6, whose first
+judge still picked the moves. The rule was written down first: more right, no more
 turns that leave something wrong in the world, and at most 90 of the 300 asked.
 
 | Of 300 turns | Before | Now |
