@@ -152,9 +152,6 @@ class Decider:
         deeds = any(move["move"] in ("strike", "cast", "take", "give", "break", "grab", "shove", "use") for move in found)
         for move in found:
             held = self.now.find(move["what"]) if isinstance(move.get("what"), str) else None
-            if move["move"] == "open" and move["how"] == "open" and held and held.thing not in self.now.states:  # a barrel, and no chest
-                self.notes.append(f"Nothing new comes to light in the {held.name}.")
-                move = {"move": "look", "part": move["part"]}
             tool = self.now.find(move["with"]) if move.get("with") else None
             idle = (
                 # The dagger is in hand already.

@@ -497,6 +497,11 @@ def decide(judge) -> list[dict]:
     found, parts = as_moves(judge.sheet, reading, known), judge.parts_kept(parts) if parts else {}
     if any(kind == "leaves" for kind, *_ in parts.values()):  # to where they are, perhaps
         found = [move for move in found if move["move"] != "away"] or [{"move": "look", "part": 1}]
+    for n, move in enumerate(found):  # the lid of a barrel, and no chest
+        held = judge.now.find(move["what"]) if move["move"] == "open" and move["how"] == "open" else None
+        if held and held.thing not in judge.now.states and parts.get(move["part"], ("",))[0] == "looks":
+            judge.notes.append(f"Nothing new comes to light in the {held.name}.")
+            found[n] = {"move": "look", "part": move["part"]}
     found = judge.ready(found)
     for move in found:
         # Where the second judge sees only talk or looks, a pipe or a cup is no more than a detail.
