@@ -1,5 +1,4 @@
 """A whole turn over the list: the reading, the second judge, the buttons, the small questions and what is not on the list."""
-import re
 from pathlib import Path
 
 import pytest
@@ -13,12 +12,11 @@ from sakaki_gm.table.teller import Answer, NoAnswer
 
 class Judges:
     """Answers by names: ``reading`` as the first model would, ``changes`` as the second judge, one for each part of
-    the action (the rest are looks), ``right`` for the answer that the last question calls right, ``means`` for
-    what is looked up, and the small questions by their kind."""
+    the action (the rest are looks), ``means`` for what is looked up, and the small questions by their kind."""
 
-    def __init__(self, reading, changes=(), right="", means=None, **small):
+    def __init__(self, reading, changes=(), means=None, **small):
         self.said = {"reading": reading, "changes": changes if changes is None else [(does, it, *(to or [""])) for does, it, *to in changes],
-                     "fits": right, "means": means or {}, **small}
+                     "means": means or {}, **small}
         self.asked, self.seen = [], []
 
     def aside(self, patience=1):
@@ -46,9 +44,6 @@ class Judges:
         elif what == "means":
             said = {"means": {phrase: said.get(phrase, reading.THING if reading.THING in one["enum"] else "none of these")
                               for phrase, one in schema["properties"]["means"]["properties"].items()}}
-        elif what == "fits":
-            answers = dict(re.findall(r"(?m)^(\d+)\. (.+)$", messages[1]["content"].split("ANSWERS\n")[1]))
-            said = {"fits": {n: "right" if answer == said else "wrong" for n, answer in answers.items()}}
         try:
             return Answer(read(to_numbers(said, messages, what)), "fake", "here")
         except prompts.InvalidAnswer as exc:
@@ -75,6 +70,15 @@ class Play:
             self.do(judges, say, **more)
         assert "\n".join(self.db.iterdump()) == before
         return no.value
+
+    def picks(self, judges, say, label, **more):
+        """The judges disagree, and the player takes this button. Nobody is asked again what it means."""
+        with pytest.raises(deciding.Ask) as ask:
+            self.do(judges, say, **more)
+        judges.asked.clear()
+        done = self.do(judges, say, choice=[one for one, _moves in ask.value.options].index(label), **more)
+        assert not {"reading", "changes", "means"} & set(judges.asked)
+        return done
 
     def has(self, who, thing):
         return holdings(self.db).get((who, thing), 0)
@@ -124,10 +128,12 @@ def test_a_button_counts_once_and_only_for_its_own_action(play):
     assert "Things have changed" in str(t.refused(judges, "I chop it.", choice=0))
 
 
-def test_what_code_would_refuse_is_no_button_and_one_button_is_no_question(play):
+def test_what_code_would_refuse_is_no_button(play):
     t = play("fight")
     # The second judge takes Bram's mace, but only Bram's player decides that.
-    t.do(Judges([{"does": "looks"}], [("takes", "Mace")], right="Tess looks"))
+    ask = t.refused(judges := Judges([{"does": "looks"}], [("takes", "Mace")]))
+    assert str(ask) == deciding.MEANT and [label for label, _moves in ask.options] == ["Tess looks"]
+    t.do(judges, choice=0)
     assert t.has("Bram", "Mace") == 1
 
 
@@ -173,7 +179,7 @@ def test_what_is_not_here_is_refused_in_the_same_words_whether_it_exists_or_not(
 def test_a_thing_that_had_no_room_on_the_list_is_still_found(play, monkeypatch):
     monkeypatch.setattr(questions, "MOST_LINES", 9)
     t = play()
-    t.do(Judges([{"does": "takes", "it": "soup bowl"}], [], right="Tess takes the Soup bowl"), "I take it.")
+    t.picks(Judges([{"does": "takes", "it": "soup bowl"}], []), "I take it.", "Tess takes the Soup bowl")
     assert t.has("Tess", "Soup bowl") == 1
 
 
@@ -234,7 +240,7 @@ def test_who_is_elsewhere_cannot_be_spoken_to(play):
 
 
 def test_every_kind_of_question_is_known_to_the_recorder():
-    assert set(KINDS.values()) >= {"reading", "means", "fits", "changes", "hard", "now", "secret", "here", "left", "like"}
+    assert set(KINDS.values()) >= {"reading", "means", "changes", "hard", "now", "secret", "here", "left", "like"}
     assert issubclass(deciding.Ask, rules.TurnRefused)
 
 
@@ -324,23 +330,19 @@ def test_the_spell_is_enough_for_both_judges(play):
 TALK = {"does": "says", "to": "Bram"}
 
 
-@pytest.mark.parametrize("meant, bells", [("Tess gives the Silver bell to Bram", 1), ("Tess talks to Bram", 0), ("neither", None), (None, None)])
-def test_one_short_question_settles_it_when_the_judges_disagree(play, meant, bells):
+@pytest.mark.parametrize("meant, bells", [("Tess gives the Silver bell to Bram", 1), ("Tess talks to Bram", 0)])
+def test_the_player_settles_it_when_the_judges_disagree(play, meant, bells):
     t = play()
-    judges = Judges([TALK], [("gives", "Silver bell", "Bram")], right=meant)
-    if bells is not None:
-        t.do(judges, "Bram, here is the silver bell.")
-        assert t.has("Bram", "Silver bell") == bells
-    else:
-        assert len(t.refused(judges, "Bram, here is the silver bell.").options) == 2
+    t.picks(Judges([TALK], [("gives", "Silver bell", "Bram")]), "Bram, here is the silver bell.", meant)
+    assert t.has("Bram", "Silver bell") == bells
 
 
-def test_what_another_one_is_told_to_do_is_looked_at_again(play):
+def test_what_another_one_is_told_to_do_is_asked_about(play):
     t = play()
     both = [{"does": "tells to do", "to": "Odile"}, {"does": "hands over", "it": "Dagger", "to": "Bram"}]
-    judges = Judges(both, [("words", ""), ("gives", "Dagger", "Bram")], right="Tess talks to Odile")
-    t.do(judges, "I tell Odile that she should go and give Bram my dagger.")
-    assert t.has("Tess", "Dagger") == 1 and "fits" in judges.asked
+    judges = Judges(both, [("words", ""), ("gives", "Dagger", "Bram")])
+    t.picks(judges, "I tell Odile that she should go and give Bram my dagger.", "Tess talks to Odile")
+    assert t.has("Tess", "Dagger") == 1
 
 
 def test_the_number_counts_for_a_thing_that_was_only_named_too(play):
@@ -490,7 +492,7 @@ def test_nobody_gives_more_than_they_have_and_some_is_no_number(play):
     t = play()
     gives = {"does": "hands over", "it": "Gold pieces", "to": "Odile", "number": "50"}
     assert "only 20" in str(t.refused(Judges([gives], [("gives", "Gold pieces", "Odile", "50")]), "I give Odile 50 gold pieces."))
-    judges = Judges([{"does": "says", "to": "Odile"}], [("gives", "Gold pieces", "Odile", "some")], right="Tess gives 1 of the 20 Gold pieces to Odile")
+    judges = Judges([{"does": "says", "to": "Odile"}], [("gives", "Gold pieces", "Odile", "some")])
     t.refused(judges, "Odile, some of my gold pieces are for you.")
 
 
@@ -504,12 +506,12 @@ def test_the_story_hears_how_many(play):
     assert "Tess takes the Lantern." in judges.story
 
 
-def test_a_potion_that_the_short_question_chose_is_drunk(play):
+def test_a_potion_that_the_player_chose_is_drunk(play):
     t = play()
     with t.db:
         world.add(t.db, {"person": t.ids["Tess"]}, "Potion of Healing", sort="potion", count=2)
-    judges = Judges([{"does": "says"}], [("drinks", "Potion of Healing")], right="Tess uses the Potion of Healing")
-    t.do(judges, "The potion of healing, down it goes.")
+    judges = Judges([{"does": "says"}], [("drinks", "Potion of Healing")])
+    t.picks(judges, "The potion of healing, down it goes.", "Tess uses the Potion of Healing")
     assert t.has("Tess", "Potion of Healing") == 1 and "Tess uses up the Potion of Healing." in judges.story
 
 
@@ -596,7 +598,7 @@ def test_fifty_of_twenty_are_never_given(play):
     t, say = play(), "I give Odile 50 gold pieces."
     gives, sees = {"does": "hands over", "it": "Gold pieces", "to": "Odile", "number": "50"}, [("gives", "Gold pieces", "Odile", "50")]
     assert "only 20" in str(t.refused(Judges([gives], sees), say))
-    t.refused(Judges([{"does": "says", "to": "Odile"}], sees, right="Tess gives all 20 Gold pieces to Odile"), say)
+    t.refused(Judges([{"does": "says", "to": "Odile"}], sees), say)
     assert t.has("Tess", "Gold pieces") == 20
 
 
@@ -624,7 +626,7 @@ def test_what_is_taken_and_passed_on_goes_to_whoever_gets_it(play):
 def test_a_greeting_before_a_deed_that_both_saw_needs_no_player(play):
     t = play("Snikket stands there")
     greets = [{"does": "says", "to": "Snikket"}, {"at": 2, "does": "takes", "it": "Dagger"}, {"at": 3, "does": "hits", "it": "Snikket", "using": "Dagger"}]
-    judges = Judges(greets, [("words", ""), ("looks", ""), ("hits", "Snikket")], right="Tess strikes Snikket")
+    judges = Judges(greets, [("words", ""), ("looks", ""), ("hits", "Snikket")])
     t.do(judges, "I greet the goblin, and then I draw my dagger and stab him.")
     assert "attacks Snikket" in judges.story and "no time" not in judges.story
 
@@ -676,7 +678,7 @@ def test_nobody_sleeps_in_a_fight(play):
 
 def test_only_what_both_judges_saw_is_done_when_nothing_settles_it(play):
     t = play()
-    judges = Judges([{"does": "says", "to": "Odile"}, {**GIVE, "at": 2, "to": "Odile"}], [("words", ""), ("takes", "Mace")], right="neither")
+    judges = Judges([{"does": "says", "to": "Odile"}, {**GIVE, "at": 2, "to": "Odile"}], [("words", ""), ("takes", "Mace")])
     ask = t.refused(judges, "I greet Odile. I show her my silver bell and mace.")
     assert [label for label, _ in ask.options] == ["Tess gives the Silver bell to Odile"]
 
@@ -731,9 +733,7 @@ def test_to_hold_somebody_is_not_to_tie_them_up(play):
 
 def test_what_the_other_judge_saw_wrongly_is_no_word_for_a_gift(play):
     t = play()
-    judges = Judges([{**GIVE, "to": "Odile"}], [("takes", "Mace")], right="neither")
-    assert t.refused(judges, "I show Odile my silver bell and mace.").options
-    t.do(Judges([{**GIVE, "to": "Odile"}], [("takes", "Mace")], right="Tess gives the Silver bell to Odile"), "Odile, the bell is yours.")
+    t.picks(Judges([{**GIVE, "to": "Odile"}], [("takes", "Mace")]), "Odile, the bell is yours.", "Tess gives the Silver bell to Odile")
     assert t.has("Odile", "Silver bell") == 1
 
 
@@ -957,7 +957,7 @@ def test_nobody_gets_two_daggers_from_nowhere(play):
 REST, POTION = {"does": "rests"}, "I drink my healing potion."
 
 
-@pytest.mark.parametrize("judges", [Judges([REST], [("drinks", "")]), Judges([REST], [("looks", "")], right=None)], ids=["drunk", "nothing done"])
+@pytest.mark.parametrize("judges", [Judges([REST], [("drinks", "")]), Judges([REST], [("looks", "")])], ids=["drunk", "nothing done"])
 def test_a_potion_that_nobody_has_gives_no_rest(play, judges):
     """A real model made an hour's rest of it, and a rest heals."""
     ask = play("inn, heroes hurt").refused(judges, POTION)
@@ -967,10 +967,9 @@ def test_a_potion_that_nobody_has_gives_no_rest(play, judges):
 @pytest.mark.parametrize(("moves", "sees", "say"), [
     ([REST], [("rests", "")], "We rest for an hour."),
     ([REST], [("drinks", ""), ("rests", "")], "I drink an ale and rest for an hour."),
-    ([REST], [("looks", "")], "We sit by the fire for an hour."),
-], ids=["both", "after an ale", "the third question says so"])
+], ids=["both", "after an ale"])
 def test_a_rest_that_is_meant(play, moves, sees, say):
-    done = play("inn, heroes hurt").do(Judges(moves, sees, right="Tess rests for an hour"), say)
+    done = play("inn, heroes hurt").do(Judges(moves, sees), say)
     assert "short rest" in str(done.outcome["rolls"])
 
 
@@ -979,8 +978,8 @@ def test_a_potion_and_a_rest_drink_one_potion(play):
     with t.db:
         world.add(t.db, {"person": t.ids["Tess"]}, "Healing potion", "", "potion", count=3)
     drinks = {"does": "drinks potion", "it": "Healing potion"}
-    t.do(Judges([drinks, {**REST, "words": "healing potion"}], [("drinks", "Healing potion")],
-                right="Tess uses the Healing potion and rests for an hour"), "I drink a healing potion and rest for an hour.")
+    t.picks(Judges([drinks, {**REST, "words": "healing potion"}], [("drinks", "Healing potion")]),
+            "I drink a healing potion and rest for an hour.", "Tess uses the Healing potion and rests for an hour")
     assert t.has("Tess", "Healing potion") == 2
 
 
@@ -989,7 +988,7 @@ def test_a_potion_that_is_there_is_on_the_buttons(play):
     with t.db:
         world.add(t.db, {"person": t.ids["Tess"]}, "Healing potion", "", "potion")
     with pytest.raises(deciding.Ask) as ask:
-        t.do(Judges([REST], [("drinks", "Healing potion")], right="neither"), POTION)
+        t.do(Judges([REST], [("drinks", "Healing potion")]), POTION)
     assert [label for label, _moves in ask.value.options] == ["Tess rests for an hour", "Tess uses the Healing potion"]
 
 
@@ -1014,14 +1013,14 @@ def test_a_rest_in_a_fight_that_only_the_second_judge_sees_changes_nothing(play)
 
 
 def test_the_button_for_what_is_laid_on_a_table(play):
-    judges = Judges([{"does": "puts down", "it": "Dagger", "to": "Oak table"}], [("hits", "Odile")], right="neither")
+    judges = Judges([{"does": "puts down", "it": "Dagger", "to": "Oak table"}], [("hits", "Odile")])
     ask = play("inn").refused(judges, "I leave my dagger on the table.")
     assert "Tess puts down the Dagger" in [label for label, _moves in ask.options]
 
 
-@pytest.mark.parametrize("right, rested", [("Tess rests for an hour", True), ("Tess looks", False)])
-def test_a_rest_that_only_the_second_judge_sees_is_asked_about(play, right, rested):
-    done = play("inn, heroes hurt").do(Judges([{"does": "looks"}], [("rests", "")], right=right), "We sit down until we feel better.")
+@pytest.mark.parametrize("label, rested", [("Tess rests for an hour", True), ("Tess looks", False)])
+def test_a_rest_that_only_the_second_judge_sees_is_asked_about(play, label, rested):
+    done = play("inn, heroes hurt").picks(Judges([{"does": "looks"}], [("rests", "")]), "We sit down until we feel better.", label)
     assert ("short rest" in str(done.outcome["rolls"])) == rested
 
 
@@ -1031,9 +1030,8 @@ def test_a_reading_that_is_none_is_asked_again(play, raw):
     decider = deciding.Decider(t.db, scene := store.load_scene(t.db), scene.by_id(t.ids["Tess"]), "x", Judges([]))
     with pytest.raises(prompts.InvalidAnswer):
         reading.read(scene, decider.sheet, "x")[2](raw)
-    for ask in (reading.look_up(scene, decider.sheet, "x", {"it": ["Dagger"]}), reading.fits(decider, ["Tess looks"])):
-        with pytest.raises(prompts.InvalidAnswer):
-            ask[2](raw)
+    with pytest.raises(prompts.InvalidAnswer):
+        reading.look_up(scene, decider.sheet, "x", {"it": ["Dagger"]})[2](raw)
 
 
 def test_the_words_are_found_by_their_spelling_or_by_one_question(play):
@@ -1098,7 +1096,7 @@ def test_coins_without_a_number_never_just_go(play):
     twice = [("words", ""), ("gives", "Gold pieces", "Odile", "5")]
     t.do(Judges([gives, {**gives, "number": "5"}], twice), "Odile gets coins. Five of them.")
     assert t.has("Odile", "Gold pieces") == 5
-    t.do(Judges([gives], [("gives", "Gold pieces", "Odile", "3")], right="Tess gives 3 of the 15 Gold pieces to Odile"), "Odile gets three.")
+    t.picks(Judges([gives], [("gives", "Gold pieces", "Odile", "3")]), "Odile gets three.", "Tess gives 3 of the 15 Gold pieces to Odile")
     assert t.has("Odile", "Gold pieces") == 8
 
 
@@ -1404,7 +1402,7 @@ def test_a_word_to_odile_beside_a_gift_needs_no_question(play):
     t = play()
     judges = Judges([{"does": "says", "to": "Odile"}, GIVE], [("words", ""), ("gives", "Silver bell", "Bram")])
     t.do(judges, "I greet Odile. I give Bram the bell.")
-    assert t.has("Bram", "Silver bell") == 1 and "fits" not in judges.asked
+    assert t.has("Bram", "Silver bell") == 1
 
 
 def test_the_question_what_him_means_sees_the_story(play):

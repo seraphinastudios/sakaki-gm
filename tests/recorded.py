@@ -13,7 +13,7 @@ import time
 from sakaki_gm.table.teller import Answer, NoAnswer
 
 # A question is known by one key of its answer.
-KINDS = {"reading": "reading", "means": "means", "fits": "fits", "parts": "changes", "how_hard": "hard", "secret": "secret", "surely": "here",
+KINDS = {"reading": "reading", "means": "means", "parts": "changes", "how_hard": "hard", "secret": "secret", "surely": "here",
          "made_of": "left", "like": "like", "does": "now"}
 
 

@@ -15,11 +15,10 @@ from sakaki_gm.table.judge import WEAPONS, _single
 from sakaki_gm.table.prompts import InvalidAnswer
 from sakaki_gm.table.rules import TurnRefused, blows_at_once
 from sakaki_gm.table.store import Scene
-from sakaki_gm.table.teller import NoAnswer
 
 NONE = "none of these"
-# How long the reading may take, the looking up, the second judge after both, and the last question.
-FIRST, LOOKUP, SECOND, FITS = 20, 15, 4, 8
+# How long the reading may take, the looking up, and the second judge after both.
+FIRST, LOOKUP, SECOND = 20, 15, 4
 
 # What a part can be, how it is told to the model, and what is done.
 _DOES = {
@@ -501,7 +500,7 @@ def unsaid(judge, found: list[dict], reading: list[dict], parts: dict) -> bool:
 
 
 def check(judge, found: list[dict], parts: dict) -> list[dict]:
-    """The reading, unless the second judge saw another change. Then one more question or the player says which."""
+    """The reading, unless the second judge saw another change. Then the player says which."""
     # What a spell does isn't compared below, but one at somebody peaceful needs two who saw it.
     if all(move["move"] in ("claim", "missing") for move in found):
         return found
@@ -537,41 +536,9 @@ def check(judge, found: list[dict], parts: dict) -> list[dict]:
     return found
 
 
-_FITS = """A player of a D&D game writes what NAME does; "I" is NAME. Two readers understood it differently. Compare each ANSWER with the text, deed by deed.
-"right": NAME does just that. Small things may be left out: talk, looks, gestures, walking about, eating, why and how.
-"incomplete": true, but something is left out that changes who has what, who is hurt or held, or where the party is.
-"wrong": it has something that NAME does not do in the text. What NAME tells or asks somebody else to do is not done by NAME; nor is a plan, an offer or a joke.
-Answer in JSON for every answer."""
-
-
-def fits(judge, answers: list[str]) -> tuple:
-    kinds = ("right", "incomplete", "wrong")
-    keys = [str(n) for n in range(1, len(answers) + 1)]
-
-    def reads(raw) -> list[str]:
-        said = raw.get("fits") if isinstance(raw, dict) else None
-        if not isinstance(said, dict) or any(said.get(key) not in kinds for key in keys):
-            raise InvalidAnswer(f'"fits" needs one of {", ".join(kinds)} for each answer.')
-        return [said[key] for key in keys]
-
-    told = prompts.newest([line["message"] for line in judge.scene.lines if line["speaker"] == "GM"][-1:], 800)
-    return ([{"role": "system", "content": _FITS.replace("NAME", judge.actor.name)},
-             {"role": "user", "content": f"STORY\n{told or '(nothing yet)'}\n\nLIST\n{judge.sheet.text()}\n\nTHE PLAYER WRITES\n{judge.action}\n\nANSWERS\n"
-              + "\n".join(f"{key}. {answer}" for key, answer in zip(keys, answers))}],
-            prompts._object({"fits": prompts._object({key: prompts._choice(kinds) for key in keys})}), reads)
-
-
 def choose(judge, *ways: list[dict]) -> list[dict]:
-    """The one way that is right. Else the player says it."""
+    """Two ways to understand it: the player says which. Only when both say the same is there nothing to ask."""
     ask = judge.choose(*ways)
     if len({q.label(way, judge.actor, judge.scene, judge.now) for way in ways}) == 1:
         return ways[0]
-    try:
-        said = judge.teller.ask_json(*fits(judge, [label for label, _way in ask.options]), max_tokens=200, deadline=FITS, attempts=1).value
-    except NoAnswer:
-        raise ask from None
-    right = [way for word, (_label, way) in zip(said, ask.options) if word == "right"]
-    if len(right) != 1 or judge.harsh(right[0]) or any(move.get("guessed") for move in right[0]):
-        raise ask
-    judge.together(right[0])
-    return right[0]
+    raise ask

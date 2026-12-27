@@ -120,7 +120,7 @@ class Decider:
     def other(self, seen: set[tuple], found: list[dict], parts: dict[int, tuple]) -> list[dict]:
         """What the second judge saw, as moves. How many it can't say is one, if the player says so."""
         made = reading.at_most(q.as_moves(seen, found, self.actor, self.now, parts))
-        return [{**move, "count": 1, "guessed": True} if move.get("count") == "?" else move for move in made]
+        return [{**move, "count": 1} if move.get("count") == "?" else move for move in made]
 
     def tidy(self, found: list[dict]) -> list[dict]:
         """Small slips of the reading that code can see."""

@@ -162,9 +162,7 @@ A simple action needs one round of questions before its story, as today, but wit
 It matters when somebody would be hit, held or hurt, something changes hands, breaks or is used up, or the party leaves or sleeps for the night.
 
 - **It doesn't matter:** the reading counts.
-- **It matters:** one short question gets both answers as sentences and says for each whether it is right, incomplete or wrong. If just one is
-  right, it is played.
-- **Otherwise the player is asked**, with buttons: "Tess chops the table" / "Tess strikes Odile" / "Something else: I'll write it again".
+- **It matters: the player is asked**, with buttons: "Tess chops the table" / "Tess strikes Odile" / "Something else: I'll write it again".
   One tap, and the turn goes on without asking a model again.
 - A blow or a harmful spell at somebody peaceful or helpless always needs both, or the player's word. If it stands beside talk, the player is asked anyway.
 - It costs no turn, and each action is asked about once at most. The buttons show only public things and moves that code would allow.
@@ -480,8 +478,13 @@ evening played by a script. It writes the new recordings, which are read and sav
 | Wrong state in the list | 0, and code guarantees it |
 | Sentences understood rightly | 95 of 100 |
 | Both judges agree on the same wrong thing that matters | at most 1 of 100 |
-| The player is asked | at most 1 of 10 |
+| The player is asked | about 1 of 4, see below |
 | Plain play refused | at most 3 of 100 |
+
+The first limit for asking was 1 of 10. To keep it, a third question to the same model settled most disagreements. On 100 sentences that nobody
+had tuned anything for, each played three times, that question chose a reading 59 times. 34 of those were right, and 25 left something wrong in
+the world, which is nearly half of all turns that did. So the player decides now, and a question more is the price for fewer wrong deeds. Asking instead would have halved the wrong worlds there
+(from 54 to 29 of 300) and asked 71 times instead of 12. That is worked out from those runs and not measured.
 
 No other testing with real models is needed for a normal pull request. Whoever changes a prompt runs its part of the exam and renews
 those recordings.
@@ -578,7 +581,7 @@ If number 6 misses its numbers, the game stays with the old referee, on top of t
 
 - **Both judges make the same mistake.** Different questions make that rarer, not impossible. The exam counts it. The state stays consistent even then, but it
   may be the wrong deed; undo is there.
-- **Too many questions to the player.** That would be worse than a rare mistake. The exam has a limit for it, and we'd narrow "it matters" first.
+- **Too many questions to the player.** About one sentence in four may be asked about, because the mistakes were not rare. When the judges get better, there is less to ask.
 - **Long lists confuse small models.** Hence 24 lines, with what the action names on top. The exam has a crowded market scene.
 - **A dry world.** If players may only use what is listed, scenes with few things feel empty. So scenes are filled well, "try" takes any idea, and
   plain things can be added.
