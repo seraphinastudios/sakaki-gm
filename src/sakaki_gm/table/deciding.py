@@ -25,8 +25,7 @@ _EARNED = {"comes along": "Persuasion", "gives up": "Intimidation"}
 
 
 # Of these no player's word makes one, whatever a model thinks of it.
-_WEAPONS = judge._WEAPONS | {"bow", "axe", "knife"}
-_NEVER_PLAIN = {"potion", "elixir", "draught", "trank", "heiltrank", "elixier"} | _WEAPONS - {"net", "knife"}
+_NEVER_PLAIN = {"potion", "elixir", "draught", "trank", "heiltrank", "elixier"} | judge.WEAPONS - {"net", "knife"}
 
 
 class Ask(TurnRefused):

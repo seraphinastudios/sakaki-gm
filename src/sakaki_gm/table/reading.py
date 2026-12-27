@@ -11,7 +11,7 @@ import re
 
 from sakaki_gm.table import examples, moves, prompts, spells
 from sakaki_gm.table import questions as q
-from sakaki_gm.table.judge import _WEAPONS
+from sakaki_gm.table.judge import WEAPONS, _single
 from sakaki_gm.table.prompts import InvalidAnswer
 from sakaki_gm.table.rules import TurnRefused, blows_at_once
 from sakaki_gm.table.store import Scene
@@ -190,7 +190,7 @@ def bound(names: dict[str, q.Line], phrase: str, people=()) -> str | None:
 
 
 # What else a field can mean than a line of the list.
-_MORE = {**dict.fromkeys((("hits", "using"), ("breaks", "using")), (BODY,)), **dict.fromkeys((("hits", "it"), ("kicks", "it")), (THING, ABSENT)),
+_MORE = {**dict.fromkeys((("hits", "using"), ("kills helpless", "using"), ("breaks", "using")), (BODY,)), **dict.fromkeys((("hits", "it"), ("kicks", "it")), (THING, ABSENT)),
          ("holds", "it"): (PART, THING, ABSENT), ("ties up", "it"): (PART,), ("frees", "it"): (PART,), ("casts", "it"): (SELF,)}
 
 
@@ -332,12 +332,15 @@ def _deeds(listed: q.Sheet, reading: list[dict], known: dict[str, str | None]) -
             if tool and not it and (spells.harms(tool.ref) or one["it"] and spells.facts(tool.ref)["how"] == "heal"):
                 raise TurnRefused(NOBODY if one["it"] else f"Whom does {actor.name} cast {tool.name} on?")
             add(one, do, it, tool=tool, words="" if tool else one["using"])
-        elif do == "strike":
-            # A named weapon that isn't on the list is never struck with, nor is a fist in its place, whatever the look-up says.
-            if tool == BODY and _WEAPONS & {word.removesuffix("s") for word in prompts._words(one["using"])}:
+        elif do in ("strike", "finish off"):
+            # Neither a fist nor what is in the hand stands in for an axe that isn't there. "weapon" alone names none.
+            if tool == BODY and WEAPONS - {"weapon"} & _single(one["using"]):
                 tool = None
             if one["using"] and does != "kicks" and not tool:
                 raise TurnRefused(f"{actor.name} has no {_LEAD.sub('', one['using'])}.")
+            if do == "finish off":
+                add(one, do, it, to, None if isinstance(tool, str) else tool, number, words)
+                continue
             if not it and not one["it"] and any(other["it"] and _DOES[other["does"]][1] == "strike" for other in reading):
                 continue  # "I swing hard." "I hit him."
             if not it:

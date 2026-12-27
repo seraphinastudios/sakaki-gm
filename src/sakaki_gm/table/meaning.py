@@ -36,8 +36,10 @@ class Meaning:
         """One vector of length 1 for each text, or ``NoAnswer``. ``asked`` marks what is looked for;
         without it the texts are those that can be found. ``deadline`` is for all of them together."""
         if asked:
-            known = self._asked if len(self._asked) < AT_ONCE else {}
+            known = self._asked
             if new := [text for text in dict.fromkeys(texts) if text not in known]:
+                if len(known) >= AT_ONCE:
+                    known = {text: known[text] for text in texts if text in known}
                 known = self._asked = {**known, **dict(zip(new, self._of(new, True, deadline), strict=True))}
             return [known[text] for text in texts]
         return self._of(texts, False, deadline)

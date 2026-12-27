@@ -22,6 +22,7 @@ sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tests")]
 import exam  # noqa: E402
 from recorded import AsNow, Recorder  # noqa: E402
 
+from sakaki_gm.table import examples, reading  # noqa: E402
 from sakaki_gm.table.meaning import Meaning  # noqa: E402
 from sakaki_gm.table.teller import Model, NoAnswer, Teller  # noqa: E402
 
@@ -50,6 +51,16 @@ def main():
     key = args.key_file.read_text().strip() if args.key_file else "local"
     lines = [line for line in exam.lines(args.lines) if args.only.casefold() in f"{line['name']} {line['say']}".casefold()]
     meaning = Meaning({"base_url": args.url, "api_key": key}, args.meaning) if args.meaning else None
+    if meaning and not any(examples.COLLECTION.like(meaning, "I wait.", list(reading._DOES)) for _try in range(20)):
+        parser.error("the embedding model does not answer, so no solved sentences would be shown")
+    found, like = Counter(), examples.COLLECTION.like
+
+    def counted(*asked):
+        near = like(*asked)
+        found[bool(near)] += 1
+        return near
+
+    examples.COLLECTION.like = counted
     seconds, recorded = [], {}
 
     def one(job):
@@ -95,6 +106,8 @@ def main():
     for what in sorted({what for what, _ in seconds}):
         took = sorted(value for kind, value in seconds if kind == what)
         print(f"   {what}: {len(took)} times, {took[len(took) // 2]:.1f} s in the middle, {took[-1]:.1f} s at most")
+    if meaning:
+        print(f"   solved sentences were shown {found[True]} times, and {found[False]} times there were none")
     if args.write:
         path = ROOT / "tests" / "recorded.json"
         old = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}

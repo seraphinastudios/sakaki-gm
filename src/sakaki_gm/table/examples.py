@@ -9,12 +9,15 @@ from __future__ import annotations
 
 import re
 import threading
+import time
 from contextlib import suppress
 
 from sakaki_gm.table import meaning, prompts
 from sakaki_gm.table.teller import NoAnswer
 
-NEAR, FIRST_SECONDS = 12, 10
+NEAR = 12
+# The first vectors come in lots that are kept, so that a slow server gets there too, and no turn waits longer for them than about so.
+AT_ONCE, PATIENCE = 32, 3
 MOST_TAUGHT, LONGEST = 200, 300
 
 # The text, then what each of its parts is. Ann acts. Cole and Mira are her friends.
@@ -52,14 +55,12 @@ Cole, catch! I throw him my hammer => says; hands over, it "hammer", to "Cole"
 I split my coins evenly with Mira => hands over, it "coins", number "half", to "Mira"
 I keep two arrows and give Cole the rest => more; hands over, it "arrows", number "all but 2", to "Cole"
 I put the letter into the smith's hands and wait => hands over, it "letter", to "smith"; looks
-Here, take my cloak, you must be freezing => hands over, it "cloak"; more
 heer mira yu can hav my ringe => hands over, it "ringe", to "mira"
 i giv the old man 3 aples becos hes hungri => hands over, it "aples", number "3", to "old man"
 Ich gebe dem Schmied sein Werkzeug zurück => hands over, it "Werkzeug", to "Schmied"
 Mira bekommt fünf von meinen Pfeilen => hands over, it "Pfeilen", number "5", to "Mira"
 Ich drücke der Alten eine Münze in die Hand => hands over, it "Münze", number "1", to "Alten"
 I offer the hermit my bread, and he may keep the bowl too => plans; hands over, it "bowl", to "hermit"
-I pay the ferry fee of three coins => hands over, it "coins", number "3"
 I drop my shield => puts down, it "shield"
 I set the basket beside the door => puts down, it "basket", to "door"
 I hang the wet cloak over the chair => puts down, it "cloak", to "chair"
@@ -68,7 +69,7 @@ I hide the letter under the mattress => puts down, it "letter", to "mattress"
 I leave two coins on the counter for the maid => puts down, it "coins", number "2", to "counter"
 I throw the ring into the well => puts down, it "ring", to "well"
 I empty my quiver onto the floor => puts down, it "arrows", number "all", to "floor"
-I place both candles on the altar and kneel => puts down, it "candles", to "altar"; looks
+I place both candles on the altar and kneel => puts down, it "candles", number "2", to "altar"; looks
 I put my hammer down slowly, raise my hands and step back => puts down, it "hammer"; says; looks
 i lay doun my speer so he isnt scard => puts down, it "speer"; more
 i leev the baskit by the trea => puts down, it "baskit", to "trea"
@@ -95,7 +96,7 @@ Would you sell me that mule for ten silver? => plans
 Time for a healing potion, bottoms up => drinks potion, it "healing potion", number "1"; more
 I gulp down the red bottle and hope for the best => drinks potion, it "red bottle"; more
 Ich trinke den Heiltrank => drinks potion, it "Heiltrank"
-I pour the healing draught into Cole's mouth => hands over, it "healing draught", to "Cole"
+I pour the healing draught into Cole's mouth => drinks potion, it "healing draught", number "1", to "Cole"
 I lift the lid of the strongbox => opens, it "strongbox"
 I shut the gate behind us => closes, it "gate"
 I bar the shutters => locks, it "shutters"
@@ -117,7 +118,7 @@ I shoot the bandit in the knee => hits, it "bandit"
 Another one! I swing at the troll again => says; hits, it "troll"
 I leap from the wagon and bring the hammer down on the bandit => tries; hits, it "bandit", using "hammer"
 I duck under its claws and slash its belly => more; hits, it "troll"
-Take that, you ugly brute! My arrow flies at the troll => says; says; hits, it "troll", using "arrow"
+Take that, you ugly brute! My arrow flies at the troll => says; says; hits, it "troll"
 I swing the bench at the bandit's head => hits, it "bandit", using "bench"
 i smak the trol wif my hamer => hits, it "trol", using "hamer"
 Ich schieße auf den Banditen => hits, it "Banditen"
@@ -136,7 +137,7 @@ I charge and knock the bandit off his feet => more; pushes over, it "bandit"
 Ich schubse den Banditen um => pushes over, it "Banditen"
 I truss the bandit up like a goose with my belt => ties up, it "bandit", using "belt"
 We take the bandit with us as our prisoner => ties up, it "bandit"
-I cut the captive's bonds and tell her to run home => frees, it "captive"; says, to "captive"
+I cut the captive's bonds and tell her to run home => frees, it "captive"; tells to do, to "captive"
 We let the bandit go => frees, it "bandit"
 Wir fesseln den Banditen => ties up, it "Banditen"
 I cast light on my shield => casts, using "light"
@@ -196,7 +197,7 @@ I balance along the wall and jump down on the other side => tries; tries
 I throw a pebble at the bell to make it ring => tries
 I hold my breath and push the boulder aside => more; tries
 I ask the smith whether he has seen the thief => says, to "smith"
-I beg the guard to let us through => says, to "guard"
+I beg the guard to let us through => tells to do, to "guard"
 I tell the guard that I am a cousin of the abbess => says, to "guard"
 Drop it or I'll make you! I growl at the bandit => says; says, to "bandit"
 I swear to the captive that she will see her children again => says, to "captive"
@@ -243,7 +244,7 @@ def taught(db) -> list[tuple[str, str]]:
 def teach(db, action: str, means: str) -> None:
     """The judges disagreed, and the player said with a button what was meant. That stays in the
     campaign's own file, and goes nowhere but to its own models."""
-    action = " ".join(action.replace('"', "'").split())
+    action, means = (" ".join(text.replace('"', "'").split()) for text in (action, means))
     if len(action) <= LONGEST:
         db.execute("DELETE FROM table_taught WHERE text=?", (action,))
         db.execute("INSERT INTO table_taught (text, shown) VALUES (?, ?)", (action, f'"{action}" -> the player said that this means: {means}'))
@@ -289,22 +290,31 @@ class Collection:
         if model is None or not action.strip():
             return []
         try:
-            vectors = dict(zip(texts := [text for text, *_more in (*ALL, *own)], self._of(model, texts), strict=True))
             asked = model.of(_spans(action), asked=True)
+            vectors = self._of(model, [text for text, *_more in (*ALL, *own)], len(asked[0]))
         except NoAnswer:
             return []
-        among = [(text, shown) for text, shown, does in ALL if does <= set(kinds)] + list(own)
+        if any(text not in vectors for text, *_more in ALL):
+            return []  # half of them would leave out whole kinds of deeds
+        among = [(text, shown) for text, shown, does in ALL if does <= set(kinds)] + [one for one in own if one[0] in vectors]
         # In turn one for the whole and one for each part, so that a long part doesn't get them all.
         ranks = [[n for n, _near in meaning.nearest(one, [vectors[text] for text, _shown in among], NEAR)] for one in asked]
         best = list(dict.fromkeys(n for row in zip(*ranks) for n in row))[:NEAR]
         return [among[n][1] for n in reversed(best)]
 
-    def _of(self, model: meaning.Meaning, texts: list[str]) -> list[list[float]]:
+    def _of(self, model: meaning.Meaning, texts: list[str], length: int) -> dict[str, list[float]]:
+        """The vectors that are there so far. The rest comes with the next turns."""
         with self._lock:
             known = self._vectors.setdefault(model.model, {})
-            if new := [text for text in dict.fromkeys(texts) if text not in known]:
-                known.update(zip(new, model.of(new, deadline=FIRST_SECONDS), strict=True))
-            return [known[text] for text in texts]
+            if any(len(vector) != length for vector in known.values()):
+                known.clear()  # another model has that name now
+            new, until = [text for text in dict.fromkeys(texts) if text not in known], time.monotonic() + PATIENCE
+            for start in range(0, len(new), AT_ONCE):
+                lot = new[start:start + AT_ONCE]
+                known.update(zip(lot, model.of(lot), strict=True))
+                if time.monotonic() > until:
+                    break
+            return dict(known)
 
 
 COLLECTION = Collection()

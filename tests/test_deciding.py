@@ -892,11 +892,12 @@ def test_no_fist_in_place_of_a_crossbow(play):
     assert "Dagger" not in str(turn.outcome["rolls"])
 
 
+@pytest.mark.parametrize("does, scene", [("hits", "fight"), ("kills helpless", "Snikket lies there")])
 @pytest.mark.parametrize("said", [reading.BODY, "none of these"])
-@pytest.mark.parametrize("weapon", ["battleaxe", "my longsword", "two crossbows"])
-def test_a_weapon_that_is_not_there_never_becomes_the_one_in_hand(play, said, weapon):
-    judges = Judges([{"does": "hits", "it": "Snikket", "using": weapon}], [("hits", "Snikket")], means={weapon: said})
-    assert "Tess has no" in str(play("fight").refused(judges, f"I swing {weapon} at the goblin."))
+@pytest.mark.parametrize("weapon", ["battleaxe", "my longsword", "two crossbows", "my axe", "a knife"])
+def test_a_weapon_that_is_not_there_never_becomes_the_one_in_hand(play, said, weapon, does, scene):
+    judges = Judges([{"does": does, "it": "Snikket", "using": weapon}], [("hits", "Snikket")], means={weapon: said})
+    assert "Tess has no" in str(play(scene).refused(judges, f"I kill the goblin with {weapon}."))
     assert "weapon at all" not in "".join(judges.seen), "that is no choice"
 
 

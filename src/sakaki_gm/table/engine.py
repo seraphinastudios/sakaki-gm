@@ -204,7 +204,6 @@ class TurnEngine:
         with self._one_at_a_time():
             if self.pending():
                 raise TurnRefused("The last turn still waits for its story.")
-            taught = ""
             scene = store.load_scene(self.db, self.played)
             actor = scene.by_id(actor_id)
             mine = {p.name for p in scene.people if p.party and p.id in set(controls)}
@@ -228,7 +227,6 @@ class TurnEngine:
                 )
             elif self.by_list:
                 actor, verdict = self._by_list(scene, actor, set(controls), action, choice)
-                taught = verdict.pop("taught")
                 actor_id = actor.id
                 outcome = moves.play(self.db, scene, actor, verdict["moves"], self.rng, combat.carry_on,
                                      companions.plan(scene, self.teller))
@@ -247,9 +245,6 @@ class TurnEngine:
                 outcome = (moves.play(self.db, scene, actor, verdict["moves"], *rest) if verdict.get("moves")
                            else rules.resolve(scene, actor, verdict, *rest))
             turn_id = self._store_pending(actor_id, action, verdict, outcome)
-            if taught:
-                with self.db:
-                    examples.teach(self.db, action, taught)
             return self._finish(turn_id)
 
     def _by_list(self, scene, actor, controls: set[int], action: str, choice: int | None) -> tuple:
@@ -799,6 +794,8 @@ class TurnEngine:
                 "UPDATE table_turns SET status='done', story=?, model=?, machine=? WHERE id=?",
                 (story, told.model, told.machine, row["id"]),
             )
+            if meant := json.loads(row["verdict"]).get("taught"):
+                examples.teach(db, row["action"], meant)
             search.refresh(db)
             after = self.snapshots.fingerprint()
         self.snapshots.mark_done(row["id"], edited, after)
