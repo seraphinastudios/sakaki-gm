@@ -281,7 +281,7 @@ class Decider:
     def nothing_of(self, move: dict) -> str:
         words = self.bare(move["words"]) or "such thing"
         # A detail may be hair, or a napkin: it isn't said to be missing, only that it changes nothing.
-        return f"The game knows of no {words} here, so nothing changes by that." if move.get("aside") else f"There is no {words} in sight, so nothing comes of that."
+        return f"No {words} is at hand here, so nothing changes by that." if move.get("aside") else f"There is no {words} in sight, so nothing comes of that."
 
     def without_missing(self, found: list[dict], button: list[dict] | None) -> list[dict]:
         """What isn't there falls away, and the player and the story hear that. A deed after it may lean on it:

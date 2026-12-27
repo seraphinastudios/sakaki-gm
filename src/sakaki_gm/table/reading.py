@@ -504,11 +504,11 @@ def decide(judge) -> list[dict]:
         if held and held.thing not in judge.now.states and parts.get(move["part"], ("",))[0] == "looks":
             judge.notes.append(f"Nothing new comes to light in the {held.name}.")
             found[n] = {"move": "look", "part": move["part"]}
-    found = judge.ready(found)
     for move in found:
         # Where the second judge sees only talk or looks, a pipe or a cup is no more than a detail.
         if move["move"] == "missing" and parts.get(move["part"], ("",))[0] in ("words", "looks", "plan"):
             move["aside"] = True
+    found = judge.ready(found)
     touched = {effect[1] for _kind, effect, _many in parts.values() if effect[1:]}
     things = [move["what"] for move in found if move["move"] == "strike" and isinstance(move["what"], str)]
     if any(judge.is_money(thing) or thing not in touched and not judge.named(thing) for thing in things):
@@ -585,7 +585,7 @@ def check(judge, found: list[dict], parts: dict) -> list[dict]:
 def claimed(judge, found: list[dict], parts: dict) -> list[dict]:
     """"The bell goes into the bowl" may be a deed. If the second judge saw one that can be, the player says so."""
     made = judge.other(judge.matter(q.seen(parts)), found, parts)
-    if made and not judge.harsh(made):  # nobody is struck because a player wrote that they are dead
+    if made and all(move["move"] in (*moves.FREE, "take", "give") for move in made):  # nobody is struck because a player wrote that they are dead
         try:
             ask = judge.choose(made)
         except TurnRefused:

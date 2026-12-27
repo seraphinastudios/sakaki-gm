@@ -370,7 +370,7 @@ def test_the_story_hears_what_changed_and_what_was_not_there(play):
     t = play()
     judges = Judges([GIVE, {"does": "takes", "it": "the golden crown"}], [("gives", "Silver bell", "Bram")])
     t.do(judges, "I give Bram the bell and take the golden crown.")
-    assert "Tess gives Bram the Silver bell." in judges.story and "The game knows of no golden crown here" in judges.story
+    assert "Tess gives Bram the Silver bell." in judges.story and "No golden crown is at hand here" in judges.story
     assert "Nothing else changes" not in judges.story and "Tess still has: Silver bell" not in judges.story
 
 
@@ -938,7 +938,7 @@ def test_a_potion_in_the_same_part_as_a_bowl_is_told_to_be_missing(play):
     t = play()
     judges = Judges([{"does": "takes", "it": "Soup bowl"}, {"does": "drinks potion", "it": "healing potion"}], [("takes", "Soup bowl")])
     t.do(judges, "I take the soup bowl and drink my healing potion.")
-    assert "The game knows of no healing potion here" in judges.story
+    assert "No healing potion is at hand here" in judges.story
 
 
 def test_a_weapon_in_the_wrong_field_is_still_used(play):
@@ -1518,7 +1518,7 @@ def test_a_detail_that_is_not_there_does_not_stop_the_deed(play):
     judges = Judges([{"does": "drinks potion", "it": "tin cup"}, GIVE], [("looks", ""), ("gives", "Silver bell", "Bram")], here=NONE)
     turn = t.do(judges, "I sip from my tin cup. I hand Bram the bell.")
     assert t.has("Bram", "Silver bell") == 1 and not t.has("Tess", "tin cup")
-    note = "The game knows of no tin cup here, so nothing changes by that."
+    note = "No tin cup is at hand here, so nothing changes by that."
     assert note in judges.story and note in turn.dice  # the player reads it beside the story
 
 
@@ -1790,7 +1790,19 @@ def test_of_two_things_that_are_not_on_the_list_one_may_be_here(play, monkeypatc
     assert "no ruby in sight" in str(ask.value) and "mug" in ask.value.options[0][0]
 
 
-def test_nobody_is_struck_because_a_player_wrote_that_they_are_dead(play):
+@pytest.mark.parametrize("sees", ["hits", "holds"])
+def test_nobody_is_struck_because_a_player_wrote_that_they_are_dead(play, sees):
     t = play()
-    no = t.refused(Judges([{"does": "decides"}], [("hits", "Odile")]), "Odile drops dead at my feet.")
+    no = t.refused(Judges([{"does": "decides"}], [(sees, "Odile")]), "Odile lies at my feet.")
     assert not isinstance(no, deciding.Ask)
+
+
+def test_a_detail_is_told_in_the_same_words_beside_a_blow_and_after_a_question(play):
+    hair, note = {"does": "takes", "it": "hair"}, "No hair is at hand here, so nothing changes by that."
+    t = play("fight")
+    turn = t.do(Judges([hair, {"does": "hits", "it": "Snikket"}], [("looks", ""), ("hits", "Snikket")], here=NONE), "I tie my hair back. I hit Snikket.")
+    assert note in turn.dice
+    t = play(name="two")
+    judges = Judges([hair, {"does": "sets out alone", "to": "The mill"}], [("looks", ""), ("leaves", "")], here=NONE)
+    assert str(t.refused(judges, "I tie my hair back. I go to the mill alone.")) == deciding.TOGETHER
+    assert note in t.do(judges, "I tie my hair back. I go to the mill alone.", choice=0).dice
