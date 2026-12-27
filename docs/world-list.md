@@ -200,7 +200,7 @@ Often only one part of an action names a thing that isn't there. Then the rest i
 - The player wanted to have the thing or to make it, and a deed follows that may lean on it: the player is asked whether to do only the rest.
 - No deed is left without it: it is refused as above.
 
-Nothing comes into the world in this way, and the story is told that the thing isn't there. The same goes for whatever else code drops:
+Nothing comes into the world in this way. A line beside the story says that the thing isn't there, and the story is told the same. The same goes for whatever else code drops:
 "Bram has the rope already", or that what should have followed a failed try does not happen.
 
 The sentence is the same whether the thing exists somewhere or not, so it gives no secret away. If the model wrongly calls a
@@ -605,8 +605,9 @@ Since then these faults are repaired. How much that brings has not been measured
 
 - One side detail that isn't on the list, such as a cup, no longer refuses the whole sentence. "Four coins go to me" is understood, and so are "my weapon"
   when the hero has one, a quarter of a stack, and a price that the model wrote into the wrong field.
-- "Leaves for mill" leads to The mill, also when that is not among the ways from here.
+- "Leaves for mill" leads to The mill and makes no second place. A button names a place only when the party knows it, and when two known places fit, the player is asked.
 - The story hears what is played and not more: no claim after the question whether the whole party goes, no blow behind a thing that isn't there, no second handing over.
+- Nobody hands a thing over because it was mentioned ("What's behind that door, Odile?"). The question about the other person picks first what the player wants: to get a thing, to know something or only to talk.
 - A bell that the second judge sees held on a barrel counts as put down there, so the player is asked when the reading saw only looks.
 
 What is known to be weak:

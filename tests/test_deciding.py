@@ -223,7 +223,7 @@ def test_a_search_finds_what_is_hidden_here(play):
 def test_somebody_hands_over_what_matters_only_after_a_roll(play, luck):
     t = play(luck=luck)
     turn = t.do(Judges([{"does": "says", "to": "Odile"}], [], hard={"act": "plain"},
-                       now={"does": "hands it over", "thing": "Cellar key"}), "Odile, give me your key.")
+                       now={"asked_for": "to get a thing", "does": "hands it over", "thing": "Cellar key"}), "Odile, give me your key.")
     assert len(turn.dice) == 1 and t.has("Tess", "Cellar key") == luck
 
 
@@ -360,7 +360,7 @@ def test_the_number_counts_for_a_thing_that_was_only_named_too(play):
 
 def test_nobody_strikes_back_at_mere_words(play):
     t = play()
-    t.do(Judges([{"does": "says", "to": "Odile"}], [("words", "Odile")], now={"asked_for": "nothing", "does": "strikes back", "thing": "nothing"}),
+    t.do(Judges([{"does": "says", "to": "Odile"}], [("words", "Odile")], now={"asked_for": "only talk", "does": "strikes back", "thing": "nothing"}),
          "I tell Odile that the inn burns.")
     assert not store.load_scene(t.db).fight
 
@@ -383,7 +383,7 @@ def test_a_peaceful_person_is_not_struck_when_the_other_judge_saw_something_impo
 def test_only_talk_makes_somebody_hand_things_over(play, does):
     t = play("Snikket stands there", luck=does == "holds")
     t.do(Judges([{"does": does, "it": "Snikket"}], [(does, "Snikket")],
-                now={"asked_for": "gold", "does": "hands it over", "thing": "Gold coins"}), "I go for Snikket.")
+                now={"asked_for": "to get a thing", "does": "hands it over", "thing": "Gold coins"}), "I go for Snikket.")
     assert t.has("Tess", "Gold coins") == 0
 
 
@@ -799,7 +799,7 @@ def test_a_spell_by_its_name_in_another_field_is_found(play):
 
 def test_the_story_hears_who_leaves(play):
     t = play()
-    judges = Judges([{"does": "says", "to": "Odile"}], [("words", "")], now={"asked_for": "nothing", "does": "leaves", "thing": "nothing"})
+    judges = Judges([{"does": "says", "to": "Odile"}], [("words", "")], now={"asked_for": "only talk", "does": "leaves", "thing": "nothing"})
     t.do(judges, "Odile, please go home and rest.")
     assert "Odile leaves." in judges.story
 
@@ -1667,3 +1667,11 @@ def test_a_place_that_nobody_knows_of_is_not_given_away(play):
     assert any("witch's hut" in label for label in labels) and not any("The witch's hut" in label for label in labels)
     t.do(judges, say, choice=0)
     assert store.load_scene(t.db).location == "The witch's hut"
+
+
+@pytest.mark.parametrize("wants, gets", [("to get a thing", 1), ("to know something", 0), ("only talk", 0)])
+def test_nobody_hands_over_what_was_only_mentioned(play, wants, gets):
+    t = play()
+    t.do(Judges([{"does": "says", "to": "Odile"}], [("words", "Odile")], hard={"act": "plain"},
+                now={"asked_for": wants, "does": "hands it over", "number": "1", "thing": "Cellar key"}), "Odile, that key of yours.")
+    assert t.has("Tess", "Cellar key") == gets
