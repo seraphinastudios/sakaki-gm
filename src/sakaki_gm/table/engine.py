@@ -260,12 +260,14 @@ class TurnEngine:
             if said != action or not 0 <= choice < len(options) or who is None or hero not in {actor.id, *controls}:
                 raise TurnRefused("Things have changed since. Please say it again.")
             found = options[choice][1]
-            taught = options[choice][0] if unclear else ""
+            taught = options[choice][0] if unclear and len(options) > 1 else ""  # a single one was no choice
             if who is not actor:
                 decider = deciding.Decider(self.db, scene, who, action, self.teller, self.asks_twice)
-            # The story follows the button, not the unclear text. Only for talk and tries it needs the words.
+            # The story follows the button, not the unclear text. For talk and tries it needs the words too.
             deed = any(move["move"] not in (*moves.FREE, "try") for move in found) or all(move["move"] == "look" for move in found)
             decider.does = f"{options[choice][0]}." if deed else does
+            if deed and any(move["move"] in ("say", "try") for move in found):
+                decider.does += f" In the player's words: {action if does is None else does}"
         try:
             if choice is None:
                 found = decider.decide()

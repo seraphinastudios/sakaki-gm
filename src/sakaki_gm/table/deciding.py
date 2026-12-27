@@ -20,6 +20,8 @@ MEANT = "Is this what you mean?"
 SURE = "That could mean two things. Which one is it?"
 ELSE = "Something else: I'll write it again"
 UNCLEAR = "That could mean two different things. Please say it a little more exactly."
+# What the judges are not compared on.
+_BESIDE = ("say", "search", "try", "open", "make", "cast")
 # What somebody does only when they are won over or scared.
 _EARNED = {"comes along": "Persuasion", "gives up": "Intimidation"}
 
@@ -118,9 +120,24 @@ class Decider:
         return {one for one in changed if one[0] != "used up" or (held := self.now.find(one[1])) and held.sort == "potion"}
 
     def other(self, seen: set[tuple], found: list[dict], parts: dict[int, tuple]) -> list[dict]:
-        """What the second judge saw, as moves. How many it can't say is one, if the player says so."""
+        """What the second judge saw, as moves. How many it can't say is one, if the player says so.
+        The rest of the reading was never in doubt and stays: talk, a search, a spell that both saw."""
         made = reading.at_most(q.as_moves(seen, found, self.actor, self.now, parts))
-        return [{**move, "count": 1} if move.get("count") == "?" else move for move in made]
+        made = [{**move, "count": 1} if move.get("count") == "?" else move for move in made]
+        if made and self.scene.fight or seen and not made:
+            return made  # in a fight there is time for one thing, and what no move can say is still in doubt
+        doubted = {n for n, (_kind, effect, _many) in parts.items() if effect and effect[0] != "casts"}
+        spell = any(kind == "casts" for kind, *_ in parts.values())
+        kept = [move for move in found if move["move"] in _BESIDE and move["part"] not in doubted
+                and (spell or not q.effects([move], self.actor, self.now))][:moves.MOST - len(made)]
+        first = min(doubted, default=0)
+        whole = [move for move in kept if move["part"] < first] + made + [move for move in kept if move["part"] >= first]
+        try:
+            for way in filter(None, (made, whole)):  # beside talk, what cannot be would seem possible
+                self.possible(way)
+        except TurnRefused:
+            return made
+        return whole
 
     def tidy(self, found: list[dict]) -> list[dict]:
         """Small slips of the reading that code can see."""

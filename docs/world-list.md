@@ -166,6 +166,7 @@ It matters when somebody would be hit, held or hurt, something changes hands, br
   One tap, and the turn goes on without asking a model again.
 - A blow or a harmful spell at somebody peaceful or helpless always needs both, or the player's word. If it stands beside talk, the player is asked anyway.
 - It costs no turn, and each action is asked about once at most. The buttons show only public things and moves that code would allow.
+  They differ only in what the judges disagree about. The rest of the action stays: talk, a search, a spell that both saw. The story gets the player's words for talk.
 - **The second judge is late:** the reading counts, except for such a blow. That is asked.
 - **The reading doesn't come:** as today, "Please try again", and nothing is lost.
 
@@ -177,7 +178,8 @@ With `--meaning MODEL`, an embedding model of the same local server picks for ea
 (`examples.py`), and the reading sees them after its fixed examples. Without that model, or when it does not answer, only the fixed ones are there.
 They are written for this and share less than half of their words with any sentence of the exam, or the exam would measure nothing.
 When the judges disagree and the player takes a button, the action and the button's words are kept as one more solved sentence. They stay in
-`table_taught` in that campaign's own file, go only to its own models, and go away when the turn is taken back.
+`table_taught` in that campaign's own file, go only to its own models, and go away when the turn is taken back. A single button teaches nothing, and at most
+4 of the 12 sentences that the reading sees come from the buttons.
 A solved sentence shows how words were meant. It never says what is true, and code checks the moves as always.
 
 ### Not on the list
@@ -247,7 +249,7 @@ Code answers: "Bram has the silver bell." Bram's player decides about it.
 | Change | The table is gone, "broken by Tess, turn 12". Six pieces lie at the inn, made from the table, still owned by Odile. |
 | Story gets | What broke, what lies there, and that Odile saw it. |
 
-If the reading had said "hits Odile", the second answer would not fit, and one more question or the player would settle it. A blow at a bowl, a curtain or a door goes the same
+If the reading had said "hits Odile", the second answer would not fit, and the player would settle it. A blow at a bowl, a curtain or a door goes the same
 way. There is no "needs a visible target" any more. If the question about the pieces fails, code leaves "pieces of an oak table".
 
 ### Its legs as clubs
@@ -481,10 +483,10 @@ evening played by a script. It writes the new recordings, which are read and sav
 | The player is asked | about 1 of 4, see below |
 | Plain play refused | at most 3 of 100 |
 
-The first limit for asking was 1 of 10. To keep it, a third question to the same model settled most disagreements. On 100 sentences that nobody
-had tuned anything for, each played three times, that question chose a reading 59 times. 34 of those were right, and 25 left something wrong in
-the world, which is nearly half of all turns that did. So the player decides now, and a question more is the price for fewer wrong deeds. Asking instead would have halved the wrong worlds there
-(from 54 to 29 of 300) and asked 71 times instead of 12. That is worked out from those runs and not measured.
+The first limit for asking was 1 of 10. To keep it, a third question to the same model settled most disagreements. In 300 turns (100 sentences that nobody
+had tuned anything for, three times each) that question chose a reading 59 times: 34 times rightly, and 25 times something wrong happened in the world. Without
+it, something wrong happened in 29 turns. So the player decides now. In those 300 turns they would have been asked 71 times instead of 12, and something wrong would have happened 29 times instead
+of 54. That is worked out from those runs and not measured, and sometimes neither button says what was meant. Then the player writes it again.
 
 No other testing with real models is needed for a normal pull request. Whoever changes a prompt runs its part of the exam and renews
 those recordings.

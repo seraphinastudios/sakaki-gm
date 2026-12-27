@@ -86,6 +86,22 @@ def test_a_button_teaches_this_campaign_what_was_meant(tmp_path, monkeypatch):
     assert examples.taught(t.db) == []
 
 
+def test_a_single_button_teaches_nothing(tmp_path):
+    t = Play(tmp_path, "inn")
+    judges = Judges([{"does": "says", "to": "Odile"}], [("gives", "Gold pieces", "Odile", "50")])
+    assert len(t.refused(judges, "I give Odile 50.").options) == 1
+    t.do(judges, "I give Odile 50.", choice=0)
+    assert examples.taught(t.db) == []
+
+
+def test_the_buttons_never_push_out_the_fixed_ones():
+    kinds, model, all_ = list(reading._DOES), Alike(), examples.Collection()
+    own = [(f"I hang the wet shirt over chair {n}", f"own {n}") for n in range(20)]
+    for say in ("I hang the wet shirt over the chair", "I hang the wet shirt over the chair, and then I swim across the lake"):
+        near = all_.like(model, say, kinds, own)
+        assert len(near) == examples.NEAR and sum(line.startswith("own") for line in near) == examples.MOST_OWN
+
+
 def test_only_so_much_is_kept_and_a_new_answer_replaces_the_old(tmp_path):
     t = Play(tmp_path, "inn")
     with t.db:

@@ -88,8 +88,9 @@ class Play:
 def play(tmp_path):
     made = []
 
-    def open_(scene="inn", **more):
-        made.append(Play(tmp_path, scene, **more))
+    def open_(scene="inn", name="", **more):
+        (tmp_path / name).mkdir(exist_ok=True)
+        made.append(Play(tmp_path / name, scene, **more))
         return made[-1]
     yield open_
     for one in made:
@@ -493,7 +494,7 @@ def test_nobody_gives_more_than_they_have_and_some_is_no_number(play):
     gives = {"does": "hands over", "it": "Gold pieces", "to": "Odile", "number": "50"}
     assert "only 20" in str(t.refused(Judges([gives], [("gives", "Gold pieces", "Odile", "50")]), "I give Odile 50 gold pieces."))
     judges = Judges([{"does": "says", "to": "Odile"}], [("gives", "Gold pieces", "Odile", "some")])
-    t.refused(judges, "Odile, some of my gold pieces are for you.")
+    assert labels(t.refused(judges, "Odile, some of my gold pieces are for you.")) == ["Tess talks to Odile", "Tess gives 1 of the 20 Gold pieces to Odile"]
 
 
 def test_the_story_hears_how_many(play):
@@ -598,7 +599,7 @@ def test_fifty_of_twenty_are_never_given(play):
     t, say = play(), "I give Odile 50 gold pieces."
     gives, sees = {"does": "hands over", "it": "Gold pieces", "to": "Odile", "number": "50"}, [("gives", "Gold pieces", "Odile", "50")]
     assert "only 20" in str(t.refused(Judges([gives], sees), say))
-    t.refused(Judges([{"does": "says", "to": "Odile"}], sees), say)
+    assert labels(t.refused(Judges([{"does": "says", "to": "Odile"}], sees), say)) == ["Tess talks to Odile"]
     assert t.has("Tess", "Gold pieces") == 20
 
 
@@ -676,7 +677,7 @@ def test_nobody_sleeps_in_a_fight(play):
     assert "rest" in str(t.refused(Judges([{"does": "sleeps"}], [("sleeps", "")]), "I sleep until morning."))
 
 
-def test_only_what_both_judges_saw_is_done_when_nothing_settles_it(play):
+def test_what_the_player_can_never_do_is_no_button(play):
     t = play()
     judges = Judges([{"does": "says", "to": "Odile"}, {**GIVE, "at": 2, "to": "Odile"}], [("words", ""), ("takes", "Mace")])
     ask = t.refused(judges, "I greet Odile. I show her my silver bell and mace.")
@@ -1396,6 +1397,44 @@ def test_a_chair_in_the_way_is_no_reason_to_refuse_the_blow(play):
     turn = play("fight").do(Judges([{"does": "kicks", "it": "a chair"}, {"does": "hits", "it": "Snikket"}], [("other", ""), ("hits", "Snikket")]),
                             "I kick a chair away. I strike at Snikket.")
     assert any(roll["target"] == "Snikket" for roll in turn.outcome["rolls"])
+
+
+def labels(ask):
+    return [label for label, _moves in ask.options]
+
+
+def test_talk_beside_a_deed_is_not_lost_with_the_button(play):
+    say = "I ask Odile about the cellar, and I give her a few coins."
+    for choice, count in ((0, 3), (1, 5)):
+        t = play(name=f"talk{choice}")
+        judges = Judges([{"does": "says", "to": "Odile"}, {"does": "hands over", "it": "Gold pieces", "to": "Odile", "number": "3"}],
+                        [("words", ""), ("gives", "Gold pieces", "Odile", "5")])
+        assert labels(t.refused(judges, say)) == [f"Tess gives {n} of the 20 Gold pieces to Odile" for n in (3, 5)]
+        judges.asked.clear()
+        done = t.do(judges, say, choice=choice)
+        assert t.has("Odile", "Gold pieces") == count and "cellar" in judges.story and "hard" in judges.asked
+        assert done.outcome["does"].startswith(f"Tess gives {count} of the 20 Gold pieces to Odile. In the player's words: I ask Odile")
+
+
+@pytest.mark.parametrize("who, does, sees, buttons", [
+    ("Tess", [{"does": "searches", "it": "Barrel"}, {"does": "takes", "it": "Soup bowl"}], [("looks", ""), ("looks", "")],
+     ["Tess searches the Barrel and takes the Soup bowl", "Tess searches the Barrel"]),
+    ("Tess", [{"does": "tries"}, {"does": "takes", "it": "Soup bowl"}], [("other", ""), ("looks", "")],
+     ["Tess tries it and takes the Soup bowl", "Tess tries it"]),
+    ("Bram", [{"does": "casts", "it": "Tess", "using": "Cure Wounds"}, {"does": "hands over", "it": "Mace", "to": "Tess"}],
+     [("casts", "Tess"), ("gives", "Mace", "Odile")],
+     ["Bram casts Cure Wounds on Tess and gives the Mace to Tess", "Bram casts Cure Wounds on Tess and gives the Mace to Odile"]),
+    # What the second judge names in the same part takes the place of the try.
+    ("Tess", [{"does": "tries"}, {"does": "looks"}], [("breaks", "Oak table"), ("looks", "")], ["Tess tries it", "Tess breaks the Oak table"]),
+])
+def test_the_buttons_differ_only_in_what_is_in_doubt(play, who, does, sees, buttons):
+    assert labels(play().refused(Judges(does, sees), "I do the one thing. I do the other.", who=who)) == buttons
+
+
+def test_a_change_that_no_button_can_say_is_still_in_doubt(play):
+    """The second judge saw them leave, but not for where. The try alone would look like an answer to that."""
+    ask = play().refused(Judges([{"does": "tries"}], [("leaves", "")]), "I slip away over the roof.")
+    assert labels(ask) == ["Tess tries it", "Tess looks"]
 
 
 def test_a_word_to_odile_beside_a_gift_needs_no_question(play):

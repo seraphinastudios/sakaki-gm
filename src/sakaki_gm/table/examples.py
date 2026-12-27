@@ -16,6 +16,8 @@ from sakaki_gm.table import meaning, prompts
 from sakaki_gm.table.teller import NoAnswer
 
 NEAR = 12
+# No more of them than this come from the buttons: they show what was meant, but not deed by deed.
+MOST_OWN = 4
 # The first vectors come in lots that are kept, so that a slow server gets there too, and no turn waits longer for them than about so.
 AT_ONCE, PATIENCE = 32, 3
 MOST_TAUGHT, LONGEST = 200, 300
@@ -300,8 +302,11 @@ class Collection:
             return []  # some are still those of a model that had this name before
         among = [(text, shown) for text, shown, does in ALL if does <= set(kinds)] + [one for one in own if one[0] in vectors]
         # In turn one for the whole and one for each part, so that a long part doesn't get them all.
-        ranks = [[n for n, _near in meaning.nearest(one, [vectors[text] for text, _shown in among], NEAR)] for one in asked]
-        best = list(dict.fromkeys(n for row in zip(*ranks) for n in row))[:NEAR]
+        ranks = [[n for n, _near in meaning.nearest(one, [vectors[text] for text, _shown in among], len(among))] for one in asked]
+        ranked = list(dict.fromkeys(n for row in zip(*ranks) for n in row))
+        fixed = len(among) - sum(text in vectors for text, _shown in own)
+        too_many = [n for n in ranked if n >= fixed][MOST_OWN:]
+        best = [n for n in ranked if n not in too_many][:NEAR]
         return [among[n][1] for n in reversed(best)]
 
     def _of(self, model: meaning.Meaning, texts: list[str], length: int) -> dict[str, list[float]]:
