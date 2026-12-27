@@ -2655,7 +2655,7 @@ def what_happened(outcome: dict, facts: list[str]) -> list[str]:
     lines += [f"{name} is on their feet and nobody's captive, so {name} is not taken along"
               f"{' and stays behind' if outcome['move_to'] else ''}." for name in outcome.get("not_along", ())]
     lines += outcome.get("told", ())
-    lines += [f"There is no {thing} in sight, so nothing comes of that." for thing in outcome.get("lost") or ()]
+    lines += outcome.get("notes", ())
     if change := outcome.get("party_change"):
         lines.append(_PARTY_CHANGES[change["change"]].format(**change))
     # They arrive first when somebody meets them there; otherwise they leave last.

@@ -33,6 +33,7 @@ class Line:
     more: str = ""
     group: str = ""
     holds: bool = False  # a chest, and not a counter: what is laid there just lies here
+    weapon: bool = False
 
 
 @dataclass
@@ -101,6 +102,8 @@ def sheet(scene: Scene, now: world.List, actor: Person, action: str) -> Sheet:
                 loose.append(Line(held.thing, held.name, "theirs", ", ".join(more), f"{who.name} holds", bool(state)))
         else:
             loose.append(Line(held.thing, held.name, "here", ", ".join(more), "here", bool(state)))
+    for line in loose:
+        line.weapon = bool(now.find(line.ref).powers.get("weapon"))
     loose += [Line(d["id"], d["name"], "door", now.states.get(d["id"], ""), "here")
               for d in scene.doors if d["id"] in now.states]
     loose += [Line(name, name, "spell", "", f"{actor.name}'s spells") for name in actor.spells]
@@ -129,12 +132,15 @@ _NUMBERS = ("one", "two", "three", "four", "five", "six", "seven", "eight", "nin
             "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty")
 
 
+_FRACTIONS = {"half": 2, "third": 3, "quarter": 4}
+
+
 def _count(text: str) -> int | str:
     """A number, or a word that ``how_many`` turns into one: -5 is all but five. "?" for what can't be read."""
     if text.startswith(("all but ", "all except ")):
         kept = _count(text.split()[-1])
         return -kept if isinstance(kept, int) else "?"
-    if text in ("all", "half"):
+    if (text := text.removeprefix("a ")) in ("all", *_FRACTIONS):
         return text
     if text in _NUMBERS:
         return _NUMBERS.index(text) + 1
@@ -147,7 +153,7 @@ def how_many(count: int | str | None, amount: int) -> int | str | None:
     """"All", "half" and "all but five" of so many. "?" when that leaves nothing."""
     if isinstance(count, int) and count < 0:
         return amount + count if amount + count > 0 else "?"
-    return {"all": amount, "half": max(amount // 2, 1)}.get(count, count)
+    return amount if count == "all" else max(amount // _FRACTIONS[count], 1) if count in _FRACTIONS else count
 
 
 class _Hand:
@@ -192,7 +198,7 @@ def settle_counts(found: list[dict], actor: Person, now: world.List) -> list[dic
             if kind == "give" and hand:
                 if not hand.left and not isinstance(count, int) and to in given:
                     continue  # "I give them to Bram. All of them."
-                count = how_many(count, hand.whole if count == "half" else hand.left)
+                count = how_many(count, hand.whole if count in _FRACTIONS else hand.left)
             else:
                 count = how_many(count, many)
             if count == "?" and (many == 1 or kind not in ("take", "give")):
@@ -272,9 +278,13 @@ def read_parts(raw, listed: Sheet, many: int) -> dict[int, tuple]:
         if not isinstance(one, dict) or one.get("does") not in _KINDS:
             raise InvalidAnswer(f'Part {number} needs a "does", one of: {", ".join(_KINDS)}.')
         kind, it, to = one["does"], listed.at(one.get("it")), listed.at(one.get("to"))
-        does, effect = _KINDS[kind], ()
         person = next((line for line in (it, to) if line and line.kind == "person" and line.ref != listed.actor.id), None)
         thing = next((line for line in (it, to) if line and line.kind in _THINGS), None)
+        # A bell held on the barrel, or a mace left in the corner: their hands are free of it.
+        if thing and thing is it and it.kind == "mine" and (
+                kind == "holds" and to and to.kind in _THINGS and to is not it or kind == "leaves" and not (to and to.kind == "way")):
+            kind = "gives"
+        does, effect = _KINDS[kind], ()
         if kind in ("leaves", "sleeps"):
             effect = (does,)
         elif kind == "takes" and thing and thing.kind not in ("mine", "door") and not (
@@ -446,7 +456,7 @@ def label(found: list[dict], actor: Person, scene: Scene, now: world.List) -> st
             words = "sleeps until morning"
         if kind == "say" and move.get("to") is None:
             words = "talks"
-        what, held = called(move.get("what")), now.find(move["what"]) if isinstance(move.get("what"), str) else None
+        what, held = f"the {move['adds']}" if move.get("adds") else called(move.get("what")), now.find(move["what"]) if isinstance(move.get("what"), str) else None
         if kind in ("take", "give") and held and held.amount > 1:
             many = min(sums[move["what"], move.get("to")] if kind == "give" else move.get("count") or 1, held.amount)
             what = f"{'all' if many == held.amount else f'{many} of the'} {held.amount} {held.name}"

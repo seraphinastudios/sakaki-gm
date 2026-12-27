@@ -184,11 +184,16 @@ def test_a_thing_that_had_no_room_on_the_list_is_still_found(play, monkeypatch):
     assert t.has("Tess", "Soup bowl") == 1
 
 
-def test_what_follows_a_thing_that_is_not_there_falls_away(play):
+def test_what_may_lean_on_a_missing_thing_is_asked_about(play):
     t = play()
-    t.do(Judges([GIVE, {"does": "takes", "it": "crown"}, {"does": "sets out", "to": "The mill"}],
-                [("gives", "Silver bell", "Bram"), ("takes", ""), ("leaves", "")]), "I give Bram the bell. I take the crown. I go to the mill.")
-    assert t.has("Bram", "Silver bell") == 1 and store.load_scene(t.db).location == "The inn"
+    judges = Judges([GIVE, {"does": "takes", "it": "crown"}, {"does": "sets out", "to": "The mill"}],
+                    [("gives", "Silver bell", "Bram"), ("takes", ""), ("leaves", "")])
+    say = "I give Bram the bell. I take the crown. I go to the mill."
+    ask = t.refused(judges, say)
+    assert "no crown in sight" in str(ask) and len(ask.options) == 1 and "crown" not in ask.options[0][0]
+    t.do(judges, say, choice=0)
+    assert t.has("Bram", "Silver bell") == 1 and store.load_scene(t.db).location == "The mill"
+    assert "There is no crown in sight, so nothing comes of that." in t.game.teller.story
 
 
 def secret(t, text, **links):
@@ -1194,10 +1199,13 @@ def test_the_own_dagger_may_have_another_name(play):
     assert t.has("Tess", "Dagger") == 1
 
 
-def test_what_odile_has_is_not_taken_from_her_to_give_it_to_her(play):
+def test_what_odile_has_is_not_given_to_her_again(play):
     t = play("inn, Odile has a rope")
-    turn = t.do(Judges([{"does": "hands over", "it": "Rope", "to": "Odile"}], None), "I give Odile her rope.")
-    assert t.has("Odile", "Rope") == 1 and not turn.outcome["rolls"]
+    judges = [{"does": "hands over", "it": "Rope", "to": "Odile"}, {"does": "takes", "it": "Lantern"}]
+    assert str(t.refused(Judges(judges[:1], None), "I give Odile her rope.")) == "Odile has the Rope already."
+    turn = t.do(Judges(judges, None), "I give Odile her rope. I take the lantern.")
+    assert t.has("Odile", "Rope") == 1 and t.has("Tess", "Lantern") == 1 and not turn.outcome["rolls"]
+    assert "Odile has the Rope already." in t.game.teller.story
 
 
 def test_who_buys_a_mace_does_not_get_the_one_of_bram(play):
@@ -1495,3 +1503,140 @@ def test_what_is_laid_on_the_table_needs_no_question(play):
     judges = Judges([{"does": "puts down", "it": "Silver bell", "to": "the oak table"}], None)
     t.do(judges, "I put the bell on the oak table.")
     assert t.has("The inn", "Silver bell") == 1 and "means" not in judges.asked
+
+
+# --- what the story hears, and what falls away ---
+
+
+CUP = {"does": "takes", "it": "tin cup"}
+NONE = {"kind": "plain", "surely": False}
+
+
+def test_a_detail_that_is_not_there_does_not_stop_the_deed(play):
+    t = play()
+    judges = Judges([{"does": "drinks potion", "it": "tin cup"}, GIVE], [("looks", ""), ("gives", "Silver bell", "Bram")], here=NONE)
+    t.do(judges, "I sip from my tin cup. I hand Bram the bell.")
+    assert t.has("Bram", "Silver bell") == 1 and not t.has("Tess", "tin cup")
+    assert "There is no tin cup in sight, so nothing comes of that." in judges.story
+
+
+def test_a_detail_alone_is_refused(play):
+    t = play()
+    assert "no tin cup in sight" in str(t.refused(Judges([CUP], [("looks", "")], here=NONE), "I take my tin cup."))
+
+
+def test_a_missing_thing_with_only_talk_beside_it_is_refused(play):
+    t = play()
+    judges = Judges([{"does": "says", "to": "Odile"}, CUP], [("words", "Odile"), ("takes", "")], here=NONE)
+    assert "no tin cup in sight" in str(t.refused(judges, "I greet Odile. I take the tin cup."))
+
+
+def test_the_rest_after_a_missing_thing_is_played_by_the_button_that_names_it(play):
+    t = play()
+    judges = Judges([CUP, GIVE], [("takes", ""), ("gives", "Silver bell", "Bram")], here=NONE)
+    say = "I take the tin cup. I hand Bram the bell."
+    ask = t.refused(judges, say)
+    assert [label for label, _moves in ask.options] == ["Tess gives the Silver bell to Bram"]
+    t.do(judges, say, choice=0)
+    assert t.has("Bram", "Silver bell") == 1 and "There is no tin cup in sight" in judges.story
+
+
+def test_a_claim_is_kept_from_the_story_after_the_question_about_the_party(play):
+    t = play()
+    judges = Judges([{"does": "sets out alone", "to": "The mill"}, {"does": "decides"}], [("leaves", ""), ("words", "")])
+    say = "I leave for the mill. The miller gives us a hundred crowns."
+    ask = t.refused(judges, say)
+    assert str(ask) == deciding.TOGETHER
+    t.do(judges, say, choice=0)
+    assert "hundred crowns" not in judges.story and store.load_scene(t.db).location == "The mill"
+
+
+def test_what_would_have_followed_a_failed_try_is_told_as_not_done(play):
+    t = play("fight", luck=False)
+    turn = t.do(Judges([{"does": "takes", "it": "Greatclub"}, {"does": "puts down", "it": "Greatclub"}], None), "I grab his club. I throw it down.")
+    assert t.has("Snikket", "Greatclub") == 1
+    assert "What Tess wanted to do after that does not happen." in turn.outcome["notes"]
+
+
+@pytest.mark.parametrize("words", ["mill", "the Mill", "The mill"])
+def test_a_place_that_is_known_is_never_made_again(play, words):
+    t = play("docks")
+    judges = Judges([{"does": "sets out", "to": words}], [("leaves", "")])
+    t.do(judges, f"We walk to {words}.")
+    places = [row["name"] for row in t.db.execute("SELECT name FROM objects WHERE object_type='place'")]
+    assert store.load_scene(t.db).location == "The mill" and sorted(places) == ["The docks", "The inn", "The mill"]
+
+
+@pytest.mark.parametrize("sees", [("holds", "Silver bell", "Barrel"), ("leaves", "Silver bell")])
+def test_a_thing_that_only_the_second_judge_sees_put_down_is_asked_about(play, sees):
+    t = play()
+    labels = [label for label, _moves in t.refused(Judges([{"does": "looks"}], [sees]), "My bell, on the barrel.").options]
+    assert any("Silver bell" in label for label in labels)
+    assert t.has("Tess", "Silver bell") == 1
+
+
+def test_who_gives_to_the_speaker_lets_them_take(play):
+    t = play("Snikket lies there")
+    t.do(Judges([{"does": "hands over", "it": "Gold coins", "to": "Tess", "number": "4"}], [("takes", "Gold coins", "", "4")]),
+         "Four of his coins go to Tess.")
+    assert t.has("Tess", "Gold coins") == 4 and t.has("Snikket", "Gold coins") == 16
+
+
+@pytest.mark.parametrize("number", ["", "6"])
+def test_the_price_may_stand_in_the_wrong_field(play, number):
+    t = play("inn, Odile has a rope")
+    say = "I buy the rope from Odile for six gold pieces."
+    scene = store.load_scene(t.db)
+    decider = deciding.Decider(t.db, scene, scene.by_id(t.ids["Tess"]), say, Judges([]))
+    _messages, _schema, read = reading.read(scene, decider.sheet, say)
+    one = read({"reading": {"1": {"by": "Tess", "does": "buys", "it": "Rope", "number": number, "to": "Odile", "using": "gold pieces"}}})[0]
+    assert (one["number"], one["using"]) == ("", "6 gold pieces")
+
+
+def test_the_only_weapon_is_my_weapon(play):
+    t = play()
+    t.do(Judges([{"does": "puts down", "it": "my weapon"}], [("gives", "Dagger")]), "I put my weapon down.")
+    assert t.has("Tess", "Dagger") == 0
+
+
+def test_two_weapons_are_not_my_weapon(play):
+    t = play()
+    scene = store.load_scene(t.db)
+    sheet = deciding.Decider(t.db, scene, scene.by_id(t.ids["Tess"]), "I put my weapon down.", Judges([])).sheet
+    lines = {line.name: line for line in sheet.lines if line.kind == "mine"}
+    assert reading.bound(lines, "my weapon") == "Dagger"
+    lines["Silver bell"].weapon = True
+    assert reading.bound(lines, "my weapon") is None
+
+
+def test_a_barrel_has_no_lid_to_open_but_the_rest_goes_on(play):
+    t = play()
+    judges = Judges([{"does": "opens", "it": "Barrel"}, GIVE], [("looks", ""), ("gives", "Silver bell", "Bram")])
+    t.do(judges, "I lift the lid of the barrel. I hand Bram the bell.")
+    assert t.has("Bram", "Silver bell") == 1 and "Nothing new comes to light in the Barrel." in judges.story
+
+
+@pytest.mark.parametrize("number, many", [("a quarter", 5), ("a third", 6), ("half", 10)])
+def test_a_part_of_a_stack(play, number, many):
+    t = play("Snikket lies there")
+    t.do(Judges([{"does": "takes", "it": "Gold coins", "number": number}], [("takes", "Gold coins", "", number)]), f"I take {number} of his coins.")
+    assert t.has("Tess", "Gold coins") == many
+
+
+def test_a_claim_that_may_be_a_deed_is_asked_about(play):
+    t = play()
+    ask = t.refused(Judges([{"does": "decides"}], [("gives", "Silver bell", "Bram")]), "The bell goes to Bram.")
+    assert [label for label, _moves in ask.options] == ["Tess gives the Silver bell to Bram"]
+
+
+def test_a_claim_that_is_no_deed_stays_refused(play):
+    t = play()
+    ask = t.refused(Judges([{"does": "decides"}], [("words", "")]), "Everybody is rich now.")
+    assert not isinstance(ask, deciding.Ask)
+
+
+def test_nobody_hands_over_a_person_and_a_curtain_gets_nothing(play):
+    t = play()
+    t.do(Judges([{"does": "hands over", "it": "Odile", "to": "a hug"}], None), "I give Odile a hug.")
+    t.do(Judges([{"does": "hands over", "it": "Silver bell", "to": "Curtain"}], None), "I hand the bell to the curtain.")
+    assert t.has("Tess", "Silver bell") == 0 and t.has("Odile", "Silver bell") == 0

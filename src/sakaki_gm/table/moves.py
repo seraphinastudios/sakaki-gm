@@ -171,7 +171,7 @@ class _Hand(Sight):
         if all(move["move"] == "claim" for move in moves):
             raise Cannot(rules.REFUSALS["declared result"].format(name=person.name))
         blows = 0
-        for move in moves:
+        for n, move in enumerate(moves):
             kind = move["move"]
             if kind == "strike" and isinstance(move.get("what"), str):
                 kind = "break"
@@ -187,6 +187,8 @@ class _Hand(Sight):
             blows += kind == "strike"
             self._answers(person, move, went is not False)
             if went is False and kind not in ("say", "search"):
+                if any(later["move"] not in FREE for later in moves[n + 1:]):
+                    self.outcome["notes"] = [f"What {person.name} wanted to do after that does not happen."]
                 break
 
     def fights(self) -> bool:
