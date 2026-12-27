@@ -1,6 +1,6 @@
 # One list of the whole world (design for the next update)
 
-Status: approved on 2026-12-25 and being built, see [the order](#pull-requests-in-order). Numbers 1 to 3 are done. It builds on the
+Status: approved on 2026-12-25 and being built, see [the order](#pull-requests-in-order). Numbers 1 to 5 are done, and number 6 is a trial behind `--by-list`. It builds on the
 [turn engine](turn-engine.md), [items and copies](item-instances.md) and the [web table](web-table.md). Names and numbers of the
 program as it is now are those of `eb0ebed`. Times and sizes marked "target" are aims that nobody has measured yet.
 
@@ -326,7 +326,6 @@ One question for one thing, a few examples, only what matters now, and "not on t
 | The reading: what is done, in the player's words? | the action, two last stories, who is here, ways | 1,600; today the referee's prompt may have 9,000 |
 | The second judge: what changes? | public list, the action, two last stories | 800 |
 | Looking up: what do these words mean? | public list, the action, the choices | 400, only when a name isn't found |
-| Which answer is right? | the last story, the list, both answers | 400, only when they differ |
 | How hard, which skill? | the move, the place, the person's manner | 400 |
 | What does this person do now? | the person with their notes and plan, the settled result | 400 |
 | Which secret does it touch? | only the secrets of this person or spot | 400 |
@@ -586,6 +585,7 @@ turns that leave something wrong in the world, and at most 90 of the 300 asked.
 |---|---|---|
 | understood rightly | 166 | 174 |
 | something wrong in the world | 41 | 22 |
+| misunderstood, but the world is right | 26 | 18 |
 | the player is asked | 49 | 55 |
 | refused | 18 | 31 |
 
@@ -598,6 +598,8 @@ old referee stays the one that plays unless `--by-list` is given. What is known 
 - **The buttons don't always fit.** Read by their labels, one of them said what the player meant in 33 of the 55 questions. Six of the others were about sentences that should have been refused.
 - **"Leaves for mill"** makes a new place called "mill" when The mill is not among the ways from here. It should lead to the mill.
 - **Somebody may hand a thing over because it was mentioned.** "What's behind that door, Odile?" brought the player the key. That was 6 of the 22.
+- **The story can hear too much after a button.** When one asks whether the whole party goes, a claim in the same sentence ("I find a golden crown there") reaches the storyteller. And when a
+  thing in the middle isn't there, the button names a blow after it that is then not struck, while the story hears of it. The list stays right in both cases.
 
 If number 6 misses its numbers, the game stays with the old referee, on top of the list and the check from number 2. The worst faults are cured by then.
 
