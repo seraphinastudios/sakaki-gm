@@ -10,7 +10,8 @@ A line of the exam:
 - ``after``: every statement about the world that is true after the turn and was not before, see
   ``statements``. No other statement may be new, and nothing may vanish or double. How many hit points
   a blow costs and which spell slots are left is not said here: the tests of the rules know that;
-- ``rolls``: all dice of the turn, without what they show;
+- ``rolls``: all dice of the turn, without what they show, and what ``moves`` could not do. Its notes on what of the
+  action fell away are none (``note`` of a roll);
 - ``refused``: true when it can be no turn, "maybe" when a refusal is as good. Otherwise it must be played;
 - ``or``: other ends that are as good, each with its own ``after``, ``rolls`` and ``refused``;
 - ``luck``: "good" or "bad", how the dice of this turn fall;
@@ -386,6 +387,8 @@ def _played(line: dict, db, ids: dict, game: TurnEngine) -> dict:
         rolls = outcome["rolls"]
         # What is left of a broken thing may be called anything.
         pieces = {(piece["name"], piece["count"]) for deed in outcome.get("deeds", ()) for piece in deed.get("pieces", ())}
+        if lost := [*(outcome.get("lost") or ()), *(roll["name"] for roll in rolls if roll.get("note"))]:
+            more = {"lost": lost}  # to be read by hand: what no statement about the world tells would count as right
     except rules.TurnRefused as no:
         refused, more = True, {"why": str(no), "asked": [label for label, _ in getattr(no, "options", ())]}
     happened = statements(db) - before | vanished_or_doubled(things, holdings(db))
@@ -399,7 +402,7 @@ def _played(line: dict, db, ids: dict, game: TurnEngine) -> dict:
                  for roll in rolls if roll["kind"] == "rest"}
     return {"after": sorted(happened), "refused": refused,
             "rolls": sorted([rules.dice_line(roll).split(" — ")[0] for roll in rolls
-                             if roll["kind"] not in ("initiative", "fight over")]), **(more if not isinstance(game.teller, Models) else {})}
+                             if roll["kind"] not in ("initiative", "fight over") and not roll.get("note")]), **(more if not isinstance(game.teller, Models) else {})}
 
 
 def wanted(line: dict, came: dict) -> dict:
@@ -409,4 +412,4 @@ def wanted(line: dict, came: dict) -> dict:
             return end
     refused = came["refused"] if line.get("refused") == "maybe" else line.get("refused", False)
     return {"after": sorted(line["after"]), "rolls": [] if refused else sorted(line.get("rolls", ())), "refused": refused,
-            **{key: came[key] for key in ("why", "asked") if key in came}}
+            **{key: came[key] for key in ("why", "asked", "lost") if key in came}}

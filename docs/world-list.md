@@ -188,11 +188,30 @@ A player's thing is not on the list. Code goes through these steps:
 
 1. Is it on the longer list of this place, cut from the question? Then it takes that.
 2. Does the hero, or somebody here, hold it? Then it says so: "Bram has the bell."
-3. Otherwise the Game Master AI gets one question: *Would this surely be here?* It sees the place's public text, its things and
-   the last two stories, and answers yes or no and the sort.
-4. **Only `plain` things can come in this way**, one for each action, without any powers. "I grab a mug" in an inn works. A key, money, a
-   weapon or a letter does not, whatever the model says.
+3. Otherwise the Game Master AI gets one question: *Is this an ordinary thing here?* It sees the place's public text, its things,
+   the last two stories and the action. It answers with the sort, where the thing is (here, the hero's own, or on somebody else), how well it
+   fits (every place like this has it, nobody would wonder, or it would be odd), and whether anybody still has it afterwards.
+4. **Only `plain` things can come in this way**, one of a kind, without any powers. "I grab a mug" in an inn works, and so do "I fetch a
+   candle and hand it to Bram" and "I put a pebble in my pocket". Code sets these limits, whatever the model says:
+   - Nothing with the English name of a weapon, armour, potion, key, money or letter in it, and nothing that is called somebody's: "the miller's ledger".
+     Code knows only these names. That a tiara is worth something, or that "his scarf" is on somebody, only the model can say.
+   - Gear that adventurers buy, such as a rope or a lantern, and whatever a player wants to buy: only where every place like this has it.
+   - If something hidden or worth something anywhere in the campaign shares a word with it, or a secret says the word for it, nothing comes
+     in: a hidden brass candlestick keeps every candlestick out. For a secret only the main word counts. The sentence is the one for what doesn't exist. Who asks for many things can
+     still notice that one ordinary thing is refused.
+   - The hero's own clothes and trifles are no entry. "I hang up my socks" is played and changes nothing. They can't be given away,
+     and nobody has a crowbar because they call it theirs.
+   - One thing is one thing, however often an action names it.
 5. Anything else gets one sentence, and no turn is lost: "There is no golden crown in sight. Look around, or ask somebody."
+
+Often only one part of an action names a thing that isn't there. Then the rest isn't refused with it:
+
+- The second judge saw only talk or looks in that part ("I sip from my cup"): the part falls away and the rest is played.
+- Otherwise a deed that follows may lean on it ("I hand Odile my ruby. I take her rope."): the player is asked whether to do only the rest.
+- No deed is left without it, or it was to be bought: it is refused as above.
+
+Nothing comes into the world in this way. A line beside the story says that the thing isn't there, and the story is told the same. The same goes for these:
+"Bram has the rope already", or that what should have followed a failed try does not happen.
 
 The sentence is the same whether the thing exists somewhere or not, so it gives no secret away. If the model wrongly calls a
 crown "plain", the hero has a worthless thing named crown. That is the point of "a name gives nothing".
@@ -329,7 +348,7 @@ One question for one thing, a few examples, only what matters now, and "not on t
 | How hard, which skill? | the move, the place, the person's manner | 400 |
 | What does this person do now? | the person with their notes and plan, the settled result | 400 |
 | Which secret does it touch? | only the secrets of this person or spot | 400 |
-| Would this surely be here? | the place, two last stories | 400 |
+| Is this an ordinary thing here? | the place, two last stories, the action | 500 |
 | What is left of it? / What is it most like? | the thing | 200 |
 | The story | who is here, what they hold, the settled results, earlier lines | 2,500 |
 | Story check | the results and the story's sentences | 1,000 |
@@ -590,16 +609,24 @@ turns that leave something wrong in the world, and at most 90 of the 300 asked.
 | refused | 18 | 31 |
 
 So it passes, and what it gets wrong does harm about half as often. The lead in what it understands is small. It is still far from the numbers above, so the
-old referee stays the one that plays unless `--by-list` is given. What is known to be weak:
+old referee stays the one that plays unless `--by-list` is given.
+
+Since then these faults are repaired. How much that brings has not been measured on new sentences yet:
+
+- One side detail that isn't on the list, such as a cup, no longer refuses the whole sentence. "Four coins go to me" is understood, and so are "my weapon"
+  when the hero has one, a quarter of a stack, and a price that the model wrote into the wrong field.
+- "Leaves for mill" leads to The mill and makes no second place. A button names a place only when the party knows it, and when two known places fit, the player is asked.
+- The story hears what is played and not more: no claim after the question whether the whole party goes, no blow behind a thing that isn't there, no second handing over.
+- Nobody hands a thing over because it was mentioned ("What's behind that door, Odile?" brought the key). Before anything changes hands, a second small question looks at the player's words alone:
+  do they ask for this thing? A no stops it, and without an answer it goes on. A joke or a bet can still get through ("your mother wants her club back").
+  Two other ways were tried and were worse. With a fixed choice for what the player wants, the model took "to get a thing" for mere talk too. Comparing names lost "Can I have it?" and "Drop your weapon!".
+- A bell that the second judge sees held on a barrel counts as put down there, so the player is asked when the reading saw only looks.
+
+What is known to be weak:
 
 - **It understands 58 of 100**, and 95 are the aim.
-- **It refuses about 10 of 100**, and 3 are the aim. Often one side detail that is not on the list, such as a cup, refuses the whole sentence. "Four coins go to me" is refused too, and so is a
-  purchase when the model writes the price into the field for the number.
+- **It refuses about 10 of 100**, and 3 are the aim. That was before the repairs above.
 - **The buttons don't always fit.** Read by their labels, one of them said what the player meant in 33 of the 55 questions. Six of the others were about sentences that should have been refused.
-- **"Leaves for mill"** makes a new place called "mill" when The mill is not among the ways from here. It should lead to the mill.
-- **Somebody may hand a thing over because it was mentioned.** "What's behind that door, Odile?" brought the player the key. That was 6 of the 22.
-- **The story can hear too much after a button.** When one asks whether the whole party goes, a claim in the same sentence ("I find a golden crown there") reaches the storyteller. And when a
-  thing in the middle isn't there, the button names a blow after it that is then not struck, while the story hears of it. The list stays right in both cases.
 
 If number 6 misses its numbers, the game stays with the old referee, on top of the list and the check from number 2. The worst faults are cured by then.
 
@@ -625,5 +652,5 @@ If number 6 misses its numbers, the game stays with the old referee, on top of t
 4. A hero gets something from another player's hero only when that player gives it.
 5. Added on 2026-12-26: the search is a fixed part of the table. It is brought up to date after every turn and made from the campaign's own database.
 
-Taken as defaults, easy to change: plain things that would surely be there may be added when a player reaches for them, and
+Taken as defaults, easy to change: plain things that are ordinary there may be added when a player reaches for them, and
 old campaigns get their list by themselves, so play goes on at once.

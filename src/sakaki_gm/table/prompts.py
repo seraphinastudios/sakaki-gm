@@ -1682,6 +1682,25 @@ def _thing_itself(name: str) -> tuple[set[str], str]:
     return _thing_words(itself), main[-1] if main else ""
 
 
+_WHERE = re.compile(r"\b(?:from|in|on|at|with|under|near|behind|by|beside|over|above|below|between|against|inside|outside|around|for|to|next|made|that|which)\b", re.IGNORECASE)
+
+
+def one_of(text) -> set[str]:
+    """The words of a text and what each may be for one thing: "axes" also as "axe" and "ax". To see whether two texts share a word."""
+    words = set(_words(text))
+    return words | {word[:-len(end)] + one for word in words for end, one in (("s", ""), ("es", ""), ("ies", "y")) if word.endswith(end) and len(word) > len(end) + 1}
+
+
+def itself(words: str) -> str:
+    """The words for a thing without where it is or what it is for: "old candlestick" for "old candlestick near the window"."""
+    return _WHERE.split(words)[0]
+
+
+def main_words(words: str) -> list[set[str]]:
+    """What a thing is, without how it looks: "candlestick" for "old brass candlesticks", "pair" and "boot" for "a pair of boots"."""
+    return [one_of(part[-1]) for text in re.split(r"\bof\b", itself(words), flags=re.IGNORECASE) if (part := _words(text))]
+
+
 def _meant_thing(things: list[dict], name: str) -> dict | None:
     """The one of these things that is meant: "lantern" and "old brass lantern" are the brass
     lantern, "lantern oil" is not. Of two that fit as well, the one that everybody sees."""
@@ -2655,7 +2674,6 @@ def what_happened(outcome: dict, facts: list[str]) -> list[str]:
     lines += [f"{name} is on their feet and nobody's captive, so {name} is not taken along"
               f"{' and stays behind' if outcome['move_to'] else ''}." for name in outcome.get("not_along", ())]
     lines += outcome.get("told", ())
-    lines += [f"There is no {thing} in sight, so nothing comes of that." for thing in outcome.get("lost") or ()]
     if change := outcome.get("party_change"):
         lines.append(_PARTY_CHANGES[change["change"]].format(**change))
     # They arrive first when somebody meets them there; otherwise they leave last.

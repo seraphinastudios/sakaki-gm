@@ -172,8 +172,9 @@ class TurnEngine:
         self.later = None
         # Whether the judges pick moves over the list, or the referee of before decides.
         self.by_list = False
-        # The buttons that wait for a player: who, the action, what each of them does, which hero does it, and whether they teach what was meant.
-        self._choices: dict[int, tuple[str, list, int, str | None, bool]] = {}
+        # The buttons that wait for a player: who, the action, what each of them does, which hero does it, the action without claims,
+        # what the story has to hear, and whether they teach what was meant.
+        self._choices: dict[int, tuple[str, list, int, str | None, list[str], bool]] = {}
         self._check: Question | None = None
         self.emit = emit
         self.rng = rng or random.SystemRandom()
@@ -229,8 +230,8 @@ class TurnEngine:
                 actor, verdict = self._by_list(scene, actor, set(controls), action, choice)
                 actor_id = actor.id
                 outcome = moves.play(self.db, scene, actor, verdict["moves"], self.rng, combat.carry_on,
-                                     companions.plan(scene, self.teller))
-                outcome["does"], outcome["lost"] = verdict["does"], verdict["lost"]
+                                     companions.plan(scene, self.teller), verdict["notes"])
+                outcome["does"] = verdict["does"]
             else:
                 verdict = prompts.uses_what_is_gone(scene, actor, mine, action, store.given_away(self.db, actor.id))
                 if not verdict:
@@ -255,7 +256,7 @@ class TurnEngine:
         decider = deciding.Decider(self.db, scene, actor, action, self.teller, self.asks_twice, controls)
         waiting, taught = self._choices.pop(actor.id, None), ""
         if choice is not None:
-            said, options, hero, does, unclear = waiting or ("", [], 0, None, False)
+            said, options, hero, does, notes, unclear = waiting or ("", [], 0, None, [], False)
             who = scene.by_id(hero)
             if said != action or not 0 <= choice < len(options) or who is None or hero not in {actor.id, *controls}:
                 raise TurnRefused("Things have changed since. Please say it again.")
@@ -263,6 +264,7 @@ class TurnEngine:
             taught = options[choice][0] if unclear and len(options) > 1 else ""  # a single one was no choice
             if who is not actor:
                 decider = deciding.Decider(self.db, scene, who, action, self.teller, self.asks_twice)
+            decider.notes = [*notes]
             # The story follows the button, not the unclear text. For talk and tries it needs the words too.
             deed = any(move["move"] not in (*moves.FREE, "try") for move in found) or all(move["move"] == "look" for move in found)
             decider.does = f"{options[choice][0]}." if deed else does
@@ -271,11 +273,11 @@ class TurnEngine:
         try:
             if choice is None:
                 found = decider.decide()
-            done = decider.finish(found)
+            done = decider.finish(found, choice is not None)
         except deciding.Ask as ask:
-            self._choices[actor.id] = action, ask.options, decider.actor.id, decider.does, str(ask) != deciding.TOGETHER
+            self._choices[actor.id] = action, ask.options, decider.actor.id, decider.does, decider.notes, str(ask) != deciding.TOGETHER
             raise
-        return decider.actor, {**prompts.no_verdict(""), "moves": done, "does": decider.does, "lost": decider.lost, "taught": taught}
+        return decider.actor, {**prompts.no_verdict(""), "moves": done, "does": decider.does, "notes": decider.notes, "taught": taught}
 
     def _as_if_here(self, actor, who, action: str) -> bool:
         """Whether the action talks to somebody who is at another place. A short question, asked

@@ -8,7 +8,7 @@ how many. Small questions may add to it, always with fixed choices:
   rolled, except where the rules below want it.
 - ``pieces`` (name and count) and ``strength``, for breaking. ``like``: a key of ``LIKE``, for making.
 - ``finds``: what a search brings to light, or ``facts``: which secrets are told, by their ids.
-- ``adds``: the name of a plain thing that a player reaches for and that would surely be here.
+- ``adds``: the name of a plain thing that a player reaches for and that is ordinary here.
 - ``does``: what others do in answer, as pairs of a person's id and one of ``ANSWERS``; ``asks`` is
   the thing that they hand over.
 
@@ -69,11 +69,14 @@ def still(db, deeds: list[dict]) -> list[dict]:
         return [deed for deed in deeds if _done(db, deed)]
 
 
-def play(db, scene: Scene, actor: Person, moves: list[dict], rng, then=None, plans=None) -> dict:
+def play(db, scene: Scene, actor: Person, moves: list[dict], rng, then=None, plans=None, notes=()) -> dict:
     """What comes of an action: like ``rules.resolve``, and the ``deeds`` that change the list.
+    ``notes`` say what of the action falls away. The player reads them beside the story, too.
     Raises ``TurnRefused`` when nothing of it can be. Then no turn is lost."""
     hand = _Hand(db, scene, rules.Run(scene, rng, plans))
     hand.outcome |= {"deeds": [], "leaves": []}
+    for note in notes:
+        hand.run.add(actor, "no target", name=note, note=True)
     with _on_trial(db):
         try:
             hand.do(actor, [_read(move) for move in moves[:MOST]])
@@ -144,11 +147,17 @@ class Sight:
         who = self.holder(held)
         if who is person:
             return True
+        if self.covered(held):
+            return False
+        return who.visible if who else self.now.root(held.holder) == f"at {self.now.party}"
+
+    def covered(self, held: world.Held | None) -> bool:
+        """Whether it is hidden, or in something that is."""
         while held:
             if held.hidden:
-                return False
-            root, held = held.holder, self.now.find(held.holder)
-        return who.visible if who else root == f"at {self.now.party}"
+                return True
+            held = self.now.find(held.holder)
+        return False
 
 
 class _Hand(Sight):
@@ -171,7 +180,7 @@ class _Hand(Sight):
         if all(move["move"] == "claim" for move in moves):
             raise Cannot(rules.REFUSALS["declared result"].format(name=person.name))
         blows = 0
-        for move in moves:
+        for n, move in enumerate(moves):
             kind = move["move"]
             if kind == "strike" and isinstance(move.get("what"), str):
                 kind = "break"
@@ -187,6 +196,8 @@ class _Hand(Sight):
             blows += kind == "strike"
             self._answers(person, move, went is not False)
             if went is False and kind not in ("say", "search"):
+                if any(later["move"] not in FREE for later in moves[n + 1:]):
+                    self.run.add(person, "no target", name=f"What {person.name} wanted to do after that does not happen.", note=True)
                 break
 
     def fights(self) -> bool:
@@ -244,7 +255,7 @@ class _Hand(Sight):
         self.now = world.look(self.db, self.scene.people)
         # When only a part went away, the next move means the part that the acting hero has.
         if not more.get("new") or self.holder(self.now.find(after)) is self.actor:
-            self.became[next((old for old, new in self.became.items() if new == thing), thing)] = after
+            self.became.update(dict.fromkeys([old for old, new in self.became.items() if new == thing] or [thing], after))
         for one in self.scene.people:  # a fight goes on with what everybody holds by now
             if one.id in (person.id, more.get("who"), more.get("to", {}).get("person")):
                 one.items = get_character_items(self.db, one.id)
@@ -321,6 +332,7 @@ class _Hand(Sight):
         """It lies here before the move, so that this can take, break or use it."""
         what = "with" if move["what"] is not None else "what"
         move[what] = self.change(person, "add", [], thing=_new(), name=move["adds"][:60], place=self.now.place)
+        self.became[called_new(move["adds"])] = move[what]  # a later move of the same action means this one
         if what == "with" or move["move"] in ("use", "give", "make"):
             self.pass_on(person, self.held(move[what]), 1, {"person": person.id}, [person.id, " picks up"])
 
@@ -584,6 +596,9 @@ class _Hand(Sight):
         place = " ".join(move["to"].split()) if isinstance(move["to"], str) else ""
         if not place or self.now.find(place) or place in self.now.states or not person.party:
             raise Cannot(f"{person.name} needs to know where to go.")
+        # A place that they only heard of is no second one, and no button may say that it exists.
+        same = world.called(place, (*self.scene.exits, *self.scene.been)) or world.called(place, self.scene.places)
+        place = same[0] if len(same) == 1 else place
         door = next((d for d in self.scene.doors if world._same(d["to"]) == world._same(place)
                      and self.now.states.get(d["id"]) == "locked"), None)
         if door:
@@ -623,6 +638,11 @@ _DO = {
 }
 MOVES = tuple(_DO)
 _HOW = {"open": ("opens", "open"), "close": ("closes", "closed"), "unlock": ("unlocks", "closed"), "lock": ("locks", "locked")}
+
+
+def called_new(words: str) -> str:
+    """What a move calls a thing that an earlier one of the same action brings in. A button shows it as it is."""
+    return f"the {words}"
 
 
 def _new() -> str:

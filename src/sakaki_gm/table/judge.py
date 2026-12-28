@@ -229,6 +229,7 @@ def _led(raw: dict, scene: Scene, action: str) -> dict:
 
 
 # Kinds of weapons that the table of the rules has only as a part of a name.
+WORTH = _WORTH
 WEAPONS = _WEAPONS | {"bow", "axe", "knife"}
 
 

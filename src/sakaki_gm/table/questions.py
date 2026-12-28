@@ -33,6 +33,7 @@ class Line:
     more: str = ""
     group: str = ""
     holds: bool = False  # a chest, and not a counter: what is laid there just lies here
+    weapon: bool = False
 
 
 @dataclass
@@ -101,6 +102,8 @@ def sheet(scene: Scene, now: world.List, actor: Person, action: str) -> Sheet:
                 loose.append(Line(held.thing, held.name, "theirs", ", ".join(more), f"{who.name} holds", bool(state)))
         else:
             loose.append(Line(held.thing, held.name, "here", ", ".join(more), "here", bool(state)))
+    for line in loose:
+        line.weapon = bool(now.find(line.ref).powers.get("weapon"))
     loose += [Line(d["id"], d["name"], "door", now.states.get(d["id"], ""), "here")
               for d in scene.doors if d["id"] in now.states]
     loose += [Line(name, name, "spell", "", f"{actor.name}'s spells") for name in actor.spells]
@@ -129,12 +132,15 @@ _NUMBERS = ("one", "two", "three", "four", "five", "six", "seven", "eight", "nin
             "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen", "twenty")
 
 
+_FRACTIONS = {"half": 2, "a half": 2, "a third": 3, "one third": 3, "quarter": 4, "a quarter": 4}  # "the third" is one of them
+
+
 def _count(text: str) -> int | str:
     """A number, or a word that ``how_many`` turns into one: -5 is all but five. "?" for what can't be read."""
     if text.startswith(("all but ", "all except ")):
         kept = _count(text.split()[-1])
         return -kept if isinstance(kept, int) else "?"
-    if text in ("all", "half"):
+    if text in ("all", *_FRACTIONS):
         return text
     if text in _NUMBERS:
         return _NUMBERS.index(text) + 1
@@ -147,7 +153,7 @@ def how_many(count: int | str | None, amount: int) -> int | str | None:
     """"All", "half" and "all but five" of so many. "?" when that leaves nothing."""
     if isinstance(count, int) and count < 0:
         return amount + count if amount + count > 0 else "?"
-    return {"all": amount, "half": max(amount // 2, 1)}.get(count, count)
+    return amount if count == "all" else max(amount // _FRACTIONS[count], 1) if count in _FRACTIONS else count
 
 
 class _Hand:
@@ -192,7 +198,7 @@ def settle_counts(found: list[dict], actor: Person, now: world.List) -> list[dic
             if kind == "give" and hand:
                 if not hand.left and not isinstance(count, int) and to in given:
                     continue  # "I give them to Bram. All of them."
-                count = how_many(count, hand.whole if count == "half" else hand.left)
+                count = how_many(count, hand.whole if count in _FRACTIONS else hand.left)
             else:
                 count = how_many(count, many)
             if count == "?" and (many == 1 or kind not in ("take", "give")):
@@ -272,9 +278,13 @@ def read_parts(raw, listed: Sheet, many: int) -> dict[int, tuple]:
         if not isinstance(one, dict) or one.get("does") not in _KINDS:
             raise InvalidAnswer(f'Part {number} needs a "does", one of: {", ".join(_KINDS)}.')
         kind, it, to = one["does"], listed.at(one.get("it")), listed.at(one.get("to"))
-        does, effect = _KINDS[kind], ()
         person = next((line for line in (it, to) if line and line.kind == "person" and line.ref != listed.actor.id), None)
         thing = next((line for line in (it, to) if line and line.kind in _THINGS), None)
+        # A bell held on the barrel, or a mace left in the corner: their hands are free of it.
+        if thing and thing is it and it.kind == "mine" and (
+                kind == "holds" and to and to.kind in _THINGS and to is not it or kind == "leaves" and not (to and to.kind == "way")):
+            kind = "gives"
+        does, effect = _KINDS[kind], ()
         if kind in ("leaves", "sleeps"):
             effect = (does,)
         elif kind == "takes" and thing and thing.kind not in ("mine", "door") and not (
@@ -446,7 +456,7 @@ def label(found: list[dict], actor: Person, scene: Scene, now: world.List) -> st
             words = "sleeps until morning"
         if kind == "say" and move.get("to") is None:
             words = "talks"
-        what, held = called(move.get("what")), now.find(move["what"]) if isinstance(move.get("what"), str) else None
+        what, held = f"the {move['adds']}" if move.get("adds") else called(move.get("what")), now.find(move["what"]) if isinstance(move.get("what"), str) else None
         if kind in ("take", "give") and held and held.amount > 1:
             many = min(sums[move["what"], move.get("to")] if kind == "give" else move.get("count") or 1, held.amount)
             what = f"{'all' if many == held.amount else f'{many} of the'} {held.amount} {held.name}"
@@ -473,12 +483,19 @@ _ANSWER = """You play WHO in a D&D game, and nobody else. What does WHO do now, 
 "nothing": goes on, or only talks. "strikes back": attacks. "leaves": goes away from here. "comes along": joins the party for good, only if asked to.
 "gives up": surrenders. "hands it over": only when NAME asks to get a thing and WHO gives it, not when NAME asks for its price or offers to buy it; then "thing" is what they give, else "nothing".
 First "asked_for": what thing NAME wants to get from WHO, or "nothing". "number": how many of it WHO gives, such as "1", "5" or "all"."""
+_ASKS = """A D&D game. Does NAME ask WHO for the THING? Answer in JSON.
+"wants": what NAME wants of WHO, in a few words. "asks": true only if WHO is to hand NAME the THING or to drop it, for good or for a while. NAME may call it "it",
+or by another word, or spell it wrong, or want all that WHO has. false for a question about something else, for talk, a joke, a threat, an offer, or if NAME wants another thing."""
 _SECRET = """A player of a D&D game asks about something or looks for it. Would one of these SECRETS answer that? Answer in JSON.
 "looks_for": what the player wants to know or to find, in a few words. "secret": the number of the secret that is about just that, else 0.
 One word in common is not enough: who asks for a rope does not ask about a rope bridge."""
-_THERE = """A D&D game. The player reaches for something that nobody has mentioned. Would it surely be here, in this place, now? Answer in JSON.
-"kind": what it is. plain: furniture, dishes, tools, stones, wood, rope, food, cloth. Coins, jewels, crowns, weapons, armour, keys, potions, healing drinks, letters, maps
-and all that is rare or worth something are not plain. "surely": true only for a plain thing that every place like this has."""
+_THERE = """A D&D game. The player reaches for a THING that is on no list. Is it an ordinary thing that can be here, in this place, now? Answer in JSON.
+"kind": what it is. plain: furniture, dishes, tools, stones, wood, rope, food, cloth, clothes. nothing: no thing that a hand can hold, such as a hug, a look or a part of the body.
+magic: a wand, or whatever can do more than its like. Coins, jewels, crowns, silver, weapons, armour, keys, potions, poison, letters, maps and all that is rare or worth something are not plain.
+"own": true only if the text says that it was NAME's own before: "I dry my shoes", "I drop my comb". false for what NAME only now takes, finds, fetches or puts into a pocket.
+"where": somebody: on the body, in the clothes, the bag or the hand of somebody else. here: anywhere else, or the text does not say.
+"fits": how well it fits this place, whatever the text says. always: every place like this has it. usual: nobody would wonder to see it here: a ladder in a barn. odd: people would wonder: a harp in a barn.
+"after": where it is when NAME is done. kept: NAME or somebody else has it, or it was only used. gone: put into a fire, eaten, or left behind here."""
 _LEFT = """Something breaks in a D&D game. What is left of it? Answer in JSON.
 "made_of": of all it is made of, what breaks first: a lantern is fragile. fragile (glass, clay, cloth, paper), wood (also rope and leather), stone, iron (all metal).
 "pieces": one to four kinds of plain pieces with how many of each, such as "table leg" 4 and "half of a table top" 2. Short names, one thing each."""
@@ -532,6 +549,18 @@ def what_now(name: str, who: Person, happened: str, things: list[tuple[str, str]
                              "thing": prompts._choice((NOTHING, *has))}), read)
 
 
+def asks_for(name: str, who: Person, thing: str, action: str) -> tuple:
+    """Whether the player really asks for the thing that somebody is about to hand over. Reads into yes or no."""
+    def read(raw) -> bool:
+        if not isinstance(raw, dict) or not isinstance(raw.get("asks"), bool):
+            raise InvalidAnswer('"asks" must be true or false.')
+        return raw["asks"]
+
+    return ([{"role": "system", "content": _ASKS.replace("NAME", name).replace("WHO", who.name)},
+             {"role": "user", "content": f"THE THING: {who.name}'s {thing}\n\n{name.upper()} WRITES\n{action}"}],
+            prompts._object({"wants": {"type": "string"}, "asks": {"type": "boolean"}}), read)
+
+
 def which_secret(action: str, secrets: list[tuple[str, str]]) -> tuple:
     """Which of these secrets, by id and text, a talk or a search touches. Reads into its id or None."""
     def read(raw) -> str | None:
@@ -545,20 +574,28 @@ def which_secret(action: str, secrets: list[tuple[str, str]]) -> tuple:
             prompts._object({"looks_for": {"type": "string"}, "secret": {"type": "integer", "enum": list(range(len(secrets) + 1))}}), read)
 
 
-def surely_here(scene: Scene, words: str) -> tuple:
-    """Whether a thing that is on no list is so plain that it would be here. Reads into yes or no:
-    whatever is worth something never comes in this way."""
-    def read(raw) -> bool:
-        if not isinstance(raw, dict) or not isinstance(raw.get("surely"), bool):
-            raise InvalidAnswer('"surely" must be true or false.')
-        return raw["surely"] and raw.get("kind") == world.PLAIN
+def ordinary(scene: Scene, name: str, action: str, words: str) -> tuple:
+    """Whether a thing that is on no list is so ordinary that it can be here. Reads into three: how it fits,
+    "always", "usual" or "" for what does not come in this way (it is worth something, or somebody else has it on them);
+    whether it is only clothes or a trifle that the hero had before; and whether somebody still has it afterwards."""
+    kinds, wheres, fits, ends = (world.PLAIN, "nothing", "magic", *world.WEIGHTY), ("here", "somebody"), ("always", "usual", "odd"), ("kept", "gone")
+
+    def read(raw) -> tuple[str, bool, bool]:
+        if not isinstance(raw, dict) or not isinstance(raw.get("own"), bool) or not all(
+                raw.get(key) in known for key, known in (("kind", kinds), ("where", wheres), ("fits", fits), ("after", ends))):
+            raise InvalidAnswer('"kind", "own", "where", "fits" and "after" must each be one of their choices.')
+        here = raw["where"] == "here"
+        return (raw["fits"] if here and raw["kind"] == world.PLAIN and raw["fits"] != "odd" else "",
+                raw["own"] and here and raw["kind"] in (world.PLAIN, "nothing"), raw["after"] == "kept")  # a sleeve is no thing to hold
 
     told = prompts.newest([line["message"] for line in scene.lines if line["speaker"] == "GM"][-2:], 1200)
     place = prompts._cut((scene.place or {}).get("public"), 400)
     seen = ", ".join(prompts.around(scene.things))
-    return ([{"role": "system", "content": _THERE},
-             {"role": "user", "content": f"PLACE: {scene.location}. {place}\nHERE: {seen or '(nothing noted)'}\nSTORY\n{told or '(nothing yet)'}\n\nTHE THING: {words}"}],
-            prompts._object({"kind": prompts._choice((world.PLAIN, *world.WEIGHTY)), "surely": {"type": "boolean"}}), read)
+    wrote = prompts._cut(" ".join(action.split()), 600)
+    return ([{"role": "system", "content": _THERE.replace("NAME", name)},
+             {"role": "user", "content": f"PLACE: {scene.location}. {place}\nHERE: {seen or '(nothing noted)'}\nSTORY\n{told or '(nothing yet)'}\n\n"
+                                         f"{name.upper()} WRITES\n{wrote}\n\nTHE THING: {words}"}],
+            prompts._object({"kind": prompts._choice(kinds), "own": {"type": "boolean"}, "where": prompts._choice(wheres), "fits": prompts._choice(fits), "after": prompts._choice(ends)}), read)
 
 
 def what_is_left(name: str) -> tuple:

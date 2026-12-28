@@ -102,6 +102,8 @@ def main():
             for asked, answer in kept.items():
                 print(f"      {asked} -> {json.dumps(answer['said'], ensure_ascii=False)}")
     print(f"\n{len(played)} sentences: " + ", ".join(f"{count} {kind}" for kind, count in counts.most_common()))
+    lost = sorted({f"{line['name']} ({' '.join(came['lost'])})" for line, came, *_ in played if came.get("lost") and came == exam.wanted(line, came)})
+    print(f"   {len(lost)} counted as right although a part fell away, to be read by hand: {'; '.join(lost)}")
     print(f"   {len(harm)} left the world other than it should be: {', '.join(sorted(set(harm)))}")
     for what in sorted({what for what, _ in seconds}):
         took = sorted(value for kind, value in seconds if kind == what)

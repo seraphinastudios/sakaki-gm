@@ -77,6 +77,12 @@ def _same(name) -> str:
     return " ".join(str(name or "").split()).casefold()
 
 
+def called(name: str, places: Iterable[str]) -> list[str]:
+    """Which of these places have this name, with or without "the": "mill" is The mill."""
+    return [place for place in {_same(place): place for place in places}.values()
+            if _same(place).removeprefix("the ") == _same(name).removeprefix("the ")]
+
+
 # --- places ------------------------------------------------------------------
 
 
@@ -704,7 +710,7 @@ def change(db, what: dict) -> str | None:
         _hide(db, what["thing"], False)
         return what["thing"]
     elif do == "add":
-        # Something plain that would surely be here, because a player reaches for it. It has no powers.
+        # Something plain that is ordinary here, because a player reaches for it. It has no powers.
         thing = _new_object(db, what["thing"], what["name"], "item_instance")
         db.execute("UPDATE objects SET properties=? WHERE object_id=?", (_dump({"sort": PLAIN}), thing))
         _link(db, _holder(db, {"place": what["place"]}), thing, 1)
