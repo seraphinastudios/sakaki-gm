@@ -295,14 +295,14 @@ class Decider:
         """What is missing in a move and in one before it: that is one and the same thing, however often it is named."""
         firsts, again = [], {}
         for move in found:
-            what = prompts.main_words(move["words"])[:1] if move["move"] == "missing" else []
-            first = next((one for said, one in firsts if what and said & what[0]), None)
+            what = prompts.main_words(move["words"]) if move["move"] == "missing" else []
+            first = next((one for said, one in firsts if what and all(a & b for a, b in zip(said, what))), None)  # "cup" is the cup of tea, wine is no water
             if first:
                 again[id(move)] = first
                 if move["for"] != "take" and (move["for"] != "give" or move.get("to") is not None):
                     first["passed_on"] = True  # so somebody still has it, whatever is said of its end
             elif what:
-                firsts.append((what[0], move))
+                firsts.append((what, move))
         return again
 
     def comes_in(self, move: dict, how: str, own: bool, kept: bool) -> None:
@@ -330,10 +330,10 @@ class Decider:
 
     def elsewhere(self, words: str) -> bool:
         """Whether something hidden or worth something, wherever it is, shares a word with this, or a secret says what this is.
-        Then there is no second one, and the player hears the same as for what doesn't exist."""
+        Coins are refused by their name, and "Gold pieces" keep no piece of bread out. Then there is no second one, and the player hears the same as for what doesn't exist."""
         any_word, what = prompts.one_of(prompts.itself(words)) - {"of", "the", "a", "an", "and"}, set().union(*prompts.main_words(words))
         return any(what & prompts.one_of(text) for text in self.scene.facts.values()) or any(
-            any_word & prompts.one_of(held.name) and (held.sort != world.PLAIN or self.sight.covered(held) or self.sight.shut_in(held)) for held in self.now.things)
+            any_word & prompts.one_of(held.name) and held.sort != "money" and (held.sort != world.PLAIN or self.sight.covered(held) or self.sight.shut_in(held)) for held in self.now.things)
 
     def nothing_of(self, move: dict) -> str:
         words = self.bare(move["words"]) or "such thing"

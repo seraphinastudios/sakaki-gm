@@ -197,7 +197,7 @@ A player's thing is not on the list. Code goes through these steps:
      Code knows only these names. That a tiara is worth something, or that "his scarf" is on somebody, only the model can say.
    - Gear that adventurers buy, such as a rope or a lantern, and whatever a player wants to buy: only where every place like this has it.
    - If something hidden or worth something anywhere in the campaign shares a word with it, or a secret says the word for it, nothing comes
-     in: a hidden brass candlestick keeps every candlestick out. The sentence is the one for what doesn't exist. Who asks for many things can
+     in: a hidden brass candlestick keeps every candlestick out. For a secret only the main word counts. The sentence is the one for what doesn't exist. Who asks for many things can
      still notice that one ordinary thing is refused.
    - The hero's own clothes and trifles are no entry. "I hang up my socks" is played and changes nothing. They can't be given away,
      and nobody has a crowbar because they call it theirs.

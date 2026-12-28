@@ -1990,6 +1990,22 @@ def test_a_candle_is_one_however_often_it_is_named(play):
     assert turn.dice == ["Bram has the candle, not Tess."] and t.has("Bram", "candle") == 1 and len(entry(t, "candle")) == 1
 
 
+def test_wine_and_water_are_two_bottles_and_a_cup_of_tea_is_the_cup(play):
+    t = play()
+    t.do(Judges([{"does": "takes", "it": "bottle of wine"}, {"does": "hands over", "it": "bottle of water", "to": "Bram"}], [("takes", ""), ("gives", "", "Bram")], here=USUAL),
+         "I take a bottle of wine. I give Bram a bottle of water.")
+    assert t.has("Tess", "bottle of wine") == t.has("Bram", "bottle of water") == 1 and not t.has("Bram", "bottle of wine")
+    t.do(Judges([{"does": "takes", "it": "cup of tea"}, {"does": "hands over", "it": "the cup", "to": "Bram"}], [("takes", ""), ("gives", "", "Bram")], here=USUAL),
+         "I take a cup of tea. I give Bram the cup.")
+    assert t.has("Bram", "cup of tea") == 1 and not entry(t, "cup")
+
+
+def test_gold_pieces_keep_no_piece_of_bread_out(play):
+    t = play()
+    t.do(Judges([{"does": "takes", "it": "piece of bread"}], [("takes", "")], here=USUAL), "I take a piece of bread.")
+    assert t.has("Tess", "piece of bread") == 1
+
+
 def test_a_log_that_is_taken_and_ends_in_the_fire_is_gone(play):
     t = play()
     judges = Judges([{"does": "takes", "it": "log"}, {"does": "looks"}, {"does": "puts down", "it": "log", "to": "fire"}], [("takes", ""), ("looks", ""), ("looks", "")], here={**USUAL, "after": "gone"})
