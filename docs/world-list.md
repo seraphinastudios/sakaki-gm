@@ -193,11 +193,15 @@ A player's thing is not on the list. Code goes through these steps:
    fits (every place like this has it, nobody would wonder, or it would be odd), and whether anybody still has it afterwards.
 4. **Only `plain` things can come in this way**, one of a kind, without any powers. "I grab a mug" in an inn works, and so do "I fetch a
    candle and hand it to Bram" and "I put a pebble in my pocket". Code sets these limits, whatever the model says:
-   - No weapon, potion, key, money or letter by its name, and nothing that somebody else has on them. What is in Odile's apron is not "here".
+   - Nothing with the English name of a weapon, armour, potion, key, money or letter in it, and nothing that is called somebody else's.
+     Code knows only these names. That a tiara is worth something, or that "his scarf" is on somebody, only the model can say.
    - Gear that adventurers buy, such as a rope or a lantern, and whatever a player wants to buy: only where every place like this has it.
-   - If something of that name is hidden or worth something anywhere in the campaign, or a secret speaks of it, no second one comes in.
+   - If something of that kind is hidden or worth something anywhere in the campaign, or a secret has the word, no second one comes in: a
+     hidden brass candlestick keeps every candlestick out. The sentence is the one for what doesn't exist. Who asks for many things can
+     still notice that one ordinary thing is refused.
    - The hero's own clothes and trifles are no entry. "I hang up my socks" is played and changes nothing. They can't be given away,
      and nobody has a crowbar because they call it theirs.
+   - One thing is one thing, however often an action names it.
 5. Anything else gets one sentence, and no turn is lost: "There is no golden crown in sight. Look around, or ask somebody."
 
 Often only one part of an action names a thing that isn't there. Then the rest isn't refused with it:

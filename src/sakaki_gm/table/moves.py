@@ -147,11 +147,17 @@ class Sight:
         who = self.holder(held)
         if who is person:
             return True
+        if self.covered(held):
+            return False
+        return who.visible if who else self.now.root(held.holder) == f"at {self.now.party}"
+
+    def covered(self, held: world.Held | None) -> bool:
+        """Whether it is hidden, or in something that is."""
         while held:
             if held.hidden:
-                return False
-            root, held = held.holder, self.now.find(held.holder)
-        return who.visible if who else root == f"at {self.now.party}"
+                return True
+            held = self.now.find(held.holder)
+        return False
 
 
 class _Hand(Sight):
@@ -249,7 +255,7 @@ class _Hand(Sight):
         self.now = world.look(self.db, self.scene.people)
         # When only a part went away, the next move means the part that the acting hero has.
         if not more.get("new") or self.holder(self.now.find(after)) is self.actor:
-            self.became[next((old for old, new in self.became.items() if new == thing), thing)] = after
+            self.became.update(dict.fromkeys([old for old, new in self.became.items() if new == thing] or [thing], after))
         for one in self.scene.people:  # a fight goes on with what everybody holds by now
             if one.id in (person.id, more.get("who"), more.get("to", {}).get("person")):
                 one.items = get_character_items(self.db, one.id)

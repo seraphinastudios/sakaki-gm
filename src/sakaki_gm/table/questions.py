@@ -593,7 +593,7 @@ def ordinary(scene: Scene, name: str, action: str, words: str) -> tuple:
     seen = ", ".join(prompts.around(scene.things))
     return ([{"role": "system", "content": _THERE.replace("NAME", name)},
              {"role": "user", "content": f"PLACE: {scene.location}. {place}\nHERE: {seen or '(nothing noted)'}\nSTORY\n{told or '(nothing yet)'}\n\n"
-                                         f"{name.upper()} WRITES\n{prompts._cut(action, 600)}\n\nTHE THING: {words}"}],
+                                         f"{name.upper()} WRITES\n{prompts._cut(" ".join(action.split()), 600)}\n\nTHE THING: {words}"}],
             prompts._object({"kind": prompts._choice(kinds), "own": {"type": "boolean"}, "where": prompts._choice(wheres), "fits": prompts._choice(fits), "after": prompts._choice(ends)}), read)
 
 

@@ -1682,6 +1682,18 @@ def _thing_itself(name: str) -> tuple[set[str], str]:
     return _thing_words(itself), main[-1] if main else ""
 
 
+def one_of(text) -> set[str]:
+    """The words of a text, each for one thing: "torches" as "torch"."""
+    return {re.sub(r"(ch|sh|ss|x)es$|([^s])s$", r"\1\2", word) for word in _words(text)}
+
+
+def main_words(name: str) -> frozenset[str]:
+    """What a thing is, without how it looks or where it is: "candlestick" for "old brass candlesticks", "pair" and "boot"
+    for "a pair of boots"."""
+    itself = re.split(r"\b(?:from|in|on|at|with|under)\b", name, flags=re.IGNORECASE)[0]
+    return frozenset().union(*(one_of(words[-1]) for part in re.split(r"\bof\b", itself, flags=re.IGNORECASE) if (words := _words(part))))
+
+
 def _meant_thing(things: list[dict], name: str) -> dict | None:
     """The one of these things that is meant: "lantern" and "old brass lantern" are the brass
     lantern, "lantern oil" is not. Of two that fit as well, the one that everybody sees."""
