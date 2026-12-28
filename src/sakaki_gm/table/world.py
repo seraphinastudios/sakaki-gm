@@ -710,7 +710,7 @@ def change(db, what: dict) -> str | None:
         _hide(db, what["thing"], False)
         return what["thing"]
     elif do == "add":
-        # Something plain that would surely be here, because a player reaches for it. It has no powers.
+        # Something plain that is ordinary here, because a player reaches for it. It has no powers.
         thing = _new_object(db, what["thing"], what["name"], "item_instance")
         db.execute("UPDATE objects SET properties=? WHERE object_id=?", (_dump({"sort": PLAIN}), thing))
         _link(db, _holder(db, {"place": what["place"]}), thing, 1)

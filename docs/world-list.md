@@ -188,10 +188,16 @@ A player's thing is not on the list. Code goes through these steps:
 
 1. Is it on the longer list of this place, cut from the question? Then it takes that.
 2. Does the hero, or somebody here, hold it? Then it says so: "Bram has the bell."
-3. Otherwise the Game Master AI gets one question: *Would this surely be here?* It sees the place's public text, its things and
-   the last two stories, and answers yes or no and the sort.
-4. **Only `plain` things can come in this way**, one for each action, without any powers. "I grab a mug" in an inn works. A key, money, a
-   weapon or a letter does not, whatever the model says.
+3. Otherwise the Game Master AI gets one question: *Is this an ordinary thing here?* It sees the place's public text, its things,
+   the last two stories and the action. It answers with the sort, where the thing is (here, the hero's own, or on somebody else), how well it
+   fits (every place like this has it, nobody would wonder, or it would be odd), and whether anybody still has it afterwards.
+4. **Only `plain` things can come in this way**, one of a kind, without any powers. "I grab a mug" in an inn works, and so do "I fetch a
+   candle and hand it to Bram" and "I put a pebble in my pocket". Code sets these limits, whatever the model says:
+   - No weapon, potion, key, money or letter by its name, and nothing that somebody else has on them. What is in Odile's apron is not "here".
+   - Gear that adventurers buy, such as a rope or a lantern, and whatever a player wants to buy: only where every place like this has it.
+   - If something of that name is hidden or worth something anywhere in the campaign, or a secret speaks of it, no second one comes in.
+   - The hero's own clothes and trifles are no entry. "I hang up my socks" is played and changes nothing. They can't be given away,
+     and nobody has a crowbar because they call it theirs.
 5. Anything else gets one sentence, and no turn is lost: "There is no golden crown in sight. Look around, or ask somebody."
 
 Often only one part of an action names a thing that isn't there. Then the rest isn't refused with it:
@@ -338,7 +344,7 @@ One question for one thing, a few examples, only what matters now, and "not on t
 | How hard, which skill? | the move, the place, the person's manner | 400 |
 | What does this person do now? | the person with their notes and plan, the settled result | 400 |
 | Which secret does it touch? | only the secrets of this person or spot | 400 |
-| Would this surely be here? | the place, two last stories | 400 |
+| Is this an ordinary thing here? | the place, two last stories, the action | 500 |
 | What is left of it? / What is it most like? | the thing | 200 |
 | The story | who is here, what they hold, the settled results, earlier lines | 2,500 |
 | Story check | the results and the story's sentences | 1,000 |
@@ -642,5 +648,5 @@ If number 6 misses its numbers, the game stays with the old referee, on top of t
 4. A hero gets something from another player's hero only when that player gives it.
 5. Added on 2026-12-26: the search is a fixed part of the table. It is brought up to date after every turn and made from the campaign's own database.
 
-Taken as defaults, easy to change: plain things that would surely be there may be added when a player reaches for them, and
+Taken as defaults, easy to change: plain things that are ordinary there may be added when a player reaches for them, and
 old campaigns get their list by themselves, so play goes on at once.

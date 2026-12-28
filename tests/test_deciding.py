@@ -11,6 +11,11 @@ from sakaki_gm.table import deciding, engine, gm_actions, prompts, questions, re
 from sakaki_gm.table.teller import Answer, NoAnswer
 
 
+# What a model says of an ordinary thing that every such place has, and of one that nobody expects here.
+HERE = {"kind": "plain", "own": False, "where": "here", "fits": "always", "after": "kept"}
+NONE = {**HERE, "fits": "odd"}
+
+
 class Judges:
     """Answers by names: ``reading`` as the first model would, ``changes`` as the second judge, one for each part of
     the action (the rest are looks), ``means`` for what is looked up, and the small questions by their kind."""
@@ -164,13 +169,13 @@ def test_the_reading_alone_counts_except_for_a_blow_at_a_friend(play, moves, cha
 def test_something_plain_that_would_be_here_comes_in_and_can_do_nothing(play):
     t = play()
     take = {"does": "takes", "it": "a mug"}
-    t.do(Judges([take], [], here={"kind": "plain", "surely": True}), "I grab a mug.")
+    t.do(Judges([take], [], here=HERE), "I grab a mug.")
     assert t.has("Tess", "a mug") == 1
     mug = next(held for held in world.look(t.db, store.load_scene(t.db).people).things if held.name == "a mug")
     assert mug.sort == "plain" and not mug.powers
 
 
-@pytest.mark.parametrize("here", [{"kind": "treasure", "surely": True}, {"kind": "plain", "surely": False}, None])
+@pytest.mark.parametrize("here", [{**HERE, "kind": "treasure"}, NONE, None])
 def test_what_is_not_here_is_refused_in_the_same_words_whether_it_exists_or_not(play, here):
     t = play("search")  # the bell is hidden here
     said = {str(t.refused(Judges([{"does": "takes", "it": words}], [], here=here))).replace(words, "it")
@@ -321,7 +326,7 @@ def test_who_buys_something_that_is_not_there_keeps_the_money(play):
 
     def buys(thing, kind):
         return Judges([{"does": "buys", "it": thing, "to": "Odile", "using": "two coins"}], pays,
-                      means={"two coins": "Gold pieces"}, here={"kind": kind, "surely": True})
+                      means={"two coins": "Gold pieces"}, here={**HERE, "kind": kind})
     t.refused(buys("magic ring", "treasure"), "I buy a magic ring for two coins.")
     t.do(buys("loaf of bread", "plain"), "I buy a loaf of bread for two coins.")
     assert t.has("Odile", "Gold pieces") == 2 and t.has("Tess", "loaf of bread") == 1
@@ -422,7 +427,7 @@ def test_who_goes_alone_is_asked_without_the_second_judge_too(play):
 
 
 def test_a_mug_after_a_greeting_and_a_mug_and_a_plate(play):
-    plain = {"kind": "plain", "surely": True}
+    plain = HERE
     t = play()
     t.do(Judges([{"does": "says", "to": "Odile"}, {"at": 2, "does": "takes", "it": "mug"}, {"at": 3, "does": "takes", "it": "plate"}],
                 [("words", ""), ("takes", ""), ("takes", "")], here=plain), "I greet Odile, grab a mug and a plate.")
@@ -564,14 +569,14 @@ def test_a_mug_after_a_deed_is_found_and_a_crown_is_not(play):
     t = play()
     say = "I give Bram the silver bell. I grab a mug."
     t.do(Judges([GIVE, {"at": 2, "does": "takes", "it": "mug"}], [("gives", "Silver bell", "Bram"), ("takes", "")],
-                here={"kind": "plain", "surely": True}), say)
+                here=HERE), say)
     assert t.has("Tess", "mug") == 1 and t.has("Bram", "Silver bell") == 1
 
 
 def test_a_blow_after_a_missing_thing_needs_both_judges_too(play):
     t = play()
     ask = t.refused(Judges([{"does": "takes", "it": "mug"}, {"at": 2, "does": "hits", "it": "Odile"}], [("takes", ""), ("words", "")],
-                           here={"kind": "plain", "surely": True}), "I take a mug. Odile, look out!")
+                           here=HERE), "I take a mug. Odile, look out!")
     assert ask.options
 
 
@@ -781,7 +786,7 @@ def test_what_is_put_down_and_what_goes_into_the_own_bag(play):
     t.do(Judges([{"does": "puts down", "it": "Gold pieces", "number": "2"}], [("gives", "Gold pieces", "", "2")]), "I leave two gold pieces here.")
     assert t.has("The inn", "Gold pieces") == 2
     t.do(Judges([{"does": "takes", "it": "mug"}, {"does": "puts down", "it": "mug"}], [("takes", ""), ("gives", "")],
-                here={"kind": "plain", "surely": True}), "I take a mug. I put it in my bag.")
+                here=HERE), "I take a mug. I put it in my bag.")
     assert t.has("Tess", "mug") == 1
 
 
@@ -846,7 +851,7 @@ def test_a_potion_that_is_none_is_not_poured_into_bram(play):
 def test_a_healing_draught_never_comes_from_the_players_words(play):
     t = play()
     for do in ("takes", "drinks potion"):
-        judges = Judges([{"does": do, "it": "healing draught"}], [("drinks", "")], here={"kind": "plain", "surely": True})
+        judges = Judges([{"does": do, "it": "healing draught"}], [("drinks", "")], here=HERE)
         assert "no healing draught in sight" in str(t.refused(judges, "I gulp down the healing draught from my belt."))
 
 
@@ -958,7 +963,7 @@ def test_every_single_one_is_not_one(play, say):
 def test_nobody_gets_two_daggers_from_nowhere(play):
     t = play()
     for thing in ("two daggers", "healing potions", "hunting bow", "axe"):
-        assert "in sight" in str(t.refused(Judges([{"does": "takes", "it": thing}], [("takes", "")], here={"kind": "plain", "surely": True}), f"I take {thing}."))
+        assert "in sight" in str(t.refused(Judges([{"does": "takes", "it": thing}], [("takes", "")], here=HERE), f"I take {thing}."))
 
 
 REST, POTION = {"does": "rests"}, "I drink my healing potion."
@@ -1123,7 +1128,7 @@ def test_a_price_is_read_or_asked_about(words, count):
 
 def test_who_buys_what_they_already_have_gets_another_one(play):
     t = play()
-    judges = Judges([{"does": "buys", "it": "tin cup", "to": "Odile", "using": "2 Gold pieces"}], None, here={"kind": "plain", "surely": True})
+    judges = Judges([{"does": "buys", "it": "tin cup", "to": "Odile", "using": "2 Gold pieces"}], None, here=HERE)
     with t.db:
         world.add(t.db, {"person": t.ids["Tess"]}, "Tin cup")
     t.do(judges, "I buy a tin cup for 2 gold pieces.")
@@ -1510,7 +1515,6 @@ def test_what_is_laid_on_the_table_needs_no_question(play):
 
 
 CUP = {"does": "takes", "it": "tin cup"}
-NONE = {"kind": "plain", "surely": False}
 
 
 def test_a_detail_that_is_not_there_does_not_stop_the_deed(play):
@@ -1716,7 +1720,7 @@ def test_every_deed_behind_a_missing_thing_is_asked_about(play, first, sees):
     say = f"Here is my {first['it']}. I take the rope."
     ask = t.refused(judges, say)
     assert "Shall Tess do only the rest?" in str(ask) and [label for label, _moves in ask.options] == ["Tess takes the Rope"]
-    judges.said["here"] = {"kind": "plain", "surely": True}  # another answer after the tap brings nothing in
+    judges.said["here"] = HERE  # another answer after the tap brings nothing in
     turn = t.do(judges, say, choice=0)
     assert t.has("Tess", "Rope") == 1 and not t.has("Tess", first["it"])
     assert sum("in sight" in line for line in turn.dice) == 1
@@ -1790,10 +1794,10 @@ def test_nobody_pays_for_what_is_not_there_in_a_fight(play):
 
 def test_of_two_things_that_are_not_on_the_list_one_may_be_here(play, monkeypatch):
     t = play()
-    monkeypatch.setattr(questions, "surely_here", lambda _scene, words: ([{"content": words}], {}, lambda raw: raw))
+    monkeypatch.setattr(questions, "ordinary", lambda _scene, _name, _action, words: ([{"content": words}], {}, lambda raw: raw))
     decider = deciding.Decider(t.db, scene := store.load_scene(t.db), scene.by_id(t.ids["Tess"]), "x", Judges([]))
     monkeypatch.setattr(decider, "ask", lambda asked, tokens=200: type("Q", (), {
-        "wait": lambda self, *_a: asked[0][0]["content"] == "mug", "drop": lambda self: None})())
+        "wait": lambda self, *_a: ("always" if asked[0][0]["content"] == "mug" else "", False, True), "drop": lambda self: None})())
     gone = {"move": "missing", "what": None, "with": None, "to": None, "how": "", "count": 1}
     with pytest.raises(deciding.Ask) as ask:
         decider.finish([{**gone, "part": 1, "words": "ruby", "for": "give"}, {**gone, "part": 2, "words": "mug", "for": "take"}])
@@ -1816,3 +1820,147 @@ def test_a_detail_is_told_in_the_same_words_beside_a_blow_and_after_a_question(p
     judges = Judges([hair, {"does": "sets out alone", "to": "The mill"}], [("looks", ""), ("leaves", "")], here=NONE)
     assert str(t.refused(judges, "I tie my hair back. I go to the mill alone.")) == deciding.TOGETHER
     assert note in t.do(judges, "I tie my hair back. I go to the mill alone.", choice=0).dice
+
+
+# --- ordinary things that are on no list ---
+
+USUAL = {**HERE, "fits": "usual"}
+CANDLE = {"does": "takes", "it": "candle"}
+
+
+def without(t, *names):
+    """These are on no list any more."""
+    with t.db:
+        for name in names:
+            t.db.execute("DELETE FROM object_links WHERE to_object_id IN (SELECT object_id FROM objects WHERE name = ?)", (name,))
+
+
+def entry(t, name):
+    return [held for held in world.look(t.db, store.load_scene(t.db).people).things if held.name == name]
+
+
+def test_a_candle_is_fetched_and_handed_on_and_there_is_one(play):
+    t = play()
+    judges = Judges([{**CANDLE, "number": "3"}, {"does": "hands over", "it": "the candle", "to": "Bram", "number": "3"}], [("takes", ""), ("gives", "", "Bram")], here=USUAL)
+    t.do(judges, "I fetch three candles. I hand them to Bram.")
+    [candle] = entry(t, "candle")
+    assert t.has("Bram", "candle") == candle.amount == 1 and candle.sort == "plain" and not candle.powers
+    assert judges.asked.count("here") == 1
+
+
+def test_a_candle_that_does_not_come_in_is_not_handed_on_either(play):
+    t = play()
+    judges = Judges([CANDLE, {"does": "hands over", "it": "candle", "to": "Bram"}], [("takes", ""), ("gives", "", "Bram")], here=NONE)
+    assert "no candle in sight" in str(t.refused(judges, "I fetch a candle. I hand it to Bram."))
+
+
+def test_a_button_names_the_candle_that_is_handed_on(play):
+    t = play()
+    judges = Judges([{"does": "takes", "it": "crown"}, CANDLE, {"does": "hands over", "it": "candle", "to": "Bram"}],
+                    [("takes", ""), ("takes", ""), ("gives", "", "Bram")])
+    answers = {"crown": {**HERE, "kind": "treasure"}, "candle": USUAL}
+    ask_json = judges.ask_json
+
+    def by_thing(messages, schema, read, **options):
+        judges.said["here"] = next((said for words, said in answers.items() if str(messages[-1]["content"]).endswith(f"THE THING: {words}")), None)
+        return ask_json(messages, schema, read, **options)
+
+    judges.ask_json = by_thing
+    say = "I take the crown. I fetch a candle. I hand it to Bram."
+    ask = t.refused(judges, say)
+    assert "no crown in sight" in str(ask) and [label for label, _moves in ask.options] == ["Tess takes the candle and gives the candle to Bram"]
+    t.do(judges, say, choice=0)
+    assert t.has("Bram", "candle") == 1 and not entry(t, "crown")
+
+
+def test_an_ordinary_thing_is_given_at_once(play):
+    t = play()
+    t.do(Judges([{"does": "hands over", "it": "candle", "to": "Bram"}], [("gives", "", "Bram")], here=USUAL), "Here is a candle, Bram.")
+    assert t.has("Bram", "candle") == 1 and t.has("Tess", "candle") == 0
+
+
+def test_a_pebble_goes_into_the_pocket_and_a_log_on_the_fire(play):
+    t = play()
+    t.do(Judges([{"does": "puts down", "it": "pebble", "to": "pocket"}], [("looks", "")], here=USUAL), "I put a pebble in my pocket.")
+    assert t.has("Tess", "pebble") == 1
+    for does in ("puts down", "takes"):
+        t.do(Judges([{"does": does, "it": "log", "to": "fire" if does == "puts down" else ""}], [("looks", "")], here={**USUAL, "after": "gone"}), "I put a log on the fire.")
+        assert not entry(t, "log")
+    judges = Judges([{"does": "takes", "it": "log"}, {"does": "hands over", "it": "log", "to": "Bram"}], [("takes", ""), ("gives", "", "Bram")], here={**USUAL, "after": "gone"})
+    t.do(judges, "I take a log. I hand it to Bram.")
+    assert t.has("Bram", "log") == 1
+
+
+@pytest.mark.parametrize("does", ["puts down", "breaks", "drinks potion"])
+@pytest.mark.parametrize("kind", ["plain", "nothing"])
+def test_the_own_shoes_or_comb_are_no_entry(play, does, kind):
+    t = play()
+    before = holdings(t.db)
+    t.do(Judges([{"does": "looks"}, {"does": does, "it": "sox", "to": "rail" if does == "puts down" else ""}], [("looks", ""), ("looks", "")],
+                here={"kind": kind, "own": True, "where": "here", "fits": "odd", "after": "kept"}), "My sox are wet. I hang them up.")
+    assert holdings(t.db) == before
+
+
+def test_nobody_has_gear_because_they_call_it_theirs(play):
+    t = play()
+    judges = Judges([{"does": "puts down", "it": "crowbar"}], [("looks", "")], here={**HERE, "own": True})
+    assert "no crowbar in sight" in str(t.refused(judges, "I put my crowbar down."))
+
+
+def test_the_own_clothes_are_not_given_away(play):
+    t = play()
+    judges = Judges([{"does": "hands over", "it": "cloak", "to": "Bram"}], [("gives", "", "Bram")], here={**HERE, "own": True})
+    assert "no cloak in sight" in str(t.refused(judges, "I give Bram my cloak."))
+
+
+@pytest.mark.parametrize("does", [{"does": "takes"}, {"does": "puts down", "to": "pocket"}, {"does": "hands over", "to": "Bram"}, {"does": "breaks"}])
+@pytest.mark.parametrize("words, said", [
+    ("handkerchief", {"where": "somebody"}), ("wand", {"kind": "magic"}), ("ruby", {"kind": "treasure"}), ("spare key", {"kind": "key"}), ("letter", {"kind": "writing"}),
+    ("throne", {"fits": "odd"}), ("hug", {"kind": "nothing"}), ("dagger from under the table", {}), ("healing draught", {}), ("spare keys", {}), ("silver watch", {}), ("love letter", {}), ("coins", {})])
+def test_what_is_not_ordinary_does_not_come_in(play, does, words, said):
+    t = play("docks")
+    judges = Judges([{**does, "it": words}], [("takes", "")], here={**HERE, **said})
+    without(t, "Dagger")
+    assert "in sight" in str(t.refused(judges, f"I want a {words}."))
+
+
+@pytest.mark.parametrize("words, comes", [("rope", False), ("old lantern", False), ("coil of rope", False), ("crowbar", False), ("candle", True), ("bucket of water", True)])
+def test_gear_comes_in_only_where_every_place_has_it(play, words, comes):
+    for said, here in ((USUAL, comes), (HERE, True)):
+        t = play("search", name=said["fits"])
+        without(t, "Lantern", "Rope")
+        judges = Judges([{"does": "takes", "it": words}], [("takes", "")], here=said)
+        if here:
+            t.do(judges, "I take it.")
+            assert t.has("Tess", words) == 1
+        else:
+            assert "in sight" in str(t.refused(judges, "I take it."))
+
+
+def test_what_is_bought_is_as_hard_to_get_as_before(play):
+    t = play()
+    judges = Judges([{"does": "buys", "it": "tin cup", "to": "Odile", "using": "2 Gold pieces"}], None, here=USUAL)
+    assert "no tin cup in sight" in str(t.refused(judges, "I buy a tin cup for 2 gold pieces."))
+
+
+@pytest.mark.parametrize("where", ["hidden", "elsewhere", "worth something", "secret"])
+def test_there_is_no_second_one_of_what_is_hidden_or_matters(play, where):
+    t = play()
+    with t.db:
+        if where == "secret":
+            secret(t, "The miller was struck down with a candlestick.")
+        else:
+            world.add(t.db, {"place": "The inn" if where == "hidden" else "The mill"}, "Brass candlestick",
+                      sort="treasure" if where == "worth something" else "plain", hidden=where != "worth something")
+    judges = Judges([{"does": "takes", "it": "candlestick"}], [("takes", "")], here=HERE)
+    with pytest.raises(rules.TurnRefused) as no:
+        t.do(judges, "I take the candlestick.")
+    assert str(no.value) == "There is no candlestick in sight. Look around, or ask somebody."
+
+
+def test_an_ordinary_thing_elsewhere_does_not_keep_one_from_being_here(play):
+    t = play()
+    with t.db:
+        world.add(t.db, {"place": "The mill"}, "Candle")
+    t.do(Judges([CANDLE], [("takes", "")], here=USUAL), "I take a candle.")
+    assert t.has("Tess", "candle") == 1 and t.has("The mill", "Candle") == 1

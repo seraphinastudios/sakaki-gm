@@ -6,8 +6,10 @@ for moves that a player chose with a button: then no judge is asked again."""
 from __future__ import annotations
 
 import random
+import re
 import time
 
+from sakaki_gm.rules_5e_equipment import DEFAULT_5E_EQUIPMENT
 from sakaki_gm.table import judge, moves, prompts, reading, world
 from sakaki_gm.table import questions as q
 from sakaki_gm.table.rules import _SENTENCES, NOT_HERE, UNKNOWN_SPELL, Tally, TurnRefused, refusal
@@ -27,7 +29,10 @@ _EARNED = {"comes along": "Persuasion", "gives up": "Intimidation"}
 
 
 # Of these no player's word makes one, whatever a model thinks of it.
-_NEVER_PLAIN = {"potion", "elixir", "draught", "trank", "heiltrank", "elixier"} | judge.WEAPONS - {"net", "knife"}
+_NEVER_PLAIN = {"potion", "elixir", "draught", "trank", "heiltrank", "elixier", "scroll", "letter"} | judge.WORTH | judge.WEAPONS - {"net", "knife"}
+# What adventurers buy as their gear, such as a rope or a lantern, isn't free wherever it would be usual, only where every place has it.
+_GEAR = {prompts._thing_itself(re.split(r"[,(]", entry["name"])[0])[1].removesuffix("s")
+         for entry in DEFAULT_5E_EQUIPMENT if "weapon" not in entry["properties"]}
 
 
 class Ask(TurnRefused):
@@ -259,6 +264,7 @@ class Decider:
         """Everything that these moves need to know, asked side by side. ``sure`` when the player took a button."""
         said, found = found, [dict(move) for move in found]
         asked: list[tuple[Question, object]] = []
+        again = self.said_before(found)
 
         def ask(what: tuple, then) -> None:
             asked.append((self.ask(what), then))
@@ -266,7 +272,7 @@ class Decider:
         try:
             for move in found:
                 # What somebody says who gives up is no threat and no lie.
-                if move["move"] != "say" or all(one["move"] != "give up" for one in found):
+                if id(move) not in again and (move["move"] != "say" or all(one["move"] != "give up" for one in found)):
                     self.needs(move, ask)
             until = time.monotonic() + SMALL
             for question, then in asked:
@@ -274,9 +280,49 @@ class Decider:
         finally:
             for question, _then in asked:
                 question.drop()
+        for move in found:  # "I fetch a candle and hand it to Tess"
+            if (first := again.get(id(move))) and first.get("adds"):
+                move.update(move=move["for"], what=moves.called_new(first["adds"]), count=1)
         # A button's moves are asked about again, so they are kept as they were before the answers, but for a thing that was found.
         rest = self.without_missing(found, None if sure else [now if move["move"] == "missing" else move for move, now in zip(said, found) if now["move"] != "missing"])
         return [self.earned(move) for move in rest]
+
+    def said_before(self, found: list[dict]) -> dict[int, dict]:
+        """What is missing in a move and was to be taken in one before it, by the same words."""
+        first, again = {}, {}
+        for move in found:
+            words = self.bare(move["words"]).casefold() if move["move"] == "missing" else ""
+            if words in first and move["for"] != "take":
+                again[id(move)] = first[words]
+                first[words]["passed_on"] = True
+            elif words and move["for"] == "take" and not move.get("bought"):
+                first[words] = move
+        return again
+
+    def comes_in(self, move: dict, how: str, own: bool, kept: bool) -> None:
+        """An ordinary thing that a player reaches for. The model says how it fits here, and code what may come of it:
+        one plain thing without powers. The own shoes or comb, and what is burnt at once, need no entry."""
+        gear = bool({word.removesuffix("s") for word in prompts._thing_itself(move["words"])[0]} & _GEAR)
+        words, gift = " ".join(move["words"].split()), move["for"] == "give" and move.get("to") is not None
+        if judge._single(words) & _NEVER_PLAIN or self.elsewhere(words):
+            return
+        if own and move["for"] != "take":  # who takes it now did not have it
+            if not gear and not isinstance(move.get("to"), int) and not move.get("bought"):  # nobody gets a cloak that isn't on the list
+                move.update(move="look", what=None)
+        elif how == "always" or how == "usual" and not move.get("bought") and not gear:
+            if move["for"] in ("give", "take") and not gift:  # "I put a pebble in my pocket", but not a log on the fire
+                kept = kept or "passed_on" in move
+                move.update(move="take" if kept else "look", what=None, to=None, **({"adds": words, "count": 1} if kept else {}))
+            elif move["for"] in ("give", "use", "break", "make"):
+                move.update(move=move["for"], what=None, adds=words, count=1)
+
+    def elsewhere(self, words: str) -> bool:
+        """Whether something of that name is hidden or worth something, wherever it is, or a secret speaks of it.
+        Then there is no second one, and the player hears the same as for what doesn't exist."""
+        main = prompts._thing_itself(words)[1].removesuffix("s")
+        return any(main in judge._single(text) for text in self.scene.facts.values()) or any(
+            (held.sort != world.PLAIN or held.hidden or self.sight.shut_in(held)) and prompts._meant_thing([{"name": held.name, "hidden": False}], words)
+            for held in self.now.things)
 
     def nothing_of(self, move: dict) -> str:
         words = self.bare(move["words"]) or "such thing"
@@ -303,12 +349,8 @@ class Decider:
     def needs(self, move: dict, ask) -> None:
         kind, what = move["move"], move.get("what")
         if kind == "missing":
-            def here(yes) -> None:
-                if yes and not judge._single(move["words"]) & _NEVER_PLAIN and move["for"] in ("take", "use", "break", "make"):
-                    move.update(move=move["for"], what=None, adds=" ".join(move["words"].split()))
-
             if move["words"]:
-                ask(q.surely_here(self.scene, move["words"]), here)
+                ask(q.ordinary(self.scene, self.actor.name, self.action, move["words"]), lambda said: said and self.comes_in(move, *said))
             return
         target = move.get("to") if kind == "say" else what
         other = self.scene.by_id(target) if isinstance(target, int) else None

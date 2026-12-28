@@ -182,8 +182,11 @@ def test_the_small_questions_read_only_fixed_choices(at):
     assert does({"asked_for": "a crown", "does": "hands it over", "thing": "Crown"}) == ("nothing", None, True, 1)
     secret = q.which_secret("Where is it?", [("F1", "one"), ("F2", "two")])[2]
     assert (secret({"secret": 2}), secret({"secret": 0})) == ("F2", None)
-    here = q.surely_here(t.scene, "a mug")[2]
-    assert here({"kind": "plain", "surely": True}) and not here({"kind": "treasure", "surely": True})
+    here, said = q.ordinary(t.scene, "Tess", "I take a mug.", "a mug")[2], {"kind": "plain", "own": False, "where": "here", "fits": "usual", "after": "kept"}
+    assert here(said) == ("usual", False, True) and here({**said, "after": "gone"}) == ("usual", False, False)
+    assert here({**said, "own": True, "kind": "nothing"}) == ("", True, True)
+    for slip in ({"kind": "treasure"}, {"kind": "magic"}, {"kind": "nothing"}, {"where": "somebody", "own": True}, {"fits": "odd"}, {"own": True, "kind": "weapon"}):
+        assert here({**said, **slip})[:2] == ("", False)
     for read in (hard, does, secret, here, q.what_is_left("table")[2], q.most_like("leg")[2]):
         with pytest.raises(prompts.InvalidAnswer):
             read({"secret": 3})
@@ -194,7 +197,7 @@ def test_somebodys_notes_reach_only_the_question_about_them(at):
     odile = t.scene.by_id(t.ids["Odile"])
     odile.data["notes"] = "She sold her brother."
     assert "sold her brother" in q.what_now("Tess", odile, "x", [])[0][1]["content"]
-    for ask in (reading.read(t.scene, t.sheet, "x"), q.different(t.scene, t.sheet, "x"), q.surely_here(t.scene, "x"),
+    for ask in (reading.read(t.scene, t.sheet, "x"), q.different(t.scene, t.sheet, "x"), q.ordinary(t.scene, "Tess", "x", "x"),
                 q.how_hard(t.scene, t.actor, "x", {"move": "say", "what": None, "to": odile.id}, "talks")):
         assert "sold her brother" not in str(ask[0])
 

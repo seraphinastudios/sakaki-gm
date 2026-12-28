@@ -8,7 +8,7 @@ how many. Small questions may add to it, always with fixed choices:
   rolled, except where the rules below want it.
 - ``pieces`` (name and count) and ``strength``, for breaking. ``like``: a key of ``LIKE``, for making.
 - ``finds``: what a search brings to light, or ``facts``: which secrets are told, by their ids.
-- ``adds``: the name of a plain thing that a player reaches for and that would surely be here.
+- ``adds``: the name of a plain thing that a player reaches for and that is ordinary here.
 - ``does``: what others do in answer, as pairs of a person's id and one of ``ANSWERS``; ``asks`` is
   the thing that they hand over.
 
@@ -326,6 +326,7 @@ class _Hand(Sight):
         """It lies here before the move, so that this can take, break or use it."""
         what = "with" if move["what"] is not None else "what"
         move[what] = self.change(person, "add", [], thing=_new(), name=move["adds"][:60], place=self.now.place)
+        self.became[called_new(move["adds"])] = move[what]  # a later move of the same action means this one
         if what == "with" or move["move"] in ("use", "give", "make"):
             self.pass_on(person, self.held(move[what]), 1, {"person": person.id}, [person.id, " picks up"])
 
@@ -631,6 +632,11 @@ _DO = {
 }
 MOVES = tuple(_DO)
 _HOW = {"open": ("opens", "open"), "close": ("closes", "closed"), "unlock": ("unlocks", "closed"), "lock": ("locks", "locked")}
+
+
+def called_new(words: str) -> str:
+    """What a move calls a thing that an earlier one of the same action brings in. A button shows it as it is."""
+    return f"the {words}"
 
 
 def _new() -> str:

@@ -13,7 +13,7 @@ import time
 from sakaki_gm.table.teller import Answer, NoAnswer
 
 # A question is known by one key of its answer.
-KINDS = {"reading": "reading", "means": "means", "parts": "changes", "how_hard": "hard", "secret": "secret", "surely": "here",
+KINDS = {"reading": "reading", "means": "means", "parts": "changes", "how_hard": "hard", "secret": "secret", "fits": "here",
          "made_of": "left", "like": "like", "does": "now", "asks": "asks"}
 
 
@@ -50,6 +50,8 @@ def about(messages: list[dict], what: str) -> str:
     if what in ("hard", "now"):
         return f"{what}: {messages[0]['content'].split('settled: ')[-1].split('. What kind')[0]}" if what == "hard" else (
             f"{what}: {messages[1]['content'].split(':')[0]}")
+    if what == "here":
+        return f"{what}: {messages[1]['content'].rsplit('THE THING: ', 1)[-1]}"
     if what == "asks":
         return f"{what}: {messages[1]['content'].splitlines()[0].split(': ', 1)[-1]}"
     return f"{what}: {messages[1]['content'].split(': ', 1)[-1]}" if what in ("left", "like") else what

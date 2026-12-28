@@ -489,9 +489,13 @@ or by another word, or spell it wrong, or want all that WHO has. false for a que
 _SECRET = """A player of a D&D game asks about something or looks for it. Would one of these SECRETS answer that? Answer in JSON.
 "looks_for": what the player wants to know or to find, in a few words. "secret": the number of the secret that is about just that, else 0.
 One word in common is not enough: who asks for a rope does not ask about a rope bridge."""
-_THERE = """A D&D game. The player reaches for something that nobody has mentioned. Would it surely be here, in this place, now? Answer in JSON.
-"kind": what it is. plain: furniture, dishes, tools, stones, wood, rope, food, cloth. Coins, jewels, crowns, weapons, armour, keys, potions, healing drinks, letters, maps
-and all that is rare or worth something are not plain. "surely": true only for a plain thing that every place like this has."""
+_THERE = """A D&D game. The player reaches for a THING that is on no list. Is it an ordinary thing that can be here, in this place, now? Answer in JSON.
+"kind": what it is. plain: furniture, dishes, tools, stones, wood, rope, food, cloth, clothes. nothing: no thing that a hand can hold, such as a hug, a look or a part of the body.
+magic: a wand, or whatever can do more than its like. Coins, jewels, crowns, silver, weapons, armour, keys, potions, poison, letters, maps and all that is rare or worth something are not plain.
+"own": true only if the text says that it was NAME's own before: "I dry my shoes", "I drop my comb". false for what NAME only now takes, finds, fetches or puts into a pocket.
+"where": somebody: on the body, in the clothes, the bag or the hand of somebody else. here: anywhere else, or the text does not say.
+"fits": how well it fits this place, whatever the text says. always: every place like this has it. usual: nobody would wonder to see it here: a ladder in a barn. odd: people would wonder: a harp in a barn.
+"after": where it is when NAME is done. kept: NAME or somebody else has it, or it was only used. gone: put into a fire, eaten, or left behind here."""
 _LEFT = """Something breaks in a D&D game. What is left of it? Answer in JSON.
 "made_of": of all it is made of, what breaks first: a lantern is fragile. fragile (glass, clay, cloth, paper), wood (also rope and leather), stone, iron (all metal).
 "pieces": one to four kinds of plain pieces with how many of each, such as "table leg" 4 and "half of a table top" 2. Short names, one thing each."""
@@ -570,20 +574,27 @@ def which_secret(action: str, secrets: list[tuple[str, str]]) -> tuple:
             prompts._object({"looks_for": {"type": "string"}, "secret": {"type": "integer", "enum": list(range(len(secrets) + 1))}}), read)
 
 
-def surely_here(scene: Scene, words: str) -> tuple:
-    """Whether a thing that is on no list is so plain that it would be here. Reads into yes or no:
-    whatever is worth something never comes in this way."""
-    def read(raw) -> bool:
-        if not isinstance(raw, dict) or not isinstance(raw.get("surely"), bool):
-            raise InvalidAnswer('"surely" must be true or false.')
-        return raw["surely"] and raw.get("kind") == world.PLAIN
+def ordinary(scene: Scene, name: str, action: str, words: str) -> tuple:
+    """Whether a thing that is on no list is so ordinary that it can be here. Reads into three: how it fits,
+    "always", "usual" or "" for what does not come in this way (it is worth something, or somebody else has it on them);
+    whether it is only clothes or a trifle that the hero had before; and whether somebody still has it afterwards."""
+    kinds, wheres, fits, ends = (world.PLAIN, "nothing", "magic", *world.WEIGHTY), ("here", "somebody"), ("always", "usual", "odd"), ("kept", "gone")
+
+    def read(raw) -> tuple[str, bool, bool]:
+        if not isinstance(raw, dict) or not isinstance(raw.get("own"), bool) or not all(
+                raw.get(key) in known for key, known in (("kind", kinds), ("where", wheres), ("fits", fits), ("after", ends))):
+            raise InvalidAnswer('"kind", "own", "where", "fits" and "after" must each be one of their choices.')
+        here = raw["where"] == "here"
+        return (raw["fits"] if here and raw["kind"] == world.PLAIN and raw["fits"] != "odd" else "",
+                raw["own"] and here and raw["kind"] in (world.PLAIN, "nothing"), raw["after"] == "kept")  # a sleeve is no thing to hold
 
     told = prompts.newest([line["message"] for line in scene.lines if line["speaker"] == "GM"][-2:], 1200)
     place = prompts._cut((scene.place or {}).get("public"), 400)
     seen = ", ".join(prompts.around(scene.things))
-    return ([{"role": "system", "content": _THERE},
-             {"role": "user", "content": f"PLACE: {scene.location}. {place}\nHERE: {seen or '(nothing noted)'}\nSTORY\n{told or '(nothing yet)'}\n\nTHE THING: {words}"}],
-            prompts._object({"kind": prompts._choice((world.PLAIN, *world.WEIGHTY)), "surely": {"type": "boolean"}}), read)
+    return ([{"role": "system", "content": _THERE.replace("NAME", name)},
+             {"role": "user", "content": f"PLACE: {scene.location}. {place}\nHERE: {seen or '(nothing noted)'}\nSTORY\n{told or '(nothing yet)'}\n\n"
+                                         f"{name.upper()} WRITES\n{prompts._cut(action, 600)}\n\nTHE THING: {words}"}],
+            prompts._object({"kind": prompts._choice(kinds), "own": {"type": "boolean"}, "where": prompts._choice(wheres), "fits": prompts._choice(fits), "after": prompts._choice(ends)}), read)
 
 
 def what_is_left(name: str) -> tuple:
