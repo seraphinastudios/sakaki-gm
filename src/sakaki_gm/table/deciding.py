@@ -31,7 +31,9 @@ _EARNED = {"comes along": "Persuasion", "gives up": "Intimidation"}
 # Of these no player's word makes one, whatever a model thinks of it.
 _NEVER_PLAIN = {"potion", "elixir", "draught", "trank", "heiltrank", "elixier", "scroll", "letter", "armor", "armour"} | judge.WORTH | judge.WEAPONS - {"net", "knife"}
 # What adventurers buy as their gear, such as a rope or a lantern, isn't free wherever it would be usual, only where every place has it.
-_GEAR = [prompts.one_of(re.split(r"[,(]", entry["name"])[0]) for entry in DEFAULT_5E_EQUIPMENT if "weapon" not in entry["properties"]]
+_NAMES = [(prompts._words(re.split(r"[,(]", entry["name"])[0]), "armor" in entry["properties"]) for entry in DEFAULT_5E_EQUIPMENT if "weapon" not in entry["properties"]]
+_ARMOUR, _GEAR = [name for name, worn in _NAMES if worn], [name for name, worn in _NAMES if not worn]
+_OWNED = re.compile(r"\w['’]s\b|s['’](?!\w)")  # the miller's, the guards'
 
 
 class Ask(TurnRefused):
@@ -280,7 +282,10 @@ class Decider:
             for question, _then in asked:
                 question.drop()
         for move in found:  # "I fetch a candle and hand it to Tess"
-            if (first := again.get(id(move))) and first.get("adds") and not move.get("bought"):
+            first = None if move.get("bought") else again.get(id(move))
+            if first and first["move"] == "look" and move["for"] == "give" and move.get("to") is None:
+                move.update(move="look", what=None)  # "I take a log. I throw it into the fire."
+            elif first and first.get("adds"):
                 move.update(**({"move": "look", "what": None} if move["for"] == "take" else {"move": move["for"], "what": moves.called_new(first["adds"]), "count": 1}))
         # A button's moves are asked about again, so they are kept as they were before the answers, but for a thing that was found.
         rest = self.without_missing(found, None if sure else [now if move["move"] == "missing" else move for move, now in zip(said, found) if now["move"] != "missing"])
@@ -288,41 +293,47 @@ class Decider:
 
     def said_before(self, found: list[dict]) -> dict[int, dict]:
         """What is missing in a move and in one before it: that is one and the same thing, however often it is named."""
-        first, again = {}, {}
+        firsts, again = [], {}
         for move in found:
-            what = prompts.main_words(move["words"]) if move["move"] == "missing" else None
-            if what and what in first:
-                again[id(move)] = first[what]
+            what = prompts.main_words(move["words"])[:1] if move["move"] == "missing" else []
+            first = next((one for said, one in firsts if what and said & what[0]), None)
+            if first:
+                again[id(move)] = first
                 if move["for"] != "take" and (move["for"] != "give" or move.get("to") is not None):
-                    first[what]["passed_on"] = True  # so somebody still has it, whatever is said of its end
+                    first["passed_on"] = True  # so somebody still has it, whatever is said of its end
             elif what:
-                first[what] = move
+                firsts.append((what[0], move))
         return again
 
     def comes_in(self, move: dict, how: str, own: bool, kept: bool) -> None:
         """An ordinary thing that a player reaches for. The model says how it fits here, and code what may come of it:
         one plain thing without powers. The own shoes or comb, and what is burnt at once, need no entry."""
         words, gift = self.bare(move["words"]), move["for"] == "give" and move.get("to") is not None
-        said, what = prompts.one_of(words), prompts.main_words(words)
-        others = "|".join(filter(None, (prompts._name_pattern(person) for person in self.scene.people if person is not self.actor)))
-        if not what or said & _NEVER_PLAIN or others and re.search(rf"\b(?:{others})\b", words, re.IGNORECASE):
+        said = prompts.one_of(words)
+        others = [person for person in self.scene.people if person is not self.actor and said & set(prompts._words(prompts._name_pattern(person)))]
+
+        def called(names) -> bool:
+            return any(all(prompts.one_of(word) & said for word in name) for name in names)
+
+        if not prompts.main_words(words) or said & _NEVER_PLAIN or called(_ARMOUR) or _OWNED.search(words) or others:
             return
-        gear = any(one <= said for one in _GEAR)
+        gear = called(_GEAR)
         if own and move["for"] != "take":  # who takes it now did not have it
             if not gear and not isinstance(move.get("to"), int) and not move.get("bought"):  # nobody gets a cloak that isn't on the list
                 move.update(move="look", what=None)
-        elif (how == "always" or how == "usual" and not move.get("bought") and not gear) and not self.elsewhere(what):
+        elif (how == "always" or how == "usual" and not move.get("bought") and not gear) and not self.elsewhere(words):
             if move["for"] in ("give", "take") and not gift:  # "I put a pebble in my pocket", but not a log on the fire
                 kept = kept or "passed_on" in move
                 move.update(move="take" if kept else "look", what=None, to=None, **({"adds": words, "count": 1} if kept else {}))
             elif move["for"] in ("give", "use", "break", "make"):
                 move.update(move=move["for"], what=None, adds=words, count=1)
 
-    def elsewhere(self, what: frozenset[str]) -> bool:
-        """Whether something of that kind is hidden or worth something, wherever it is, or a secret speaks of it.
+    def elsewhere(self, words: str) -> bool:
+        """Whether something hidden or worth something, wherever it is, shares a word with this, or a secret says what this is.
         Then there is no second one, and the player hears the same as for what doesn't exist."""
+        any_word, what = prompts.one_of(prompts.itself(words)) - {"of", "the", "a", "an", "and"}, set().union(*prompts.main_words(words))
         return any(what & prompts.one_of(text) for text in self.scene.facts.values()) or any(
-            what & prompts.main_words(held.name) and (held.sort != world.PLAIN or self.sight.covered(held) or self.sight.shut_in(held)) for held in self.now.things)
+            any_word & prompts.one_of(held.name) and (held.sort != world.PLAIN or self.sight.covered(held) or self.sight.shut_in(held)) for held in self.now.things)
 
     def nothing_of(self, move: dict) -> str:
         words = self.bare(move["words"]) or "such thing"

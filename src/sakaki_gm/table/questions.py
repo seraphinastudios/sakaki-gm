@@ -591,9 +591,10 @@ def ordinary(scene: Scene, name: str, action: str, words: str) -> tuple:
     told = prompts.newest([line["message"] for line in scene.lines if line["speaker"] == "GM"][-2:], 1200)
     place = prompts._cut((scene.place or {}).get("public"), 400)
     seen = ", ".join(prompts.around(scene.things))
+    wrote = prompts._cut(" ".join(action.split()), 600)
     return ([{"role": "system", "content": _THERE.replace("NAME", name)},
              {"role": "user", "content": f"PLACE: {scene.location}. {place}\nHERE: {seen or '(nothing noted)'}\nSTORY\n{told or '(nothing yet)'}\n\n"
-                                         f"{name.upper()} WRITES\n{prompts._cut(" ".join(action.split()), 600)}\n\nTHE THING: {words}"}],
+                                         f"{name.upper()} WRITES\n{wrote}\n\nTHE THING: {words}"}],
             prompts._object({"kind": prompts._choice(kinds), "own": {"type": "boolean"}, "where": prompts._choice(wheres), "fits": prompts._choice(fits), "after": prompts._choice(ends)}), read)
 
 

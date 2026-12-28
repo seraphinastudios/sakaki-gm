@@ -1682,16 +1682,23 @@ def _thing_itself(name: str) -> tuple[set[str], str]:
     return _thing_words(itself), main[-1] if main else ""
 
 
+_WHERE = re.compile(r"\b(?:from|in|on|at|with|under|near|behind|by|beside|over|above|below|between|against|inside|outside|around|for|to|next|made|that|which)\b", re.IGNORECASE)
+
+
 def one_of(text) -> set[str]:
-    """The words of a text, each for one thing: "torches" as "torch"."""
-    return {re.sub(r"(ch|sh|ss|x)es$|([^s])s$", r"\1\2", word) for word in _words(text)}
+    """The words of a text and what each may be for one thing: "axes" also as "axe" and "ax". To see whether two texts share a word."""
+    words = set(_words(text))
+    return words | {word[:-len(end)] + one for word in words for end, one in (("s", ""), ("es", ""), ("ies", "y")) if word.endswith(end) and len(word) > len(end) + 1}
 
 
-def main_words(name: str) -> frozenset[str]:
-    """What a thing is, without how it looks or where it is: "candlestick" for "old brass candlesticks", "pair" and "boot"
-    for "a pair of boots"."""
-    itself = re.split(r"\b(?:from|in|on|at|with|under)\b", name, flags=re.IGNORECASE)[0]
-    return frozenset().union(*(one_of(words[-1]) for part in re.split(r"\bof\b", itself, flags=re.IGNORECASE) if (words := _words(part))))
+def itself(words: str) -> str:
+    """The words for a thing without where it is or what it is for: "old candlestick" for "old candlestick near the window"."""
+    return _WHERE.split(words)[0]
+
+
+def main_words(words: str) -> list[set[str]]:
+    """What a thing is, without how it looks: "candlestick" for "old brass candlesticks", "pair" and "boot" for "a pair of boots"."""
+    return [one_of(part[-1]) for text in re.split(r"\bof\b", itself(words), flags=re.IGNORECASE) if (part := _words(text))]
 
 
 def _meant_thing(things: list[dict], name: str) -> dict | None:
