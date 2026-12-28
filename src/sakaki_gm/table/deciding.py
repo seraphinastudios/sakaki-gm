@@ -330,10 +330,10 @@ class Decider:
 
     def elsewhere(self, words: str) -> bool:
         """Whether something hidden or worth something, wherever it is, shares a word with this, or a secret says what this is.
-        Coins are refused by their name, and "Gold pieces" keep no piece of bread out. Then there is no second one, and the player hears the same as for what doesn't exist."""
-        any_word, what = prompts.one_of(prompts.itself(words)) - {"of", "the", "a", "an", "and"}, set().union(*prompts.main_words(words))
+        "Gold pieces" keep no piece of bread out. Then there is no second one, and the player hears the same as for what doesn't exist."""
+        any_word, what = prompts.one_of(prompts.itself(words)) - {"of", "the", "a", "an", "and", "piece", "pieces"}, set().union(*prompts.main_words(words))
         return any(what & prompts.one_of(text) for text in self.scene.facts.values()) or any(
-            any_word & prompts.one_of(held.name) and held.sort != "money" and (held.sort != world.PLAIN or self.sight.covered(held) or self.sight.shut_in(held)) for held in self.now.things)
+            any_word & prompts.one_of(held.name) and (held.sort != world.PLAIN or self.sight.covered(held) or self.sight.shut_in(held)) for held in self.now.things)
 
     def nothing_of(self, move: dict) -> str:
         words = self.bare(move["words"]) or "such thing"

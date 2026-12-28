@@ -2006,6 +2006,16 @@ def test_gold_pieces_keep_no_piece_of_bread_out(play):
     assert t.has("Tess", "piece of bread") == 1
 
 
+@pytest.mark.parametrize("words", ["strongbox", "florins", "copper pieces"])
+def test_money_that_is_hidden_keeps_its_like_out(play, words):
+    t = play()
+    with t.db:
+        world.add(t.db, {"place": "The mill"}, "Strongbox of florins", sort="money", hidden=True)
+        world.add(t.db, {"place": "The mill"}, "Copper pieces", sort="money")
+    with pytest.raises(rules.TurnRefused, match=f"no {words} in sight"):
+        t.do(Judges([{"does": "takes", "it": words}], [("takes", "")], here=HERE), f"I take the {words}.")
+
+
 def test_a_log_that_is_taken_and_ends_in_the_fire_is_gone(play):
     t = play()
     judges = Judges([{"does": "takes", "it": "log"}, {"does": "looks"}, {"does": "puts down", "it": "log", "to": "fire"}], [("takes", ""), ("looks", ""), ("looks", "")], here={**USUAL, "after": "gone"})
